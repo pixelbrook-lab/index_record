@@ -19,6 +19,7 @@ import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.repository.HomeRecordRepository
 import com.melonhu.indexrecord.data.repository.RecordHistoryRepository
 import com.melonhu.indexrecord.logic.ComputedStats
+import com.melonhu.indexrecord.logic.ComputedStatsBundle
 import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.logic.DistributionRange
 import com.melonhu.indexrecord.logic.StatsCalculator
@@ -50,7 +51,7 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val selectedRangeFlow = MutableStateFlow(DistributionRange.LAST_30_DAYS)
 
-    private val reads = DetailRetry { historyRepository.observeAllResult() }
+    private val reads = DetailRetry { historyRepository.observeStatsResult(zone) }
     val isRetrying = reads.isRetrying
     val rawPendingCountFlow = homeRecordRepository.rawPendingCount
     val syncProgress = DataProcessor.syncProgress
@@ -65,10 +66,9 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
         (recordBox.count() - beforeCount).coerceAtLeast(0).toInt()
     }
 
-    private val computedStatsFlow = statsStates(
+    private val computedStatsFlow = statsBundleStates(
         reads.snapshots,
-        RecordSettings.includeRepliesAndCommentsInStats,
-        zone
+        RecordSettings.includeRepliesAndCommentsInStats
     ).flowOn(Dispatchers.Default)
 
     val state: StateFlow<StatsUiState> = combine(
@@ -88,22 +88,38 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
 }
 
 /** Keep the last successful value and its filter together across failed reads and retries. */
+internal fun statsBundleStates(
+    bundles: Flow<Result<ComputedStatsBundle>>,
+    includeRepliesAndComments: Flow<Boolean>
+): Flow<StatsUiState> = reduceStatsStates(bundles, includeRepliesAndComments) { bundle, includeReplies ->
+    if (includeReplies) bundle.withReplies else bundle.primaryOnly
+}
+
+/** Keep the last successful value and its filter together across failed reads and retries. */
 internal fun statsStates(
     snapshots: Flow<Result<List<UniversalRecord>>>,
     includeRepliesAndComments: Flow<Boolean>,
     zone: ZoneId
+): Flow<StatsUiState> = reduceStatsStates(snapshots, includeRepliesAndComments) { records, includeReplies ->
+    StatsCalculator.computeState(
+        records, weeks = 52, zone = zone, includeRepliesAndComments = includeReplies
+    )
+}
+
+private inline fun <T> reduceStatsStates(
+    source: Flow<Result<T>>,
+    includeRepliesAndComments: Flow<Boolean>,
+    crossinline compute: (T, Boolean) -> ComputedStats
 ): Flow<StatsUiState> = flow {
     var latest = StatsUiState()
     emit(latest)
-    combine(snapshots, includeRepliesAndComments) { result, includeReplies ->
+    combine(source, includeRepliesAndComments) { result, includeReplies ->
         result to includeReplies
     }.collect { (result, includeReplies) ->
         latest = try {
-            val records = result.getOrThrow()
+            val value = result.getOrThrow()
             StatsUiState(
-                stats = StatsCalculator.computeState(
-                    records, weeks = 52, zone = zone, includeRepliesAndComments = includeReplies
-                ),
+                stats = compute(value, includeReplies),
                 includeRepliesAndComments = includeReplies,
                 isLoading = false,
                 hasStats = true

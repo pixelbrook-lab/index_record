@@ -39,8 +39,11 @@ object RecordContentPolicy {
         "netease" to listOf("comment")
     )
 
+    fun isPrimaryContent(platform: String, recordType: String): Boolean =
+        recordType in primaryTypesByPlatform[platform].orEmpty()
+
     fun isPrimaryContent(record: UniversalRecord): Boolean =
-        record.recordType in primaryTypesByPlatform[record.platform].orEmpty()
+        isPrimaryContent(record.platform, record.recordType)
 
     /** Returns the platform entry types included in statistics for the current scope setting. */
     fun statsRecordTypes(platform: String, includeRepliesAndComments: Boolean): List<String> {

@@ -207,4 +207,112 @@ class StatsCalculatorTest {
         assertEquals(1, lastBar.totalCount)
         assertEquals(1, lastBar.appCounts["com.zhihu.android"])
     }
+
+    @Test
+    fun streamingHistoricalBundleMatchesFullHistoryAssemblyAcrossAllFeatures() {
+        val zone = ZoneId.of("America/New_York")
+        val today = LocalDate.now(zone)
+        fun timeAt(date: LocalDate, hour: Int) =
+            date.atTime(hour, 15).atZone(zone).toInstant().toEpochMilli()
+
+        val zhihuAnswer = UniversalRecord(
+            id = 1, platform = "zhihu", recordType = "answer", platformId = "zhihu_answer_1",
+            title = "问题 [链接](https://example.com)", content = "回答内容 Hello world ![pic](https://img.test/a.png) <p>段落</p>",
+            captureTime = timeAt(today, 9), extraMetadata = """{"big":"payload"}"""
+        )
+        val zhihuAux = UniversalRecord(
+            id = 2, platform = "zhihu", recordType = "question", platformId = "zhihu_question_10",
+            title = "辅助问题", content = "", authorName = "",
+            sourceUrl = "https://api.zhihu.com/questions/10/feeds",
+            extraMetadata = """{"is_auxiliary":true}""",
+            captureTime = timeAt(today, 10)
+        )
+        val twitterTweet = UniversalRecord(
+            id = 3, platform = "twitter", recordType = "tweet", platformId = "twitter_tweet_42",
+            content = "Main tweet", captureTime = timeAt(today.minusDays(1), 23)
+        )
+        val twitterCommentRole = twitterTweet.copy(
+            platformId = "twitter_comment_42", recordType = "comment",
+            content = "Same identity in comment role", captureTime = timeAt(today, 14)
+        )
+        val weiboReply = UniversalRecord(
+            id = 4, platform = "weibo", recordType = "comment", sourceApp = "com.weico.international",
+            platformId = "weibo_comment_7", content = "评论回复", captureTime = timeAt(today, 15)
+        )
+        val uncoveredLegacyPost = UniversalRecord(
+            id = 5, platform = "reddit", recordType = "post",
+            platformId = "reddit_post_legacy", title = "Legacy Post", content = "Legacy body",
+            captureTime = timeAt(today.minusDays(2), 18)
+        )
+        val dstSpringForwardDay = LocalDate.of(2026, 3, 8)
+        val dstRecord = UniversalRecord(
+            id = 6, platform = "threads", recordType = "thread",
+            platformId = "threads_1", content = "DST check",
+            captureTime = timeAt(dstSpringForwardDay, 20)
+        )
+
+        // Include a snapshot whose JSON keys appear in non-default order (extraMetadata before platform).
+        val reorderedSnapshot = com.melonhu.indexrecord.data.model.recordSnapshot("raw:reordered", zhihuAux).copy(
+            recordJson = """{"version":1,"id":2,"extraMetadata":"{\"is_auxiliary\":true}","sourceUrl":"https://api.zhihu.com/questions/10","platformId":"zhihu_question_10","authorId":"","authorName":"","authorAvatar":"","parentId":"","publishTime":0,"contentFormat":"plain_text","title":"辅助问题","content":"","captureTime":${zhihuAux.captureTime},"platform":"zhihu","recordType":"question"}"""
+        )
+
+        val snapshots = listOf(
+            com.melonhu.indexrecord.data.model.recordSnapshot("raw:1", zhihuAnswer),
+            com.melonhu.indexrecord.data.model.recordSnapshot("raw:aux", zhihuAux),
+            reorderedSnapshot,
+            com.melonhu.indexrecord.data.model.recordSnapshot("raw:2", twitterTweet),
+            com.melonhu.indexrecord.data.model.recordSnapshot("raw:3", twitterCommentRole),
+            com.melonhu.indexrecord.data.model.recordSnapshot("raw:4", weiboReply),
+            com.melonhu.indexrecord.data.model.recordSnapshot("raw:5", dstRecord)
+        )
+        val indexes = listOf(zhihuAnswer, zhihuAux, twitterCommentRole, weiboReply, uncoveredLegacyPost, dstRecord)
+
+        val expectedAll = com.melonhu.indexrecord.data.repository.assembleAllHistoricalRecords(snapshots, indexes)
+        val expectedPrimary = StatsCalculator.computeState(expectedAll, weeks = 52, zone = zone, includeRepliesAndComments = false)
+        val expectedWithReplies = StatsCalculator.computeState(expectedAll, weeks = 52, zone = zone, includeRepliesAndComments = true)
+
+        val bundle = com.melonhu.indexrecord.data.repository.computeHistoricalStatsBundle(
+            snapshots = snapshots.asSequence(),
+            indexes = indexes.asSequence(),
+            zone = zone,
+            weeks = 52
+        )
+
+        assertEquals(expectedPrimary, bundle.primaryOnly)
+        assertEquals(expectedWithReplies, bundle.withReplies)
+    }
+
+    @Test
+    fun wordCountFastPathMatchesMarkdownHtmlAndSymbols() {
+        assertEquals(0L, WordCountUtils.countText("   \n\t "))
+        assertEquals(3L, WordCountUtils.countText("a > b < c"))
+        assertEquals(4L, WordCountUtils.countText("foo_bar-baz 中![img](url)文 [tag](https://a.b)"))
+        assertEquals(2L, WordCountUtils.countText("<div>hello</div><p>world</p>"))
+        assertEquals(3L, WordCountUtils.countText("no[closing]paren"))
+    }
+
+    @Test
+    fun mergedDualStatsAccumulatorsMatchSinglePass() {
+        val zone = ZoneId.of("UTC")
+        val today = LocalDate.now(zone)
+        fun at(daysAgo: Long, hour: Int) = today.minusDays(daysAgo).atTime(hour, 10).atZone(zone).toInstant().toEpochMilli()
+        val records = listOf(
+            UniversalRecord(platform = "zhihu", recordType = "answer", content = "回答一", captureTime = at(0, 9)),
+            UniversalRecord(platform = "zhihu", recordType = "comment", content = "评论一", captureTime = at(0, 9)),
+            UniversalRecord(platform = "weibo", recordType = "status", sourceApp = "com.weico.international", content = "微博", captureTime = at(1, 20)),
+            UniversalRecord(platform = "reddit", recordType = "post", content = "Post body", captureTime = at(2, 14)),
+            UniversalRecord(platform = "reddit", recordType = "comment", content = "Reply body", captureTime = at(3, 18))
+        )
+
+        val single = com.melonhu.indexrecord.logic.DualStatsAccumulator(weeks = 52, zone = zone)
+        records.forEach(single::add)
+
+        val part1 = com.melonhu.indexrecord.logic.DualStatsAccumulator(weeks = 52, zone = zone)
+        val part2 = com.melonhu.indexrecord.logic.DualStatsAccumulator(weeks = 52, zone = zone)
+        records.take(2).forEach(part1::add)
+        records.drop(2).forEach(part2::add)
+        part1.merge(part2)
+
+        assertEquals(single.build(), part1.build())
+    }
 }

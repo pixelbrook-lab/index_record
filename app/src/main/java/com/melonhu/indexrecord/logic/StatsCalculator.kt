@@ -58,11 +58,15 @@ data class ComputedStats(
     val topApps: List<Pair<String, Int>> = emptyList()
 )
 
+data class ComputedStatsBundle(
+    val primaryOnly: ComputedStats = ComputedStats(),
+    val withReplies: ComputedStats = ComputedStats()
+)
+
 object WordCountUtils {
     private val MARKDOWN_IMAGE_REGEX = Regex("""!\[.*?\]\(.*?\)""")
     private val MARKDOWN_LINK_REGEX = Regex("""\[(.*?)\]\(.*?\)""")
     private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
-    private val LATIN_WORD_REGEX = Regex("""[a-zA-Z0-9_-]+""")
 
     fun countWords(title: String?, content: String?): Long {
         var count = 0L
@@ -77,101 +81,146 @@ object WordCountUtils {
 
     fun countText(raw: String): Long {
         if (raw.isBlank()) return 0L
-        // 1. Remove markdown images
-        var text = MARKDOWN_IMAGE_REGEX.replace(raw, " ")
-        // 2. Keep markdown link text, remove link URL
-        text = MARKDOWN_LINK_REGEX.replace(text, "$1")
-        // 3. Remove HTML tags
-        text = HTML_TAG_REGEX.replace(text, " ")
-
-        var cjkCount = 0L
-        val nonCjkBuilder = StringBuilder(text.length)
-
-        for (ch in text) {
-            val code = ch.code
-            val isCjk = (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF) ||
-                    (code in 0x3040..0x309F) || (code in 0x30A0..0x30FF) ||
-                    (code in 0xAC00..0xD7AF)
-            if (isCjk) {
-                cjkCount++
-                nonCjkBuilder.append(' ')
-            } else {
-                nonCjkBuilder.append(ch)
-            }
+        var text = raw
+        // Guard regex passes with cheap substring checks to avoid intermediate allocations on plain text.
+        val imageStart = text.indexOf("![")
+        if (imageStart >= 0 && text.indexOf("](", imageStart + 2) >= 0) {
+            text = MARKDOWN_IMAGE_REGEX.replace(text, " ")
+        }
+        val linkStart = text.indexOf('[')
+        if (linkStart >= 0 && text.indexOf("](", linkStart + 1) >= 0) {
+            text = MARKDOWN_LINK_REGEX.replace(text, "$1")
+        }
+        val tagStart = text.indexOf('<')
+        if (tagStart >= 0 && text.indexOf('>', tagStart + 1) > tagStart + 1) {
+            text = HTML_TAG_REGEX.replace(text, " ")
         }
 
-        val latinWordCount = LATIN_WORD_REGEX.findAll(nonCjkBuilder.toString()).count().toLong()
+        var cjkCount = 0L
+        var latinWordCount = 0L
+        var inLatinWord = false
+
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            val code = ch.code
+            val isCjk = (code in 0x4E00..0x9FFF) || (code in 0x3400..0x4DBF) ||
+                (code in 0x3040..0x309F) || (code in 0x30A0..0x30FF) ||
+                (code in 0xAC00..0xD7AF)
+            if (isCjk) {
+                cjkCount++
+                inLatinWord = false
+            } else if ((ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_' || ch == '-') {
+                if (!inLatinWord) {
+                    latinWordCount++
+                    inLatinWord = true
+                }
+            } else {
+                inLatinWord = false
+            }
+        }
         return cjkCount + latinWordCount
     }
 }
 
-object StatsCalculator {
+internal class StatsAccumulator(
+    private val weeks: Int = 52,
+    private val today: LocalDate,
+    private val currentMonth: YearMonth
+) {
+    private var recordCount = 0L
+    private var todayWordCount = 0L
+    private var todayRecordCount = 0
+    private var totalWordCount = 0L
+    private val activeDates = HashSet<LocalDate>()
 
-    fun resolveSourceApp(record: UniversalRecord): String {
-        val direct = record.sourceApp?.trim() ?: ""
-        if (direct.isNotEmpty()) return direct
-        val platform = record.platform.trim().lowercase().let { if (it == "x") "twitter" else it }
-        return com.melonhu.indexrecord.data.PlatformCatalog.defaultPackage(platform)
-            .ifBlank { record.platform.ifBlank { "unknown" } }
+    private val hourlyMap = Array(24) { HashMap<String, Int>() }
+    private val dailyMap = HashMap<LocalDate, HashMap<String, Int>>()
+    private val monthlyMap = HashMap<YearMonth, HashMap<String, Int>>()
+    private val perAppTotalAll = HashMap<String, Int>()
+
+    private var earliestDate: LocalDate? = null
+    private var lastDailyDate: LocalDate? = null
+    private var lastDailyMap: HashMap<String, Int>? = null
+    private var lastMonthlyYm: YearMonth? = null
+    private var lastMonthlyMap: HashMap<String, Int>? = null
+
+    fun add(pkg: String, date: LocalDate, hour: Int, ym: YearMonth, words: Long) {
+        recordCount++
+        totalWordCount += words
+        if (date == today) {
+            todayWordCount += words
+            todayRecordCount++
+        }
+
+        activeDates.add(date)
+        val earliest = earliestDate
+        if (earliest == null || date.isBefore(earliest)) earliestDate = date
+
+        perAppTotalAll[pkg] = (perAppTotalAll[pkg] ?: 0) + 1
+
+        val hMap = hourlyMap[hour]
+        hMap[pkg] = (hMap[pkg] ?: 0) + 1
+
+        val dMap = if (date == lastDailyDate) {
+            lastDailyMap!!
+        } else {
+            dailyMap.getOrPut(date) { HashMap() }.also {
+                lastDailyDate = date
+                lastDailyMap = it
+            }
+        }
+        dMap[pkg] = (dMap[pkg] ?: 0) + 1
+
+        val mMap = if (ym == lastMonthlyYm) {
+            lastMonthlyMap!!
+        } else {
+            monthlyMap.getOrPut(ym) { HashMap() }.also {
+                lastMonthlyYm = ym
+                lastMonthlyMap = it
+            }
+        }
+        mMap[pkg] = (mMap[pkg] ?: 0) + 1
     }
 
-    fun computeState(
-        records: List<UniversalRecord>,
-        weeks: Int = 52,
-        zone: ZoneId = ZoneId.systemDefault(),
-        includeRepliesAndComments: Boolean = false
-    ): ComputedStats {
-        val statisticalRecords = records.filter { record ->
-            includeRepliesAndComments || RecordContentPolicy.isPrimaryContent(record)
-        }
-        val today = LocalDate.now(zone)
-        val currentMonth = YearMonth.now(zone)
+    fun merge(other: StatsAccumulator) {
+        if (other.recordCount == 0L) return
+        recordCount += other.recordCount
+        todayWordCount += other.todayWordCount
+        todayRecordCount += other.todayRecordCount
+        totalWordCount += other.totalWordCount
+        activeDates.addAll(other.activeDates)
 
-        var todayWordCount = 0L
-        var todayRecordCount = 0
-        var totalWordCount = 0L
-        val activeDates = HashSet<LocalDate>()
-
-        val hourlyMap = Array(24) { HashMap<String, Int>() }
-        val dailyMap = HashMap<LocalDate, HashMap<String, Int>>()
-        val monthlyMap = HashMap<YearMonth, HashMap<String, Int>>()
-        val perAppTotalAll = HashMap<String, Int>()
-
-        var earliestDate: LocalDate? = null
-        var latestDate: LocalDate? = null
-
-        for (r in statisticalRecords) {
-            val pkg = resolveSourceApp(r)
-            val captureInstant = Instant.ofEpochMilli(r.captureTime)
-            val dateTime = captureInstant.atZone(zone)
-            val date = dateTime.toLocalDate()
-            val hour = dateTime.hour.coerceIn(0, 23)
-            val ym = YearMonth.from(date)
-
-            val words = WordCountUtils.countWords(r.title, r.content)
-            totalWordCount += words
-
-            if (date == today) {
-                todayWordCount += words
-                todayRecordCount++
+        val otherEarliest = other.earliestDate
+        if (otherEarliest != null) {
+            val currentEarliest = earliestDate
+            if (currentEarliest == null || otherEarliest.isBefore(currentEarliest)) {
+                earliestDate = otherEarliest
             }
-
-            activeDates.add(date)
-            if (earliestDate == null || date.isBefore(earliestDate)) earliestDate = date
-            if (latestDate == null || date.isAfter(latestDate)) latestDate = date
-
-            perAppTotalAll[pkg] = (perAppTotalAll[pkg] ?: 0) + 1
-
-            val hMap = hourlyMap[hour]
-            hMap[pkg] = (hMap[pkg] ?: 0) + 1
-
-            val dMap = dailyMap.getOrPut(date) { HashMap() }
-            dMap[pkg] = (dMap[pkg] ?: 0) + 1
-
-            val mMap = monthlyMap.getOrPut(ym) { HashMap() }
-            mMap[pkg] = (mMap[pkg] ?: 0) + 1
         }
 
+        for (h in 0 until 24) {
+            mergeCounts(hourlyMap[h], other.hourlyMap[h])
+        }
+        for ((date, counts) in other.dailyMap) {
+            mergeCounts(dailyMap.getOrPut(date) { HashMap() }, counts)
+        }
+        for ((ym, counts) in other.monthlyMap) {
+            mergeCounts(monthlyMap.getOrPut(ym) { HashMap() }, counts)
+        }
+        mergeCounts(perAppTotalAll, other.perAppTotalAll)
+        lastDailyDate = null
+        lastDailyMap = null
+        lastMonthlyYm = null
+        lastMonthlyMap = null
+    }
+
+    private fun mergeCounts(target: HashMap<String, Int>, source: HashMap<String, Int>) {
+        for ((pkg, count) in source) {
+            target[pkg] = (target[pkg] ?: 0) + count
+        }
+    }
+
+    fun build(): ComputedStats {
         // 1. Current streak and Max streak
         val currentStreak = if (activeDates.contains(today)) {
             var count = 0
@@ -221,8 +270,8 @@ object StatsCalculator {
             bars30.add(
                 BarData(
                     key = d.toString(),
-                    label = d.format(DateTimeFormatter.ofPattern("MM-dd")),
-                    fullLabel = d.format(DateTimeFormatter.ofPattern("yyyy年MM月dd日")),
+                    label = d.format(StatsCalculator.MM_DD_FORMATTER),
+                    fullLabel = d.format(StatsCalculator.YYYY_MM_DD_FORMATTER),
                     appCounts = appCounts,
                     totalCount = total
                 )
@@ -337,7 +386,7 @@ object StatsCalculator {
         return ComputedStats(
             todayWordCount = todayWordCount,
             todayRecordCount = todayRecordCount,
-            totalRecordCount = statisticalRecords.size.toLong(),
+            totalRecordCount = recordCount,
             totalWordCount = totalWordCount,
             currentStreakDays = currentStreak,
             maxStreakDays = maxStreak,
@@ -352,5 +401,122 @@ object StatsCalculator {
             maxTotalPerDay = maxTotalPerDay,
             topApps = topApps
         )
+    }
+}
+
+private class DayTimeCache(private val zone: ZoneId) {
+    val today: LocalDate = LocalDate.now(zone)
+    val currentMonth: YearMonth = YearMonth.now(zone)
+    private var dayStartMillis = 0L
+    private var dayEndMillis = 0L
+    private var uniformDay = false
+    var date: LocalDate = today
+        private set
+    var yearMonth: YearMonth = currentMonth
+        private set
+
+    fun resolveHour(captureTime: Long): Int {
+        if (captureTime < dayStartMillis || captureTime >= dayEndMillis) {
+            val d = Instant.ofEpochMilli(captureTime).atZone(zone).toLocalDate()
+            date = d
+            yearMonth = YearMonth.from(d)
+            val start = d.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            dayStartMillis = start
+            dayEndMillis = end
+            uniformDay = (end - start) == 86_400_000L
+        }
+        return if (uniformDay) {
+            ((captureTime - dayStartMillis) / 3_600_000L).toInt().coerceIn(0, 23)
+        } else {
+            Instant.ofEpochMilli(captureTime).atZone(zone).hour.coerceIn(0, 23)
+        }
+    }
+}
+
+internal class DualStatsAccumulator(
+    weeks: Int = 52,
+    zone: ZoneId = ZoneId.systemDefault()
+) {
+    private val timeCache = DayTimeCache(zone)
+    private val primaryOnly = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth)
+    private val withReplies = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth)
+    private val pkgCache = HashMap<String, String>()
+
+    fun addPrecounted(
+        platform: String,
+        recordType: String,
+        sourceApp: String?,
+        captureTime: Long,
+        wordCount: Long
+    ) {
+        val rawPkg = StatsCalculator.resolveSourceApp(platform, sourceApp)
+        val pkg = pkgCache.getOrPut(rawPkg) { rawPkg }
+        val hour = timeCache.resolveHour(captureTime)
+        val date = timeCache.date
+        val ym = timeCache.yearMonth
+
+        withReplies.add(pkg, date, hour, ym, wordCount)
+        if (RecordContentPolicy.isPrimaryContent(platform, recordType)) {
+            primaryOnly.add(pkg, date, hour, ym, wordCount)
+        }
+    }
+
+    fun add(record: UniversalRecord) {
+        addPrecounted(
+            platform = record.platform,
+            recordType = record.recordType,
+            sourceApp = record.sourceApp,
+            captureTime = record.captureTime,
+            wordCount = WordCountUtils.countWords(record.title, record.content)
+        )
+    }
+
+    fun merge(other: DualStatsAccumulator) {
+        primaryOnly.merge(other.primaryOnly)
+        withReplies.merge(other.withReplies)
+    }
+
+    fun build(): ComputedStatsBundle = ComputedStatsBundle(
+        primaryOnly = primaryOnly.build(),
+        withReplies = withReplies.build()
+    )
+}
+
+object StatsCalculator {
+    internal val MM_DD_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd")
+    internal val YYYY_MM_DD_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年MM月dd日")
+
+    fun resolveSourceApp(platform: String, sourceApp: String?): String {
+        val direct = sourceApp?.trim() ?: ""
+        if (direct.isNotEmpty()) return direct
+        val normalized = platform.trim().lowercase().let { if (it == "x") "twitter" else it }
+        return com.melonhu.indexrecord.data.PlatformCatalog.defaultPackage(normalized)
+            .ifBlank { platform.ifBlank { "unknown" } }
+    }
+
+    fun resolveSourceApp(record: UniversalRecord): String =
+        resolveSourceApp(record.platform, record.sourceApp)
+
+    fun computeState(
+        records: List<UniversalRecord>,
+        weeks: Int = 52,
+        zone: ZoneId = ZoneId.systemDefault(),
+        includeRepliesAndComments: Boolean = false
+    ): ComputedStats {
+        val timeCache = DayTimeCache(zone)
+        val accumulator = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth)
+        val pkgCache = HashMap<String, String>()
+
+        for (r in records) {
+            if (!includeRepliesAndComments && !RecordContentPolicy.isPrimaryContent(r)) continue
+            val rawPkg = resolveSourceApp(r.platform, r.sourceApp)
+            val pkg = pkgCache.getOrPut(rawPkg) { rawPkg }
+            val hour = timeCache.resolveHour(r.captureTime)
+            val words = WordCountUtils.countWords(r.title, r.content)
+            accumulator.add(pkg, timeCache.date, hour, timeCache.yearMonth, words)
+        }
+
+        return accumulator.build()
     }
 }
