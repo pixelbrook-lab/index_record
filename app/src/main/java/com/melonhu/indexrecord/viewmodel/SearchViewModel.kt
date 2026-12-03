@@ -13,6 +13,7 @@ import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
 import com.melonhu.indexrecord.search.SearchRuntime
+import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,7 +47,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
 
-    private val _filter = MutableStateFlow(SearchFilter())
+    private val _filter = MutableStateFlow(loadInitialFilter())
     val filter: StateFlow<SearchFilter> = _filter.asStateFlow()
 
     private val _searchHistory = MutableStateFlow(historyStore.load())
@@ -74,6 +75,33 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                     }
                 }
         }
+        viewModelScope.launch {
+            RecordSettings.rememberSearchFilters
+                .drop(1)
+                .collect { enabled ->
+                    if (enabled) {
+                        persistFilterIfEnabled(_filter.value)
+                    }
+                }
+        }
+    }
+
+    private fun loadInitialFilter(): SearchFilter =
+        if (RecordSettings.rememberSearchFilters.value) {
+            SearchFilter.fromSavedFilter(RecordSettings.getSavedSearchFilter())
+        } else {
+            SearchFilter()
+        }
+
+    private fun updateAndPersistFilter(transform: (SearchFilter) -> SearchFilter) {
+        val next = transform(_filter.value)
+        _filter.value = next
+        persistFilterIfEnabled(next)
+    }
+
+    private fun persistFilterIfEnabled(filter: SearchFilter) {
+        if (!RecordSettings.rememberSearchFilters.value) return
+        RecordSettings.saveSearchFilter(filter.toSavedFilter())
     }
 
     fun onSearchTabOpened() {
@@ -83,10 +111,11 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     val searchFlow = combine(
         _query.debounce(180L),
         _filter,
+        RecordSettings.searchResultLimit,
         _searchTrigger
-    ) { q, filterState, _ ->
-        q.trim() to filterState
-    }.flatMapLatest { (trimmedQuery, filterState) ->
+    ) { q, filterState, resultLimit, _ ->
+        Triple(q.trim(), filterState, resultLimit)
+    }.flatMapLatest { (trimmedQuery, filterState, resultLimit) ->
         if (trimmedQuery.isEmpty()) {
             flowOf(
                 SearchUiState(
@@ -114,7 +143,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                     return@flow
                 }
                 val output: Result<HybridSearchOutput> = runCatching {
-                    engine.search(trimmedQuery, filter = filterState)
+                    engine.search(trimmedQuery, filter = filterState, limit = resultLimit)
                 }
                 output.fold(
                     onSuccess = { res ->
@@ -185,21 +214,25 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         val validTypes = if (platforms.isEmpty()) types else {
             types.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in platforms }.toSet()
         }
-        _filter.value = _filter.value.copy(
-            startMillis = normalized.first,
-            endMillis = normalized.second,
-            platforms = platforms,
-            types = validTypes
-        )
+        updateAndPersistFilter {
+            it.copy(
+                startMillis = normalized.first,
+                endMillis = normalized.second,
+                platforms = platforms,
+                types = validTypes
+            )
+        }
     }
 
     fun clearMetadataFilter() {
-        _filter.value = _filter.value.copy(
-            startMillis = null,
-            endMillis = null,
-            platforms = emptySet(),
-            types = emptySet()
-        )
+        updateAndPersistFilter {
+            it.copy(
+                startMillis = null,
+                endMillis = null,
+                platforms = emptySet(),
+                types = emptySet()
+            )
+        }
     }
 
     fun setStartTime(startMillis: Long?) {
@@ -229,40 +262,43 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun togglePlatform(platform: String) {
-        val currentPlatforms = _filter.value.platforms
-        val nextPlatforms = if (platform in currentPlatforms) currentPlatforms - platform else currentPlatforms + platform
-        val validTypes = if (nextPlatforms.isEmpty()) _filter.value.types else {
-            _filter.value.types.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in nextPlatforms }.toSet()
+        updateAndPersistFilter { current ->
+            val nextPlatforms = if (platform in current.platforms) current.platforms - platform else current.platforms + platform
+            val validTypes = if (nextPlatforms.isEmpty()) current.types else {
+                current.types.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in nextPlatforms }.toSet()
+            }
+            current.copy(
+                platforms = nextPlatforms,
+                types = validTypes
+            )
         }
-        _filter.value = _filter.value.copy(
-            platforms = nextPlatforms,
-            types = validTypes
-        )
     }
 
     fun clearPlatforms() {
-        _filter.value = _filter.value.copy(platforms = emptySet())
+        updateAndPersistFilter { it.copy(platforms = emptySet()) }
     }
 
     fun toggleType(typeKey: String) {
-        val currentTypes = _filter.value.types
-        val nextTypes = if (typeKey in currentTypes) currentTypes - typeKey else currentTypes + typeKey
-        _filter.value = _filter.value.copy(types = nextTypes)
+        updateAndPersistFilter { current ->
+            val nextTypes = if (typeKey in current.types) current.types - typeKey else current.types + typeKey
+            current.copy(types = nextTypes)
+        }
     }
 
     fun clearTypes() {
-        _filter.value = _filter.value.copy(types = emptySet())
+        updateAndPersistFilter { it.copy(types = emptySet()) }
     }
 
     fun toggleSource(source: SearchMatchSource) {
-        val current = _filter.value.sources
-        val next = if (source in current) {
-            val candidate = current - source
-            if (candidate.isEmpty()) current else candidate
-        } else {
-            current + source
+        updateAndPersistFilter { current ->
+            val next = if (source in current.sources) {
+                val candidate = current.sources - source
+                if (candidate.isEmpty()) current.sources else candidate
+            } else {
+                current.sources + source
+            }
+            current.copy(sources = next)
         }
-        _filter.value = _filter.value.copy(sources = next)
     }
 
     fun pauseIndexing() {

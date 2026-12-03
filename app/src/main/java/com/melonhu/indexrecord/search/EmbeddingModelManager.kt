@@ -7,6 +7,8 @@ import com.google.ai.edge.litertlm.EmbeddingEngine
 import com.google.ai.edge.litertlm.EmbeddingEngineConfig
 import com.google.ai.edge.litertlm.EmbeddingOptions
 import com.google.ai.edge.litertlm.InputData
+import com.melonhu.indexrecord.settings.RecordSettings
+import com.melonhu.indexrecord.settings.SemanticBackendMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,12 +53,17 @@ internal data class ModelDownloadState(
         get() = if (totalBytes <= 0L) 0f else (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
 }
 
-internal class EmbeddingModelManager(private val context: Context) : AutoCloseable {
+internal class EmbeddingModelManager(
+    private val context: Context,
+    private val backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode
+) : AutoCloseable {
 
     private val inferenceMutex = Mutex()
     private val downloadMutex = Mutex()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var engine: EmbeddingEngine? = null
+    @Volatile
+    private var initializedBackendMode: SemanticBackendMode? = null
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -229,6 +236,7 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
                 withContext(Dispatchers.IO) {
                     runCatching { engine?.close() }
                     engine = null
+                    initializedBackendMode = null
                     activeBackend = BACKEND_UNINITIALIZED
                     lastInitError = null
                     lastInferenceError = null
@@ -397,8 +405,30 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    suspend fun resetIfBackendMismatch() {
+        inferenceMutex.withLock {
+            val desiredMode = backendModeFlow.value
+            if (engine != null && initializedBackendMode != desiredMode) {
+                runCatching { engine?.close() }
+                engine = null
+                initializedBackendMode = null
+                activeBackend = BACKEND_UNINITIALIZED
+            }
+        }
+    }
+
     suspend fun ensureInitialized(): Boolean = inferenceMutex.withLock {
-        if (engine?.isInitialized() == true) return true
+        val desiredMode = backendModeFlow.value
+        val currentEngine = engine
+        if (currentEngine?.isInitialized() == true && initializedBackendMode == desiredMode) {
+            return true
+        }
+        if (currentEngine != null && initializedBackendMode != desiredMode) {
+            runCatching { currentEngine.close() }
+            engine = null
+            initializedBackendMode = null
+            activeBackend = BACKEND_UNINITIALIZED
+        }
         if (!isModelDownloaded()) {
             lastInitError = null
             return false
@@ -407,13 +437,19 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
             try {
                 val modelFile = modelFile()
                 val cacheDir = File(context.cacheDir, "litert_cache").apply { mkdirs() }
-                val initialized = tryInitializeWithBackend(modelFile, cacheDir, useGpu = true)
-                    ?: tryInitializeWithBackend(modelFile, cacheDir, useGpu = false)
+                val initialized = when (desiredMode) {
+                    SemanticBackendMode.AUTO ->
+                        tryInitializeWithBackend(modelFile, cacheDir, useGpu = true)
+                            ?: tryInitializeWithBackend(modelFile, cacheDir, useGpu = false)
+                    SemanticBackendMode.CPU_ONLY ->
+                        tryInitializeWithBackend(modelFile, cacheDir, useGpu = false)
+                }
                 if (initialized != null) {
                     engine = initialized.first
                     activeBackend = initialized.second
+                    initializedBackendMode = desiredMode
                     lastInitError = null
-                    Log.i(TAG, "EmbeddingGemma 2 initialized on backend=$activeBackend")
+                    Log.i(TAG, "EmbeddingGemma 2 initialized on backend=$activeBackend (mode=$desiredMode)")
                     true
                 } else {
                     false
@@ -505,6 +541,7 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
         downloadScope.cancel()
         runCatching { engine?.close() }
         engine = null
+        initializedBackendMode = null
         activeBackend = BACKEND_UNINITIALIZED
     }
 

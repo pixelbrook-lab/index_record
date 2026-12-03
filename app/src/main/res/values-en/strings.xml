@@ -70,12 +70,14 @@
     >Pending %1$d (Text %2$d · Images %3$d)</string>
     <string name="search_index_pause">Pause indexing</string>
     <string name="search_index_resume">Resume indexing</string>
+    <string name="search_index_start_manual">Start indexing</string>
     <string name="search_index_recheck">Retry failed</string>
     <string name="search_index_retry_count">Retry failed (%1$d)</string>
     <string name="search_clear_image_cache">Clear image cache (%1$s)</string>
     <string name="search_progress_title">Indexing Progress</string>
     <string name="search_progress_ready_short">Ready</string>
     <string name="search_progress_paused_short">Paused %1$d%%</string>
+    <string name="search_progress_waiting_short">Pending %1$d%%</string>
     <string name="search_pipeline_text_semantic">Text Semantic</string>
     <string
         name="search_pipeline_image_download"
@@ -93,6 +95,10 @@
     >Waiting for image download</string>
     <string name="search_pipeline_queued">Queued</string>
     <string name="search_pipeline_paused">Paused</string>
+    <string name="search_pipeline_auto_off">Auto-index is off</string>
+    <string name="search_pipeline_waiting_charging">Waiting for charger</string>
+    <string name="search_pipeline_image_auto_off">Auto download &amp; OCR is off</string>
+    <string name="search_pipeline_waiting_wifi">Waiting for Wi-Fi</string>
     <string name="search_pipeline_done">Done</string>
     <string name="search_pipeline_ocr_count">OCR %1$d/%2$d</string>
     <string name="search_pipeline_pending_only">Pending %1$d</string>
@@ -216,6 +222,35 @@
     <string
         name="settings_section_record_desc"
     >Recording modes by platform</string>
+    <string name="settings_section_search">Search</string>
+    <string
+        name="settings_section_search_desc"
+    >Auto-index, image cache, filter memory, and result limit</string>
+    <string name="settings_search_auto_index">Auto-index</string>
+    <string name="settings_search_auto_index_off">Off</string>
+    <string name="settings_search_auto_index_on">On</string>
+    <string name="settings_search_auto_index_charging_only">Charging only</string>
+    <string
+        name="settings_search_image_auto_index"
+    >Auto image download &amp; OCR</string>
+    <string name="settings_search_image_auto_index_off">Off</string>
+    <string name="settings_search_image_auto_index_on">On</string>
+    <string name="settings_search_image_auto_index_wifi_only">Wi-Fi only</string>
+    <string name="settings_search_backend">Inference backend</string>
+    <string name="settings_search_backend_auto">Auto (GPU)</string>
+    <string name="settings_search_backend_cpu_only">CPU only</string>
+    <string
+        name="settings_search_image_cache_limit"
+    >Image search cache limit</string>
+    <string name="settings_search_image_cache_unlimited">Unlimited</string>
+    <string
+        name="settings_search_remember_filters"
+    >Remember last search filters</string>
+    <string
+        name="settings_search_remember_filters_desc"
+    >Remembers selected platforms, types, and search sources on the Search screen.</string>
+    <string name="settings_search_result_limit">Max results per search</string>
+    <string name="settings_search_result_limit_value">%1$d items</string>
 
     <!-- LSPosed Card -->
     <string name="lsposed_active">%1$s Active</string>

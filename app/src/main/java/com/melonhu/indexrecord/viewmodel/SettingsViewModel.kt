@@ -13,8 +13,11 @@ import com.melonhu.indexrecord.ui.theme.ThemeColor
 import com.melonhu.indexrecord.ui.theme.ThemeMode
 import com.melonhu.indexrecord.settings.AppLanguage
 import com.melonhu.indexrecord.settings.LocaleHelper
+import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.settings.RedditRecordMode
+import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticBackendMode
 import com.melonhu.indexrecord.settings.TweetRecordMode
 import com.melonhu.indexrecord.settings.WeiboRecordMode
 import com.melonhu.indexrecord.settings.ThreadsRecordMode
@@ -87,6 +90,42 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAppLanguage(language: AppLanguage) {
         val app = getApplication<Application>()
         LocaleHelper.setApplicationLanguage(app, language)
+    }
+
+    val semanticAutoIndexMode: StateFlow<SemanticAutoIndexMode> = RecordSettings.semanticAutoIndexMode
+
+    fun setSemanticAutoIndexMode(mode: SemanticAutoIndexMode) {
+        RecordSettings.setSemanticAutoIndexMode(mode)
+    }
+
+    val imageAutoIndexMode: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode
+
+    fun setImageAutoIndexMode(mode: ImageAutoIndexMode) {
+        RecordSettings.setImageAutoIndexMode(mode)
+    }
+
+    val semanticBackendMode: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode
+
+    fun setSemanticBackendMode(mode: SemanticBackendMode) {
+        RecordSettings.setSemanticBackendMode(mode)
+    }
+
+    val imageCacheLimitBytes: StateFlow<Long> = RecordSettings.imageCacheLimitBytes
+
+    fun setImageCacheLimitBytes(limitBytes: Long) {
+        RecordSettings.setImageCacheLimitBytes(limitBytes)
+    }
+
+    val rememberSearchFilters: StateFlow<Boolean> = RecordSettings.rememberSearchFilters
+
+    fun setRememberSearchFilters(enabled: Boolean) {
+        RecordSettings.setRememberSearchFilters(enabled)
+    }
+
+    val searchResultLimit: StateFlow<Int> = RecordSettings.searchResultLimit
+
+    fun setSearchResultLimit(limit: Int) {
+        RecordSettings.setSearchResultLimit(limit)
     }
 
     fun setRedditRecordMode(mode: RedditRecordMode) {

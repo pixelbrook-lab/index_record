@@ -180,6 +180,8 @@ internal class HybridSearchEngine(
         limit: Int = DEFAULT_RESULT_LIMIT
     ): HybridSearchOutput = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
+        val effectiveLimit = limit.coerceAtLeast(1)
+        val routeLimit = maxOf(ROUTE_TOP_K, effectiveLimit)
         if (trimmed.isEmpty() || filter.sources.isEmpty()) {
             return@withContext HybridSearchOutput(
                 query = trimmed,
@@ -198,10 +200,10 @@ internal class HybridSearchEngine(
         coroutineScope {
             // Route A: Exact word-frequency FTS5 search (with SQL metadata filtering)
             val textExactDeferred = async {
-                if (runTextExact) ftsStore.searchTextExact(trimmed, ROUTE_TOP_K, filter) else emptyList()
+                if (runTextExact) ftsStore.searchTextExact(trimmed, routeLimit, filter) else emptyList()
             }
             val ocrExactDeferred = async {
-                if (runOcrExact) ftsStore.searchOcrExact(trimmed, ROUTE_TOP_K, filter) else emptyList()
+                if (runOcrExact) ftsStore.searchOcrExact(trimmed, routeLimit, filter) else emptyList()
             }
 
             // Route B: Semantic & Visual top-K via EmbeddingGemma 2 + USearch
@@ -226,11 +228,11 @@ internal class HybridSearchEngine(
                         if (filter.hasMetadataFilter) {
                             val candidateIds = ftsStore.getMatchingRecordIds(filter)
                             if (candidateIds.isNotEmpty()) {
-                                vectorStore.searchTextInKeys(queryVec, candidateIds.toLongArray(), ROUTE_TOP_K)
+                                vectorStore.searchTextInKeys(queryVec, candidateIds.toLongArray(), routeLimit)
                                     .filter { it.similarity >= MIN_SEMANTIC_SIMILARITY }
                             } else emptyList()
                         } else {
-                            vectorStore.searchTextTopK(queryVec, ROUTE_TOP_K)
+                            vectorStore.searchTextTopK(queryVec, routeLimit)
                                 .filter { it.similarity >= MIN_SEMANTIC_SIMILARITY }
                         }
                     } else emptyList()
@@ -239,11 +241,11 @@ internal class HybridSearchEngine(
                         val imgHits = if (filter.hasMetadataFilter) {
                             val candidateImgIds = ftsStore.getMatchingImageIds(filter)
                             if (candidateImgIds.isNotEmpty()) {
-                                vectorStore.searchImageInKeys(queryVec, candidateImgIds.toLongArray(), ROUTE_TOP_K)
+                                vectorStore.searchImageInKeys(queryVec, candidateImgIds.toLongArray(), routeLimit)
                                     .filter { it.similarity >= MIN_VISUAL_SIMILARITY }
                             } else emptyList()
                         } else {
-                            vectorStore.searchImageTopK(queryVec, ROUTE_TOP_K)
+                            vectorStore.searchImageTopK(queryVec, routeLimit)
                                 .filter { it.similarity >= MIN_VISUAL_SIMILARITY }
                         }
                         if (imgHits.isNotEmpty()) {
@@ -268,7 +270,7 @@ internal class HybridSearchEngine(
                 ocrExactHits = ocrExact,
                 textSemanticHits = vectorPair?.first.orEmpty(),
                 imageVisualHits = vectorPair?.second.orEmpty()
-            ).take(limit)
+            ).take(effectiveLimit)
 
             if (fused.isEmpty()) {
                 return@coroutineScope HybridSearchOutput(

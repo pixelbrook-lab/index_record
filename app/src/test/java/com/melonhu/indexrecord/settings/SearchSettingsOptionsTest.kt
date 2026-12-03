@@ -1,0 +1,74 @@
+package com.melonhu.indexrecord.settings
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SearchSettingsOptionsTest {
+
+    @Test
+    fun imageAutoIndexModeDefaultsToOffAndRespectsWifi() {
+        assertEquals(ImageAutoIndexMode.OFF, ImageAutoIndexMode.fromStoredValue(null))
+        assertEquals(ImageAutoIndexMode.OFF, ImageAutoIndexMode.fromStoredValue("INVALID"))
+        assertEquals(ImageAutoIndexMode.ON, ImageAutoIndexMode.fromStoredValue("ON"))
+        assertEquals(ImageAutoIndexMode.WIFI_ONLY, ImageAutoIndexMode.fromStoredValue("WIFI_ONLY"))
+
+        assertFalse(ImageAutoIndexMode.OFF.allowsAutoIndexing(isWifiConnected = true))
+        assertTrue(ImageAutoIndexMode.ON.allowsAutoIndexing(isWifiConnected = false))
+        assertFalse(ImageAutoIndexMode.WIFI_ONLY.allowsAutoIndexing(isWifiConnected = false))
+        assertTrue(ImageAutoIndexMode.WIFI_ONLY.allowsAutoIndexing(isWifiConnected = true))
+    }
+
+    @Test
+    fun semanticBackendModeDefaultsToAuto() {
+        assertEquals(SemanticBackendMode.AUTO, SemanticBackendMode.fromStoredValue(null))
+        assertEquals(SemanticBackendMode.AUTO, SemanticBackendMode.fromStoredValue("UNKNOWN"))
+        assertEquals(SemanticBackendMode.CPU_ONLY, SemanticBackendMode.fromStoredValue("CPU_ONLY"))
+    }
+
+    @Test
+    fun defaultsAndNormalizationMatchExpectations() {
+        assertEquals(ImageAutoIndexMode.OFF, RecordSettings.imageAutoIndexMode.value)
+        assertEquals(SemanticBackendMode.AUTO, RecordSettings.semanticBackendMode.value)
+        assertEquals(
+            SearchSettingsDefaults.IMAGE_CACHE_UNLIMITED_BYTES,
+            RecordSettings.imageCacheLimitBytes.value
+        )
+        assertEquals(
+            SearchSettingsDefaults.IMAGE_CACHE_UNLIMITED_BYTES,
+            SearchSettingsDefaults.IMAGE_CACHE_LIMIT_OPTIONS.last()
+        )
+        assertFalse(RecordSettings.rememberSearchFilters.value)
+        assertEquals(SearchSettingsDefaults.DEFAULT_SEARCH_RESULT_LIMIT, RecordSettings.searchResultLimit.value)
+
+        assertEquals(
+            SearchSettingsDefaults.DEFAULT_IMAGE_CACHE_LIMIT_BYTES,
+            SearchSettingsDefaults.normalizeImageCacheLimitBytes(-1L)
+        )
+        assertEquals(
+            SearchSettingsDefaults.IMAGE_CACHE_LIMIT_OPTIONS.first(),
+            SearchSettingsDefaults.normalizeImageCacheLimitBytes(SearchSettingsDefaults.IMAGE_CACHE_LIMIT_OPTIONS.first())
+        )
+        assertEquals(
+            SearchSettingsDefaults.DEFAULT_SEARCH_RESULT_LIMIT,
+            SearchSettingsDefaults.normalizeSearchResultLimit(999)
+        )
+        assertEquals(120, SearchSettingsDefaults.normalizeSearchResultLimit(120))
+    }
+
+    @Test
+    fun savedSearchFilterJsonRoundTrips() {
+        val original = SavedSearchFilter(
+            platforms = setOf("zhihu", "twitter"),
+            types = setOf("zhihu:answer"),
+            sources = setOf("TEXT_EXACT", "OCR_EXACT")
+        )
+        val encoded = RecordSettings.encodeSavedSearchFilter(original)
+        val decoded = RecordSettings.decodeSavedSearchFilter(encoded)
+        assertEquals(original, decoded)
+        assertNull(RecordSettings.decodeSavedSearchFilter(""))
+        assertNull(RecordSettings.decodeSavedSearchFilter("not-json"))
+    }
+}

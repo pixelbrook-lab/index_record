@@ -96,6 +96,8 @@ import com.melonhu.indexrecord.search.ModelDownloadStatus
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
+import com.melonhu.indexrecord.settings.ImageAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.filterPlatformLabel
@@ -777,12 +779,14 @@ private fun IndexingProgressEntryButton(
     onClick: () -> Unit
 ) {
     val overallPercent = state.overallProgressPercent.roundToInt().coerceIn(0, 100)
+    val isWaitingForPolicy = !state.isRunning && !state.isPaused && state.isAnyWaitingForPolicy
+    val isCalmPending = (state.isPaused || isWaitingForPolicy) && !state.isModelDownloading
     val isActiveOrPending = state.isRunning || state.isPaused || state.pendingTotalCount > 0
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (state.isPaused) {
+        color = if (isCalmPending) {
             MaterialTheme.colorScheme.secondaryContainer
         } else if (isActiveOrPending) {
             MaterialTheme.colorScheme.primaryContainer
@@ -813,14 +817,16 @@ private fun IndexingProgressEntryButton(
                     }
                 }
                 Text(
-                    text = if (state.isPaused && !state.isModelDownloading) {
-                        stringResource(R.string.search_progress_paused_short, overallPercent)
-                    } else {
-                        "$overallPercent%"
+                    text = when {
+                        state.isPaused && !state.isModelDownloading ->
+                            stringResource(R.string.search_progress_paused_short, overallPercent)
+                        isWaitingForPolicy ->
+                            stringResource(R.string.search_progress_waiting_short, overallPercent)
+                        else -> "$overallPercent%"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (state.isPaused && !state.isModelDownloading) {
+                    color = if (isCalmPending) {
                         MaterialTheme.colorScheme.onSecondaryContainer
                     } else {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -894,7 +900,19 @@ private fun IndexingProgressSheetContent(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.search_index_resume))
                 }
-            } else if (state.isRunning || state.pendingTotalCount > 0) {
+            } else if (state.isRunning) {
+                FilledTonalButton(onClick = onPause) {
+                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.search_index_pause))
+                }
+            } else if (state.isAnyWaitingForPolicy) {
+                FilledTonalButton(onClick = onResume) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.search_index_start_manual))
+                }
+            } else if (state.pendingTotalCount > 0) {
                 FilledTonalButton(onClick = onPause) {
                     Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -922,6 +940,8 @@ private fun IndexingProgressSheetContent(
                 state.isPaused && state.pendingTextCount > 0 -> stringResource(R.string.search_pipeline_paused)
                 state.isModelInitializing && state.pendingTextCount > 0 -> stringResource(R.string.search_index_stage_loading_model)
                 state.isTextRunning -> stringResource(R.string.search_pipeline_running_gpu)
+                state.isSemanticWaitingForPolicy && state.pendingTextCount > 0 ->
+                    semanticWaitingSubtitle(state.autoIndexMode)
                 state.pendingTextCount == 0 -> stringResource(R.string.search_pipeline_done)
                 else -> stringResource(R.string.search_pipeline_queued)
             },
@@ -942,7 +962,9 @@ private fun IndexingProgressSheetContent(
                         state.isPaused && (state.pendingDownloadCount > 0 || state.pendingOcrCount > 0) ->
                             stringResource(R.string.search_pipeline_paused)
                         state.isDownloadRunning -> stringResource(R.string.search_pipeline_downloading_ocr)
-                        state.pendingDownloadCount == 0 -> stringResource(R.string.search_pipeline_done)
+                        state.isImageWaitingForPolicy -> imageWaitingSubtitle(state.imageAutoIndexMode)
+                        state.pendingDownloadCount == 0 && state.pendingOcrCount == 0 ->
+                            stringResource(R.string.search_pipeline_done)
                         else -> stringResource(R.string.search_pipeline_queued)
                     }
                 )
@@ -966,6 +988,8 @@ private fun IndexingProgressSheetContent(
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingImageVecCount > 0 -> stringResource(R.string.search_pipeline_paused)
                 state.isImageVecRunning -> stringResource(R.string.search_pipeline_running_gpu)
+                state.isSemanticWaitingForPolicy && state.pendingImageVecCount > 0 ->
+                    semanticWaitingSubtitle(state.autoIndexMode)
                 state.isWaitingForTextBeforeImageVec -> stringResource(R.string.search_pipeline_waiting_text)
                 state.pendingImageVecCount == 0 -> stringResource(R.string.search_pipeline_done)
                 else -> stringResource(R.string.search_pipeline_waiting_download)
@@ -1030,6 +1054,18 @@ private fun IndexingProgressSheetContent(
         }
         Spacer(modifier = Modifier.height(16.dp))
     }
+}
+
+@Composable
+private fun semanticWaitingSubtitle(mode: SemanticAutoIndexMode): String = when (mode) {
+    SemanticAutoIndexMode.CHARGING_ONLY -> stringResource(R.string.search_pipeline_waiting_charging)
+    SemanticAutoIndexMode.OFF, SemanticAutoIndexMode.ON -> stringResource(R.string.search_pipeline_auto_off)
+}
+
+@Composable
+private fun imageWaitingSubtitle(mode: ImageAutoIndexMode): String = when (mode) {
+    ImageAutoIndexMode.WIFI_ONLY -> stringResource(R.string.search_pipeline_waiting_wifi)
+    ImageAutoIndexMode.OFF, ImageAutoIndexMode.ON -> stringResource(R.string.search_pipeline_image_auto_off)
 }
 
 @Composable

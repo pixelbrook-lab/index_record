@@ -1,0 +1,64 @@
+package com.melonhu.indexrecord.settings
+
+enum class ImageAutoIndexMode {
+    OFF,
+    ON,
+    WIFI_ONLY;
+
+    fun allowsAutoIndexing(isWifiConnected: Boolean): Boolean = when (this) {
+        OFF -> false
+        ON -> true
+        WIFI_ONLY -> isWifiConnected
+    }
+
+    companion object {
+        fun fromStoredValue(value: Any?): ImageAutoIndexMode =
+            entries.firstOrNull { it.name == value } ?: OFF
+    }
+}
+
+enum class SemanticBackendMode {
+    AUTO,
+    CPU_ONLY;
+
+    companion object {
+        fun fromStoredValue(value: Any?): SemanticBackendMode =
+            entries.firstOrNull { it.name == value } ?: AUTO
+    }
+}
+
+internal object SearchSettingsDefaults {
+    const val IMAGE_CACHE_UNLIMITED_BYTES = 0L
+    const val DEFAULT_IMAGE_CACHE_LIMIT_BYTES = IMAGE_CACHE_UNLIMITED_BYTES
+
+    private const val MB = 1024L * 1024L
+    private const val GB = 1024L * MB
+
+    val IMAGE_CACHE_LIMIT_OPTIONS: List<Long> = listOf(
+        128L * MB,
+        256L * MB,
+        512L * MB,
+        1L * GB,
+        2L * GB,
+        4L * GB,
+        8L * GB,
+        IMAGE_CACHE_UNLIMITED_BYTES
+    )
+
+    const val DEFAULT_SEARCH_RESULT_LIMIT = 60
+    val SEARCH_RESULT_LIMIT_OPTIONS: List<Int> = listOf(
+        20, 40, 60, 80, 100, 120, 140, 160, 180, 200
+    )
+
+    fun normalizeImageCacheLimitBytes(value: Long): Long =
+        if (value in IMAGE_CACHE_LIMIT_OPTIONS) value else DEFAULT_IMAGE_CACHE_LIMIT_BYTES
+
+    fun normalizeSearchResultLimit(value: Int): Int =
+        if (value in SEARCH_RESULT_LIMIT_OPTIONS) value else DEFAULT_SEARCH_RESULT_LIMIT
+}
+
+internal data class SavedSearchFilter(
+    val platforms: Set<String> = emptySet(),
+    val types: Set<String> = emptySet(),
+    val sources: Set<String> = emptySet()
+)

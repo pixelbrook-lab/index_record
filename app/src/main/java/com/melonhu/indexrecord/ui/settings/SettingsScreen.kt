@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
@@ -81,6 +82,11 @@ private enum class SettingsSubPage(
         titleRes = R.string.settings_section_record,
         subtitleRes = R.string.settings_section_record_desc,
         icon = Icons.Outlined.Tune
+    ),
+    SEARCH(
+        titleRes = R.string.settings_section_search,
+        subtitleRes = R.string.settings_section_search_desc,
+        icon = Icons.Outlined.Search
     ),
     DATA(
         titleRes = R.string.settings_section_data,
@@ -179,6 +185,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             SettingsSubPage.APPEARANCE -> AppearanceSettingsScreen(viewModel, onBack)
                             SettingsSubPage.STATS -> StatsSettingsScreen(viewModel, onBack)
                             SettingsSubPage.RECORD -> RecordSettingsScreen(viewModel, onBack)
+                            SettingsSubPage.SEARCH -> SearchSettingsScreen(viewModel, onBack)
                             SettingsSubPage.DATA -> DataSettingsScreen(onBack = onBack)
                             SettingsSubPage.UPDATE -> UpdateSettingsScreen(onBack = onBack)
                             SettingsSubPage.ABOUT -> AboutSettingsScreen(onBack = onBack)

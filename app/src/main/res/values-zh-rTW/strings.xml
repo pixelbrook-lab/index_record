@@ -58,12 +58,14 @@
     <string name="search_index_counts">待處理 %1$d（文字 %2$d · 圖片 %3$d）</string>
     <string name="search_index_pause">暫停索引</string>
     <string name="search_index_resume">繼續索引</string>
+    <string name="search_index_start_manual">開始索引</string>
     <string name="search_index_recheck">重試失敗</string>
     <string name="search_index_retry_count">重試失敗 (%1$d)</string>
     <string name="search_clear_image_cache">清除圖片快取 (%1$s)</string>
     <string name="search_progress_title">索引進度</string>
     <string name="search_progress_ready_short">已就緒</string>
     <string name="search_progress_paused_short">已暫停 %1$d%%</string>
+    <string name="search_progress_waiting_short">待索引 %1$d%%</string>
     <string name="search_pipeline_text_semantic">文字語義</string>
     <string name="search_pipeline_image_download">圖片下載與 OCR</string>
     <string name="search_pipeline_image_semantic">圖片語義</string>
@@ -73,6 +75,10 @@
     <string name="search_pipeline_waiting_download">等待圖片下載完成</string>
     <string name="search_pipeline_queued">等待處理</string>
     <string name="search_pipeline_paused">已暫停</string>
+    <string name="search_pipeline_auto_off">自動索引已關閉</string>
+    <string name="search_pipeline_waiting_charging">等待充電時自動索引</string>
+    <string name="search_pipeline_image_auto_off">自動下載與 OCR 已關閉</string>
+    <string name="search_pipeline_waiting_wifi">等待 Wi-Fi 時自動下載與 OCR</string>
     <string name="search_pipeline_done">已完成</string>
     <string name="search_pipeline_ocr_count">OCR %1$d/%2$d</string>
     <string name="search_pipeline_pending_only">待處理 %1$d</string>
@@ -158,6 +164,25 @@
     <string name="settings_section_appearance_desc">主題、語言、多條目預設收起</string>
     <string name="settings_section_stats_desc">回覆和評論統計口徑</string>
     <string name="settings_section_record_desc">各平台記錄形式</string>
+    <string name="settings_section_search">搜尋</string>
+    <string name="settings_section_search_desc">自動索引、圖片快取、篩選記憶與結果上限</string>
+    <string name="settings_search_auto_index">自動索引</string>
+    <string name="settings_search_auto_index_off">關閉</string>
+    <string name="settings_search_auto_index_on">開啟</string>
+    <string name="settings_search_auto_index_charging_only">僅充電時</string>
+    <string name="settings_search_image_auto_index">圖片自動下載與 OCR</string>
+    <string name="settings_search_image_auto_index_off">關閉</string>
+    <string name="settings_search_image_auto_index_on">開啟</string>
+    <string name="settings_search_image_auto_index_wifi_only">僅 Wi-Fi</string>
+    <string name="settings_search_backend">推理加速後端</string>
+    <string name="settings_search_backend_auto">自動（GPU）</string>
+    <string name="settings_search_backend_cpu_only">僅 CPU</string>
+    <string name="settings_search_image_cache_limit">圖片搜尋快取上限</string>
+    <string name="settings_search_image_cache_unlimited">不限制</string>
+    <string name="settings_search_remember_filters">記住上次篩選條件</string>
+    <string name="settings_search_remember_filters_desc">開啟後將在搜尋頁自動記住上次選擇的平台、類型與搜尋來源。</string>
+    <string name="settings_search_result_limit">單次結果數量上限</string>
+    <string name="settings_search_result_limit_value">%1$d 條</string>
 
     <!-- LSPosed Card -->
     <string name="lsposed_active">%1$s 已啟用</string>

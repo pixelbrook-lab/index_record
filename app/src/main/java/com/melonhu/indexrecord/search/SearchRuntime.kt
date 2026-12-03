@@ -1,11 +1,20 @@
 package com.melonhu.indexrecord.search
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.logic.RecordStorageEvents
 import com.melonhu.indexrecord.logic.RecordStorageObserver
+import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +48,11 @@ internal object SearchRuntime {
     private val _indexingState = MutableStateFlow(SearchIndexingState())
     val indexingState: StateFlow<SearchIndexingState> = _indexingState.asStateFlow()
 
+    private val _isCharging = MutableStateFlow(false)
+    private val _isWifiConnected = MutableStateFlow(false)
+    private var powerReceiverRegistered = false
+    private var networkCallbackRegistered = false
+
     private val storageObserver = object : RecordStorageObserver {
         override fun onRecordsPersisted(records: List<UniversalRecord>) {
             this@SearchRuntime.onRecordsPersisted(records)
@@ -54,13 +68,25 @@ internal object SearchRuntime {
         if (appContext != null) return
         val ctx = context.applicationContext
         appContext = ctx
+        _isCharging.value = queryIsCharging(ctx)
+        _isWifiConnected.value = queryIsWifiConnected(ctx)
+        registerPowerReceiver(ctx)
+        registerNetworkCallback(ctx)
         RecordStorageEvents.registerObserver(storageObserver)
         val deferred = CompletableDeferred<HybridSearchEngine?>()
         initDeferred = deferred
 
         runtimeScope.launch {
             try {
-                val coord = SearchIndexingCoordinator.create(ctx, ObjectBox.store)
+                val coord = SearchIndexingCoordinator.create(
+                    context = ctx,
+                    store = ObjectBox.store,
+                    autoIndexModeFlow = RecordSettings.semanticAutoIndexMode,
+                    isChargingFlow = _isCharging.asStateFlow(),
+                    imageAutoIndexModeFlow = RecordSettings.imageAutoIndexMode,
+                    isWifiConnectedFlow = _isWifiConnected.asStateFlow(),
+                    backendModeFlow = RecordSettings.semanticBackendMode
+                )
                 val eng = HybridSearchEngine(
                     ftsStore = coord.ftsStore,
                     vectorStore = coord.vectorStore,
@@ -165,4 +191,79 @@ internal object SearchRuntime {
             }
         }
     }
+
+    private fun registerPowerReceiver(context: Context) {
+        if (powerReceiverRegistered) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ignored: Context?, intent: Intent?) {
+                _isCharging.value = when (intent?.action) {
+                    Intent.ACTION_POWER_CONNECTED -> true
+                    Intent.ACTION_POWER_DISCONNECTED -> false
+                    else -> queryIsCharging(context)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        powerReceiverRegistered = true
+    }
+
+    private fun queryIsCharging(context: Context): Boolean {
+        val batteryIntent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        if (batteryIntent != null) {
+            return isChargingFromBatteryIntent(batteryIntent)
+        }
+        val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        return batteryManager?.isCharging == true
+    }
+
+    internal fun isChargingFromBatteryIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+        if (plugged != 0) return true
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        return status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+    }
+
+    private fun registerNetworkCallback(context: Context) {
+        if (networkCallbackRegistered) return
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    _isWifiConnected.value = queryIsWifiConnected(context)
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    _isWifiConnected.value = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                }
+
+                override fun onLost(network: Network) {
+                    _isWifiConnected.value = queryIsWifiConnected(context)
+                }
+            })
+            networkCallbackRegistered = true
+        }.onFailure { t ->
+            Log.w(TAG, "Failed to register network callback", t)
+        }
+    }
+
+    private fun queryIsWifiConnected(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+    }.getOrDefault(false)
 }

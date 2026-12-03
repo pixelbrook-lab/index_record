@@ -13,6 +13,7 @@ import com.melonhu.indexrecord.data.model.bodyFormat
 import com.melonhu.indexrecord.markdown.collectImageUrls
 import com.melonhu.indexrecord.markdown.contentToMdAst
 import com.melonhu.indexrecord.network.PlatformImageInterceptor
+import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -33,9 +34,13 @@ internal data class ProcessedImageData(
     val ocrText: String
 )
 
-internal class ImageSearchProcessor(context: Context) {
+internal class ImageSearchProcessor(
+    context: Context,
+    private val maxCacheBytesProvider: () -> Long = { RecordSettings.imageCacheLimitBytes.value }
+) {
 
     private val cacheDir = File(context.cacheDir, "search_image_cache").apply { mkdirs() }
+    private val cacheTrimLock = Any()
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -55,6 +60,7 @@ internal class ImageSearchProcessor(context: Context) {
         cacheDir.mkdirs()
         val target = cachedFileFor(cleanUrl)
         if (target.exists() && target.length() > 0L) {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
             return@withContext target
         }
 
@@ -103,6 +109,8 @@ internal class ImageSearchProcessor(context: Context) {
                         tmp.copyTo(target, overwrite = true)
                         tmp.delete()
                     }
+                    runCatching { target.setLastModified(System.currentTimeMillis()) }
+                    trimCacheIfNeeded(preserveFile = target)
                     return@withContext target
                 }
             } catch (e: IOException) {
@@ -160,7 +168,7 @@ internal class ImageSearchProcessor(context: Context) {
         return total
     }
 
-    fun clearCache(): Long {
+    fun clearCache(): Long = synchronized(cacheTrimLock) {
         val files = cacheDir.listFiles() ?: return 0L
         var freed = 0L
         for (file in files) {
@@ -170,6 +178,14 @@ internal class ImageSearchProcessor(context: Context) {
             }
         }
         return freed
+    }
+
+    fun trimCacheIfNeeded(preserveFile: File? = null): Long = synchronized(cacheTrimLock) {
+        trimImageCacheDirectory(
+            cacheDir = cacheDir,
+            maxBytes = maxCacheBytesProvider(),
+            preserveFile = preserveFile
+        )
     }
 
     private suspend fun runOcr(bitmap: Bitmap): String = suspendCancellableCoroutine { cont ->
@@ -283,4 +299,33 @@ internal class ImageSearchProcessor(context: Context) {
             return urls.toList()
         }
     }
+}
+
+internal fun trimImageCacheDirectory(
+    cacheDir: File,
+    maxBytes: Long,
+    preserveFile: File? = null
+): Long {
+    if (maxBytes <= 0L) return 0L
+    val files = cacheDir.listFiles()?.filter { it.isFile && it.name.endsWith(".img") } ?: return 0L
+    var totalBytes = 0L
+    for (file in files) {
+        totalBytes += file.length()
+    }
+    if (totalBytes <= maxBytes) return 0L
+
+    val candidates = files
+        .filter { preserveFile == null || it.absolutePath != preserveFile.absolutePath }
+        .sortedBy { it.lastModified() }
+
+    var freed = 0L
+    for (file in candidates) {
+        if (totalBytes <= maxBytes) break
+        val len = file.length()
+        if (file.delete()) {
+            totalBytes -= len
+            freed += len
+        }
+    }
+    return freed
 }

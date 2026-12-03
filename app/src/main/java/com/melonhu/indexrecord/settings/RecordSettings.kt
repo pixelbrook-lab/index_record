@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class TweetRecordMode {
     PUSH,
@@ -100,6 +102,27 @@ object RecordSettings {
     private const val APP_LANGUAGE = "app_language"
     private val _appLanguage = MutableStateFlow(AppLanguage.SYSTEM)
     val appLanguage = _appLanguage.asStateFlow()
+    private const val SEMANTIC_AUTO_INDEX_MODE = "semantic_auto_index_mode"
+    private val _semanticAutoIndexMode = MutableStateFlow(SemanticAutoIndexMode.OFF)
+    val semanticAutoIndexMode = _semanticAutoIndexMode.asStateFlow()
+    private const val IMAGE_AUTO_INDEX_MODE = "image_auto_index_mode"
+    private val _imageAutoIndexMode = MutableStateFlow(ImageAutoIndexMode.OFF)
+    val imageAutoIndexMode = _imageAutoIndexMode.asStateFlow()
+    private const val SEMANTIC_BACKEND_MODE = "semantic_backend_mode"
+    private val _semanticBackendMode = MutableStateFlow(SemanticBackendMode.AUTO)
+    val semanticBackendMode = _semanticBackendMode.asStateFlow()
+    private const val IMAGE_CACHE_LIMIT_BYTES = "image_cache_limit_bytes"
+    private val _imageCacheLimitBytes = MutableStateFlow(SearchSettingsDefaults.DEFAULT_IMAGE_CACHE_LIMIT_BYTES)
+    val imageCacheLimitBytes = _imageCacheLimitBytes.asStateFlow()
+    private const val REMEMBER_SEARCH_FILTERS = "remember_search_filters"
+    private val _rememberSearchFilters = MutableStateFlow(false)
+    val rememberSearchFilters = _rememberSearchFilters.asStateFlow()
+    private const val SEARCH_RESULT_LIMIT = "search_result_limit"
+    private val _searchResultLimit = MutableStateFlow(SearchSettingsDefaults.DEFAULT_SEARCH_RESULT_LIMIT)
+    val searchResultLimit = _searchResultLimit.asStateFlow()
+    private const val SAVED_SEARCH_FILTER = "saved_search_filter"
+    @Volatile
+    private var inMemorySavedSearchFilter: SavedSearchFilter? = null
     private lateinit var prefs: SharedPreferences
 
     fun init(context: Context) {
@@ -108,6 +131,17 @@ object RecordSettings {
         _collapseMultipleItems.value = prefs.getBoolean(COLLAPSE_MULTIPLE_ITEMS, true)
         _includeRepliesAndCommentsInStats.value = prefs.getBoolean(INCLUDE_REPLIES_AND_COMMENTS_IN_STATS, false)
         _appLanguage.value = AppLanguage.fromCode(prefs.getString(APP_LANGUAGE, ""))
+        _semanticAutoIndexMode.value = SemanticAutoIndexMode.fromStoredValue(prefs.all[SEMANTIC_AUTO_INDEX_MODE])
+        _imageAutoIndexMode.value = ImageAutoIndexMode.fromStoredValue(prefs.all[IMAGE_AUTO_INDEX_MODE])
+        _semanticBackendMode.value = SemanticBackendMode.fromStoredValue(prefs.all[SEMANTIC_BACKEND_MODE])
+        val storedCacheLimit = (prefs.all[IMAGE_CACHE_LIMIT_BYTES] as? Number)?.toLong()
+            ?: SearchSettingsDefaults.DEFAULT_IMAGE_CACHE_LIMIT_BYTES
+        _imageCacheLimitBytes.value = SearchSettingsDefaults.normalizeImageCacheLimitBytes(storedCacheLimit)
+        _rememberSearchFilters.value = prefs.getBoolean(REMEMBER_SEARCH_FILTERS, false)
+        val storedResultLimit = (prefs.all[SEARCH_RESULT_LIMIT] as? Number)?.toInt()
+            ?: SearchSettingsDefaults.DEFAULT_SEARCH_RESULT_LIMIT
+        _searchResultLimit.value = SearchSettingsDefaults.normalizeSearchResultLimit(storedResultLimit)
+        inMemorySavedSearchFilter = decodeSavedSearchFilter(prefs.getString(SAVED_SEARCH_FILTER, null))
     }
 
     fun getLanguage(context: Context): AppLanguage {
@@ -130,6 +164,100 @@ object RecordSettings {
     fun setCollapseMultipleItems(enabled: Boolean) {
         prefs.edit().putBoolean(COLLAPSE_MULTIPLE_ITEMS, enabled).apply()
         _collapseMultipleItems.value = enabled
+    }
+
+    fun setSemanticAutoIndexMode(mode: SemanticAutoIndexMode) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(SEMANTIC_AUTO_INDEX_MODE, mode.name).apply()
+        }
+        _semanticAutoIndexMode.value = mode
+    }
+
+    fun setImageAutoIndexMode(mode: ImageAutoIndexMode) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(IMAGE_AUTO_INDEX_MODE, mode.name).apply()
+        }
+        _imageAutoIndexMode.value = mode
+    }
+
+    fun setSemanticBackendMode(mode: SemanticBackendMode) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(SEMANTIC_BACKEND_MODE, mode.name).apply()
+        }
+        _semanticBackendMode.value = mode
+    }
+
+    fun setImageCacheLimitBytes(limitBytes: Long) {
+        val normalized = SearchSettingsDefaults.normalizeImageCacheLimitBytes(limitBytes)
+        if (::prefs.isInitialized) {
+            prefs.edit().putLong(IMAGE_CACHE_LIMIT_BYTES, normalized).apply()
+        }
+        _imageCacheLimitBytes.value = normalized
+    }
+
+    fun setRememberSearchFilters(enabled: Boolean) {
+        if (::prefs.isInitialized) {
+            val editor = prefs.edit().putBoolean(REMEMBER_SEARCH_FILTERS, enabled)
+            if (!enabled) {
+                editor.remove(SAVED_SEARCH_FILTER)
+            }
+            editor.apply()
+        }
+        if (!enabled) {
+            inMemorySavedSearchFilter = null
+        }
+        _rememberSearchFilters.value = enabled
+    }
+
+    fun setSearchResultLimit(limit: Int) {
+        val normalized = SearchSettingsDefaults.normalizeSearchResultLimit(limit)
+        if (::prefs.isInitialized) {
+            prefs.edit().putInt(SEARCH_RESULT_LIMIT, normalized).apply()
+        }
+        _searchResultLimit.value = normalized
+    }
+
+    internal fun getSavedSearchFilter(): SavedSearchFilter? =
+        if (::prefs.isInitialized) {
+            decodeSavedSearchFilter(prefs.getString(SAVED_SEARCH_FILTER, null))
+        } else {
+            inMemorySavedSearchFilter
+        }
+
+    internal fun saveSearchFilter(filter: SavedSearchFilter) {
+        inMemorySavedSearchFilter = filter
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(SAVED_SEARCH_FILTER, encodeSavedSearchFilter(filter)).apply()
+        }
+    }
+
+    internal fun encodeSavedSearchFilter(filter: SavedSearchFilter): String {
+        val obj = JSONObject()
+        obj.put("platforms", JSONArray(filter.platforms.toList()))
+        obj.put("types", JSONArray(filter.types.toList()))
+        obj.put("sources", JSONArray(filter.sources.toList()))
+        return obj.toString()
+    }
+
+    internal fun decodeSavedSearchFilter(raw: String?): SavedSearchFilter? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            fun readSet(key: String): Set<String> {
+                val arr = obj.optJSONArray(key) ?: return emptySet()
+                val set = LinkedHashSet<String>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) set.add(v)
+                }
+                return set
+            }
+            SavedSearchFilter(
+                platforms = readSet("platforms"),
+                types = readSet("types"),
+                sources = readSet("sources")
+            )
+        }.getOrNull()
     }
 
     var blueskyRecordMode: BlueskyRecordMode
