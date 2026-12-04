@@ -40,13 +40,17 @@ internal fun SearchSettingsScreen(
             options = listOf(
                 SemanticAutoIndexMode.OFF,
                 SemanticAutoIndexMode.ON,
-                SemanticAutoIndexMode.CHARGING_ONLY
+                SemanticAutoIndexMode.CHARGING_ONLY,
+                SemanticAutoIndexMode.SCREEN_OFF_ONLY,
+                SemanticAutoIndexMode.SCREEN_OFF_AND_CHARGING
             ),
             label = {
                 when (it) {
                     SemanticAutoIndexMode.OFF -> stringResource(R.string.settings_search_auto_index_off)
                     SemanticAutoIndexMode.ON -> stringResource(R.string.settings_search_auto_index_on)
                     SemanticAutoIndexMode.CHARGING_ONLY -> stringResource(R.string.settings_search_auto_index_charging_only)
+                    SemanticAutoIndexMode.SCREEN_OFF_ONLY -> stringResource(R.string.settings_search_auto_index_screen_off_only)
+                    SemanticAutoIndexMode.SCREEN_OFF_AND_CHARGING -> stringResource(R.string.settings_search_auto_index_screen_off_charging)
                 }
             },
             onSelect = viewModel::setSemanticAutoIndexMode
@@ -58,13 +62,15 @@ internal fun SearchSettingsScreen(
             options = listOf(
                 ImageAutoIndexMode.OFF,
                 ImageAutoIndexMode.ON,
-                ImageAutoIndexMode.WIFI_ONLY
+                ImageAutoIndexMode.WIFI_ONLY,
+                ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY
             ),
             label = {
                 when (it) {
                     ImageAutoIndexMode.OFF -> stringResource(R.string.settings_search_image_auto_index_off)
                     ImageAutoIndexMode.ON -> stringResource(R.string.settings_search_image_auto_index_on)
                     ImageAutoIndexMode.WIFI_ONLY -> stringResource(R.string.settings_search_image_auto_index_wifi_only)
+                    ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY -> stringResource(R.string.settings_search_image_auto_index_screen_off_wifi)
                 }
             },
             onSelect = viewModel::setImageAutoIndexMode

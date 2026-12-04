@@ -939,7 +939,7 @@ private fun IndexingProgressSheetContent(
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingTextCount > 0 -> stringResource(R.string.search_pipeline_paused)
                 state.isModelInitializing && state.pendingTextCount > 0 -> stringResource(R.string.search_index_stage_loading_model)
-                state.isTextRunning -> stringResource(R.string.search_pipeline_running_gpu)
+                state.isTextRunning -> semanticRunningSubtitle(state.activeBackend)
                 state.isSemanticWaitingForPolicy && state.pendingTextCount > 0 ->
                     semanticWaitingSubtitle(state.autoIndexMode)
                 state.pendingTextCount == 0 -> stringResource(R.string.search_pipeline_done)
@@ -987,7 +987,7 @@ private fun IndexingProgressSheetContent(
             statusSubtitle = when {
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingImageVecCount > 0 -> stringResource(R.string.search_pipeline_paused)
-                state.isImageVecRunning -> stringResource(R.string.search_pipeline_running_gpu)
+                state.isImageVecRunning -> semanticRunningSubtitle(state.activeBackend)
                 state.isSemanticWaitingForPolicy && state.pendingImageVecCount > 0 ->
                     semanticWaitingSubtitle(state.autoIndexMode)
                 state.isWaitingForTextBeforeImageVec -> stringResource(R.string.search_pipeline_waiting_text)
@@ -1057,14 +1057,25 @@ private fun IndexingProgressSheetContent(
 }
 
 @Composable
+private fun semanticRunningSubtitle(activeBackend: String): String =
+    if (activeBackend.isNotBlank() && activeBackend != "UNINITIALIZED") {
+        stringResource(R.string.search_pipeline_running_backend, activeBackend)
+    } else {
+        stringResource(R.string.search_pipeline_running_gpu)
+    }
+
+@Composable
 private fun semanticWaitingSubtitle(mode: SemanticAutoIndexMode): String = when (mode) {
     SemanticAutoIndexMode.CHARGING_ONLY -> stringResource(R.string.search_pipeline_waiting_charging)
+    SemanticAutoIndexMode.SCREEN_OFF_ONLY -> stringResource(R.string.search_pipeline_waiting_screen_off)
+    SemanticAutoIndexMode.SCREEN_OFF_AND_CHARGING -> stringResource(R.string.search_pipeline_waiting_screen_off_charging)
     SemanticAutoIndexMode.OFF, SemanticAutoIndexMode.ON -> stringResource(R.string.search_pipeline_auto_off)
 }
 
 @Composable
 private fun imageWaitingSubtitle(mode: ImageAutoIndexMode): String = when (mode) {
     ImageAutoIndexMode.WIFI_ONLY -> stringResource(R.string.search_pipeline_waiting_wifi)
+    ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY -> stringResource(R.string.search_pipeline_waiting_screen_off_wifi)
     ImageAutoIndexMode.OFF, ImageAutoIndexMode.ON -> stringResource(R.string.search_pipeline_image_auto_off)
 }
 

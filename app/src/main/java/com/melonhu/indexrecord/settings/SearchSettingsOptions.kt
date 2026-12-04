@@ -3,12 +3,17 @@ package com.melonhu.indexrecord.settings
 enum class ImageAutoIndexMode {
     OFF,
     ON,
-    WIFI_ONLY;
+    WIFI_ONLY,
+    SCREEN_OFF_WIFI_ONLY;
 
-    fun allowsAutoIndexing(isWifiConnected: Boolean): Boolean = when (this) {
+    val requiresScreenOff: Boolean
+        get() = this == SCREEN_OFF_WIFI_ONLY
+
+    fun allowsAutoIndexing(isWifiConnected: Boolean, isScreenOff: Boolean = false): Boolean = when (this) {
         OFF -> false
         ON -> true
         WIFI_ONLY -> isWifiConnected
+        SCREEN_OFF_WIFI_ONLY -> isScreenOff && isWifiConnected
     }
 
     companion object {

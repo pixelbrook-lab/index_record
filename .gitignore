@@ -41,3 +41,5 @@ release-assets/
 local.properties
 gradle/gradle-daemon-jvm.properties
 release.jks
+
+app/objectbox-jni-windows-x64.dll

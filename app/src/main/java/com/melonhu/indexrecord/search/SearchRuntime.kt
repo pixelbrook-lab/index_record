@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.melonhu.indexrecord.ObjectBox
@@ -49,9 +50,13 @@ internal object SearchRuntime {
     val indexingState: StateFlow<SearchIndexingState> = _indexingState.asStateFlow()
 
     private val _isCharging = MutableStateFlow(false)
+    private val _isScreenOff = MutableStateFlow(false)
     private val _isWifiConnected = MutableStateFlow(false)
     private var powerReceiverRegistered = false
+    private var screenReceiverRegistered = false
     private var networkCallbackRegistered = false
+    @Volatile
+    private var lastScreenOffKeepAlive = false
 
     private val storageObserver = object : RecordStorageObserver {
         override fun onRecordsPersisted(records: List<UniversalRecord>) {
@@ -69,8 +74,10 @@ internal object SearchRuntime {
         val ctx = context.applicationContext
         appContext = ctx
         _isCharging.value = queryIsCharging(ctx)
+        _isScreenOff.value = queryIsScreenOff(ctx)
         _isWifiConnected.value = queryIsWifiConnected(ctx)
         registerPowerReceiver(ctx)
+        registerScreenReceiver(ctx)
         registerNetworkCallback(ctx)
         RecordStorageEvents.registerObserver(storageObserver)
         val deferred = CompletableDeferred<HybridSearchEngine?>()
@@ -83,6 +90,7 @@ internal object SearchRuntime {
                     store = ObjectBox.store,
                     autoIndexModeFlow = RecordSettings.semanticAutoIndexMode,
                     isChargingFlow = _isCharging.asStateFlow(),
+                    isScreenOffFlow = _isScreenOff.asStateFlow(),
                     imageAutoIndexModeFlow = RecordSettings.imageAutoIndexMode,
                     isWifiConnectedFlow = _isWifiConnected.asStateFlow(),
                     backendModeFlow = RecordSettings.semanticBackendMode
@@ -99,6 +107,11 @@ internal object SearchRuntime {
                 coord.start()
                 coord.state.collect { state ->
                     _indexingState.value = state
+                    val shouldKeepAlive = state.shouldRunScreenOffKeepAlive
+                    if (shouldKeepAlive != lastScreenOffKeepAlive) {
+                        lastScreenOffKeepAlive = shouldKeepAlive
+                        ScreenOffIndexingService.sync(ctx, shouldKeepAlive)
+                    }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to initialize search runtime", t)
@@ -215,6 +228,37 @@ internal object SearchRuntime {
         )
         powerReceiverRegistered = true
     }
+
+    private fun registerScreenReceiver(context: Context) {
+        if (screenReceiverRegistered) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ignored: Context?, intent: Intent?) {
+                _isScreenOff.value = when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> true
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> false
+                    else -> queryIsScreenOff(context)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        screenReceiverRegistered = true
+    }
+
+    private fun queryIsScreenOff(context: Context): Boolean = runCatching {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            ?: return false
+        !pm.isInteractive
+    }.getOrDefault(false)
 
     private fun queryIsCharging(context: Context): Boolean {
         val batteryIntent = runCatching {

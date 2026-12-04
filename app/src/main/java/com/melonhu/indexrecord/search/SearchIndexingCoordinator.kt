@@ -39,6 +39,7 @@ internal data class SearchIndexingState(
     val isPaused: Boolean = false,
     val autoIndexMode: SemanticAutoIndexMode = SemanticAutoIndexMode.OFF,
     val isCharging: Boolean = false,
+    val isScreenOff: Boolean = false,
     val isManualSemanticIndexing: Boolean = false,
     val imageAutoIndexMode: ImageAutoIndexMode = ImageAutoIndexMode.OFF,
     val isWifiConnected: Boolean = false,
@@ -121,7 +122,7 @@ internal data class SearchIndexingState(
         get() = isModelReady && pendingTextCount > 0 && pendingImageVecCount > 0 && !isImageVecRunning
 
     val isSemanticAutoAllowed: Boolean
-        get() = autoIndexMode.allowsAutoIndexing(isCharging)
+        get() = autoIndexMode.allowsAutoIndexing(isCharging = isCharging, isScreenOff = isScreenOff)
 
     val canRunSemanticNow: Boolean
         get() = !isPaused && (isSemanticAutoAllowed || isManualSemanticIndexing)
@@ -133,7 +134,7 @@ internal data class SearchIndexingState(
         get() = hasPendingSemanticWork && !isPaused && !isSemanticAutoAllowed && !isManualSemanticIndexing
 
     val isImageAutoAllowed: Boolean
-        get() = imageAutoIndexMode.allowsAutoIndexing(isWifiConnected)
+        get() = imageAutoIndexMode.allowsAutoIndexing(isWifiConnected = isWifiConnected, isScreenOff = isScreenOff)
 
     val canRunImageNow: Boolean
         get() = !isPaused && (isImageAutoAllowed || isManualImageIndexing)
@@ -146,6 +147,12 @@ internal data class SearchIndexingState(
 
     val isAnyWaitingForPolicy: Boolean
         get() = isSemanticWaitingForPolicy || isImageWaitingForPolicy
+
+    val shouldRunScreenOffKeepAlive: Boolean
+        get() = isScreenOff && !isPaused && (
+            (autoIndexMode.requiresScreenOff && isSemanticAutoAllowed && (hasPendingSemanticWork || isTextRunning || isImageVecRunning || isModelInitializing)) ||
+                (imageAutoIndexMode.requiresScreenOff && isImageAutoAllowed && (hasPendingImageWork || isDownloadRunning))
+            )
 }
 
 internal class SearchIndexingCoordinator(
@@ -157,6 +164,7 @@ internal class SearchIndexingCoordinator(
     internal val imageProcessor: ImageSearchProcessor,
     private val autoIndexModeFlow: StateFlow<SemanticAutoIndexMode> = RecordSettings.semanticAutoIndexMode,
     private val isChargingFlow: StateFlow<Boolean> = MutableStateFlow(false),
+    private val isScreenOffFlow: StateFlow<Boolean> = MutableStateFlow(false),
     private val imageAutoIndexModeFlow: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode,
     private val isWifiConnectedFlow: StateFlow<Boolean> = MutableStateFlow(false),
     private val backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode,
@@ -208,13 +216,31 @@ internal class SearchIndexingCoordinator(
         }
         scope.launch {
             isChargingFlow.drop(1).collect { charging ->
-                if (!charging && autoIndexModeFlow.value == SemanticAutoIndexMode.CHARGING_ONLY) {
+                if (!charging && (
+                        autoIndexModeFlow.value == SemanticAutoIndexMode.CHARGING_ONLY ||
+                            autoIndexModeFlow.value == SemanticAutoIndexMode.SCREEN_OFF_AND_CHARGING
+                        )
+                ) {
                     _manualSemanticIndexing.value = false
                 }
                 refreshCounts()
                 if (canRunSemanticIndexing()) {
                     gpuWakeChannel.trySend(Unit)
                 }
+            }
+        }
+        scope.launch {
+            isScreenOffFlow.drop(1).collect { screenOff ->
+                if (!screenOff) {
+                    if (autoIndexModeFlow.value.requiresScreenOff) {
+                        _manualSemanticIndexing.value = false
+                    }
+                    if (imageAutoIndexModeFlow.value.requiresScreenOff) {
+                        _manualImageIndexing.value = false
+                    }
+                }
+                refreshCounts()
+                wakeWorkersIfAllowed()
             }
         }
         scope.launch {
@@ -228,7 +254,11 @@ internal class SearchIndexingCoordinator(
         }
         scope.launch {
             isWifiConnectedFlow.drop(1).collect { wifi ->
-                if (!wifi && imageAutoIndexModeFlow.value == ImageAutoIndexMode.WIFI_ONLY) {
+                if (!wifi && (
+                        imageAutoIndexModeFlow.value == ImageAutoIndexMode.WIFI_ONLY ||
+                            imageAutoIndexModeFlow.value == ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY
+                        )
+                ) {
                     _manualImageIndexing.value = false
                 }
                 refreshCounts()
@@ -268,14 +298,18 @@ internal class SearchIndexingCoordinator(
 
     private fun canRunSemanticIndexing(): Boolean {
         if (_isPaused.value) return false
-        return autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) ||
-            _manualSemanticIndexing.value
+        return autoIndexModeFlow.value.allowsAutoIndexing(
+            isCharging = isChargingFlow.value,
+            isScreenOff = isScreenOffFlow.value
+        ) || _manualSemanticIndexing.value
     }
 
     private fun canRunImageDownloadAndOcr(): Boolean {
         if (_isPaused.value) return false
-        return imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) ||
-            _manualImageIndexing.value
+        return imageAutoIndexModeFlow.value.allowsAutoIndexing(
+            isWifiConnected = isWifiConnectedFlow.value,
+            isScreenOff = isScreenOffFlow.value
+        ) || _manualImageIndexing.value
     }
 
     private fun wakeWorkersIfAllowed() {
@@ -312,13 +346,13 @@ internal class SearchIndexingCoordinator(
     fun resume() {
         _isPaused.value = false
         val counts = ftsStore.getIndexingCounts()
-        if (!autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) &&
+        if (!autoIndexModeFlow.value.allowsAutoIndexing(isCharging = isChargingFlow.value, isScreenOff = isScreenOffFlow.value) &&
             modelManager.isModelDownloaded() &&
             (counts.pendingText > 0 || counts.pendingImageVec > 0)
         ) {
             _manualSemanticIndexing.value = true
         }
-        if (!imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) &&
+        if (!imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnected = isWifiConnectedFlow.value, isScreenOff = isScreenOffFlow.value) &&
             (counts.pendingDownload > 0 || counts.pendingOcr > 0)
         ) {
             _manualImageIndexing.value = true
@@ -734,6 +768,7 @@ internal class SearchIndexingCoordinator(
                 isPaused = _isPaused.value,
                 autoIndexMode = autoIndexModeFlow.value,
                 isCharging = isChargingFlow.value,
+                isScreenOff = isScreenOffFlow.value,
                 isManualSemanticIndexing = _manualSemanticIndexing.value,
                 imageAutoIndexMode = imageAutoIndexModeFlow.value,
                 isWifiConnected = isWifiConnectedFlow.value,
@@ -801,6 +836,7 @@ internal class SearchIndexingCoordinator(
             store: BoxStore = ObjectBox.store,
             autoIndexModeFlow: StateFlow<SemanticAutoIndexMode> = RecordSettings.semanticAutoIndexMode,
             isChargingFlow: StateFlow<Boolean> = MutableStateFlow(false),
+            isScreenOffFlow: StateFlow<Boolean> = MutableStateFlow(false),
             imageAutoIndexModeFlow: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode,
             isWifiConnectedFlow: StateFlow<Boolean> = MutableStateFlow(false),
             backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode,
@@ -818,6 +854,7 @@ internal class SearchIndexingCoordinator(
                 imageProcessor = ImageSearchProcessor(appCtx) { imageCacheLimitBytesFlow.value },
                 autoIndexModeFlow = autoIndexModeFlow,
                 isChargingFlow = isChargingFlow,
+                isScreenOffFlow = isScreenOffFlow,
                 imageAutoIndexModeFlow = imageAutoIndexModeFlow,
                 isWifiConnectedFlow = isWifiConnectedFlow,
                 backendModeFlow = backendModeFlow,

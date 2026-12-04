@@ -79,6 +79,13 @@
     <string name="search_pipeline_waiting_charging">等待充電時自動索引</string>
     <string name="search_pipeline_image_auto_off">自動下載與 OCR 已關閉</string>
     <string name="search_pipeline_waiting_wifi">等待 Wi-Fi 時自動下載與 OCR</string>
+    <string name="search_pipeline_running_backend">%1$s 推論中…</string>
+    <string name="search_pipeline_waiting_screen_off">等待熄屏時自動索引</string>
+    <string name="search_pipeline_waiting_screen_off_charging">等待熄屏且充電時自動索引</string>
+    <string name="search_pipeline_waiting_screen_off_wifi">等待熄屏且連接 Wi-Fi 時自動下載與 OCR</string>
+    <string name="search_screen_off_channel_name">熄屏自動索引</string>
+    <string name="search_screen_off_service_title">小茵記錄正在熄屏建立索引</string>
+    <string name="search_screen_off_service_desc">亮屏或完成後將自動停止</string>
     <string name="search_pipeline_done">已完成</string>
     <string name="search_pipeline_ocr_count">OCR %1$d/%2$d</string>
     <string name="search_pipeline_pending_only">待處理 %1$d</string>
@@ -170,10 +177,13 @@
     <string name="settings_search_auto_index_off">關閉</string>
     <string name="settings_search_auto_index_on">開啟</string>
     <string name="settings_search_auto_index_charging_only">僅充電時</string>
+    <string name="settings_search_auto_index_screen_off_only">僅熄屏時</string>
+    <string name="settings_search_auto_index_screen_off_charging">熄屏且充電時</string>
     <string name="settings_search_image_auto_index">圖片自動下載與 OCR</string>
     <string name="settings_search_image_auto_index_off">關閉</string>
     <string name="settings_search_image_auto_index_on">開啟</string>
     <string name="settings_search_image_auto_index_wifi_only">僅 Wi-Fi</string>
+    <string name="settings_search_image_auto_index_screen_off_wifi">熄屏且 Wi-Fi</string>
     <string name="settings_search_backend">推理加速後端</string>
     <string name="settings_search_backend_auto">自動（GPU）</string>
     <string name="settings_search_backend_cpu_only">僅 CPU</string>

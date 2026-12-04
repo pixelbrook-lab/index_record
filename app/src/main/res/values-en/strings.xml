@@ -99,6 +99,13 @@
     <string name="search_pipeline_waiting_charging">Waiting for charger</string>
     <string name="search_pipeline_image_auto_off">Auto download &amp; OCR is off</string>
     <string name="search_pipeline_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="search_pipeline_running_backend">Running on %1$s…</string>
+    <string name="search_pipeline_waiting_screen_off">Waiting for screen off</string>
+    <string name="search_pipeline_waiting_screen_off_charging">Waiting for screen off &amp; charger</string>
+    <string name="search_pipeline_waiting_screen_off_wifi">Waiting for screen off &amp; Wi-Fi</string>
+    <string name="search_screen_off_channel_name">Screen-off indexing</string>
+    <string name="search_screen_off_service_title">Index Record is indexing while screen is off</string>
+    <string name="search_screen_off_service_desc">Stops automatically when screen turns on or finished</string>
     <string name="search_pipeline_done">Done</string>
     <string name="search_pipeline_ocr_count">OCR %1$d/%2$d</string>
     <string name="search_pipeline_pending_only">Pending %1$d</string>
@@ -230,12 +237,15 @@
     <string name="settings_search_auto_index_off">Off</string>
     <string name="settings_search_auto_index_on">On</string>
     <string name="settings_search_auto_index_charging_only">Charging only</string>
+    <string name="settings_search_auto_index_screen_off_only">Screen off only</string>
+    <string name="settings_search_auto_index_screen_off_charging">Screen off &amp; charging</string>
     <string
         name="settings_search_image_auto_index"
     >Auto image download &amp; OCR</string>
     <string name="settings_search_image_auto_index_off">Off</string>
     <string name="settings_search_image_auto_index_on">On</string>
     <string name="settings_search_image_auto_index_wifi_only">Wi-Fi only</string>
+    <string name="settings_search_image_auto_index_screen_off_wifi">Screen off &amp; Wi-Fi</string>
     <string name="settings_search_backend">Inference backend</string>
     <string name="settings_search_backend_auto">Auto (GPU)</string>
     <string name="settings_search_backend_cpu_only">CPU only</string>

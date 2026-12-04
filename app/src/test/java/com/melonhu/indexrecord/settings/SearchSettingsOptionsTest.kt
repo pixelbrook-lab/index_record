@@ -9,16 +9,21 @@ import org.junit.Test
 class SearchSettingsOptionsTest {
 
     @Test
-    fun imageAutoIndexModeDefaultsToOffAndRespectsWifi() {
+    fun imageAutoIndexModeDefaultsToOffAndRespectsWifiAndScreenOff() {
         assertEquals(ImageAutoIndexMode.OFF, ImageAutoIndexMode.fromStoredValue(null))
         assertEquals(ImageAutoIndexMode.OFF, ImageAutoIndexMode.fromStoredValue("INVALID"))
         assertEquals(ImageAutoIndexMode.ON, ImageAutoIndexMode.fromStoredValue("ON"))
         assertEquals(ImageAutoIndexMode.WIFI_ONLY, ImageAutoIndexMode.fromStoredValue("WIFI_ONLY"))
+        assertEquals(ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY, ImageAutoIndexMode.fromStoredValue("SCREEN_OFF_WIFI_ONLY"))
 
-        assertFalse(ImageAutoIndexMode.OFF.allowsAutoIndexing(isWifiConnected = true))
-        assertTrue(ImageAutoIndexMode.ON.allowsAutoIndexing(isWifiConnected = false))
-        assertFalse(ImageAutoIndexMode.WIFI_ONLY.allowsAutoIndexing(isWifiConnected = false))
-        assertTrue(ImageAutoIndexMode.WIFI_ONLY.allowsAutoIndexing(isWifiConnected = true))
+        assertFalse(ImageAutoIndexMode.OFF.allowsAutoIndexing(isWifiConnected = true, isScreenOff = true))
+        assertTrue(ImageAutoIndexMode.ON.allowsAutoIndexing(isWifiConnected = false, isScreenOff = false))
+        assertFalse(ImageAutoIndexMode.WIFI_ONLY.allowsAutoIndexing(isWifiConnected = false, isScreenOff = true))
+        assertTrue(ImageAutoIndexMode.WIFI_ONLY.allowsAutoIndexing(isWifiConnected = true, isScreenOff = false))
+        assertFalse(ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY.allowsAutoIndexing(isWifiConnected = true, isScreenOff = false))
+        assertFalse(ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY.allowsAutoIndexing(isWifiConnected = false, isScreenOff = true))
+        assertTrue(ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY.allowsAutoIndexing(isWifiConnected = true, isScreenOff = true))
+        assertTrue(ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY.requiresScreenOff)
     }
 
     @Test

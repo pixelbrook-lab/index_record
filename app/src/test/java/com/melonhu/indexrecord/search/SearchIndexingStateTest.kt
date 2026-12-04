@@ -96,4 +96,48 @@ class SearchIndexingStateTest {
         assertTrue(manualImage.canRunImageNow)
         assertFalse(manualImage.isImageWaitingForPolicy)
     }
+
+    @Test
+    fun screenOffPolicyAndKeepAliveFollowScreenAndQueueState() {
+        val screenOnPending = SearchIndexingState(
+            autoIndexMode = SemanticAutoIndexMode.SCREEN_OFF_ONLY,
+            isScreenOff = false,
+            modelDownloadState = readyModel,
+            pendingTextCount = 8
+        )
+        assertFalse(screenOnPending.isSemanticAutoAllowed)
+        assertFalse(screenOnPending.canRunSemanticNow)
+        assertTrue(screenOnPending.isSemanticWaitingForPolicy)
+        assertFalse(screenOnPending.shouldRunScreenOffKeepAlive)
+
+        val screenOffPending = screenOnPending.copy(isScreenOff = true)
+        assertTrue(screenOffPending.isSemanticAutoAllowed)
+        assertTrue(screenOffPending.canRunSemanticNow)
+        assertFalse(screenOffPending.isSemanticWaitingForPolicy)
+        assertTrue(screenOffPending.shouldRunScreenOffKeepAlive)
+
+        val screenOffDrained = screenOffPending.copy(pendingTextCount = 0)
+        assertFalse(screenOffDrained.shouldRunScreenOffKeepAlive)
+
+        val screenOffChargingUnplugged = screenOffPending.copy(
+            autoIndexMode = SemanticAutoIndexMode.SCREEN_OFF_AND_CHARGING,
+            isCharging = false
+        )
+        assertFalse(screenOffChargingUnplugged.isSemanticAutoAllowed)
+        assertFalse(screenOffChargingUnplugged.shouldRunScreenOffKeepAlive)
+
+        val screenOffChargingPlugged = screenOffChargingUnplugged.copy(isCharging = true)
+        assertTrue(screenOffChargingPlugged.isSemanticAutoAllowed)
+        assertTrue(screenOffChargingPlugged.shouldRunScreenOffKeepAlive)
+
+        val screenOffImageWifi = SearchIndexingState(
+            imageAutoIndexMode = ImageAutoIndexMode.SCREEN_OFF_WIFI_ONLY,
+            isWifiConnected = true,
+            isScreenOff = true,
+            pendingDownloadCount = 3
+        )
+        assertTrue(screenOffImageWifi.isImageAutoAllowed)
+        assertTrue(screenOffImageWifi.shouldRunScreenOffKeepAlive)
+        assertFalse(screenOffImageWifi.copy(isScreenOff = false).shouldRunScreenOffKeepAlive)
+    }
 }
