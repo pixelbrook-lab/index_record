@@ -22,7 +22,9 @@ object PlatformImageInterceptor : Interceptor {
     }
 
     internal fun rewrite(request: Request): Request {
-        val upgradedUrl = secureXiaohongshuImageUrl(secureNeteaseImageUrl(secureBilibiliImageUrl(request.url)))
+        val upgradedUrl = secureStage1stImageUrl(
+            secureXiaohongshuImageUrl(secureNeteaseImageUrl(secureBilibiliImageUrl(request.url)))
+        )
         val url = upgradedUrl.toString()
         val host = upgradedUrl.host
         val builder = if (upgradedUrl == request.url) {
@@ -49,6 +51,11 @@ object PlatformImageInterceptor : Interceptor {
             host == "xhscdn.com" || host.endsWith(".xhscdn.com") || host == "ci.xiaohongshu.com" -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
                 builder.header("Referer", "https://www.xiaohongshu.com/")
+            }
+            host == "saraba1st.com" || host.endsWith(".saraba1st.com") ||
+                host == "stage1st.com" || host.endsWith(".stage1st.com") -> {
+                builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
+                builder.header("Referer", "https://bbs.saraba1st.com/2b/")
             }
             else -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
@@ -77,6 +84,18 @@ internal fun secureNeteaseImageUrl(url: HttpUrl): HttpUrl =
 // Xiaohongshu supplies HTTP sns-*.xhscdn.com URLs in note image payloads.
 internal fun secureXiaohongshuImageUrl(url: HttpUrl): HttpUrl =
     if (!url.isHttps && url.port == 80 && (url.host == "xhscdn.com" || url.host.endsWith(".xhscdn.com") || url.host == "ci.xiaohongshu.com")) {
+        url.newBuilder().scheme("https").port(443).build()
+    } else {
+        url
+    }
+
+// Stage1st supplies HTTP saraba1st/stage1st CDN image URLs in older posts and avatars.
+internal fun secureStage1stImageUrl(url: HttpUrl): HttpUrl =
+    if (!url.isHttps && url.port == 80 && (
+            url.host == "saraba1st.com" || url.host.endsWith(".saraba1st.com") ||
+                url.host == "stage1st.com" || url.host.endsWith(".stage1st.com")
+            )
+    ) {
         url.newBuilder().scheme("https").port(443).build()
     } else {
         url

@@ -423,6 +423,7 @@
     <string name="type_opus">Opus post</string>
     <string name="platform_netease">NetEase Cloud Music</string>
     <string name="platform_xiaohongshu">Xiaohongshu</string>
+    <string name="platform_stage1st">Stage1st</string>
     <string name="type_song">Song</string>
     <string name="type_playlist">Playlist</string>
     <string name="type_album">Album</string>

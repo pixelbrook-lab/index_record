@@ -17,6 +17,7 @@ import com.melonhu.indexrecord.parser.nga.NgaParser
 import com.melonhu.indexrecord.parser.bilibili.BilibiliParser
 import com.melonhu.indexrecord.parser.netease.NeteaseParser
 import com.melonhu.indexrecord.parser.xiaohongshu.XiaohongshuParser
+import com.melonhu.indexrecord.parser.stage1st.Stage1stParser
 
 /**
  * 平台解析器注册中心。
@@ -39,7 +40,8 @@ object ParserRegistry {
         NgaParser,
         BilibiliParser,
         NeteaseParser,
-        XiaohongshuParser
+        XiaohongshuParser,
+        Stage1stParser
     )
 
     fun findParser(cleanUrl: String, raw: RawData): RawDataParser? {

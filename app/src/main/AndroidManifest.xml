@@ -31,6 +31,7 @@
         <package android:name="com.huanchengfly.tieba.post" />
         <package android:name="com.netease.cloudmusic" />
         <package android:name="com.xingin.xhs" />
+        <package android:name="me.ykrank.s1next" />
     </queries>
 
     <application

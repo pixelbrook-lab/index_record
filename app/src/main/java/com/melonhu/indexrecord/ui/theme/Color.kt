@@ -103,6 +103,13 @@ private val XiaohongshuLightText = Color(0xFFB7122B)
 private val XiaohongshuDarkContainer = Color(0xFF3E141D)
 private val XiaohongshuDarkText = Color(0xFFFF8FA0)
 
+// Stage1st 青绿
+val Stage1stTeal = Color(0xFF2D7A67)
+private val Stage1stLightContainer = Color(0xFFE6F4F0)
+private val Stage1stLightText = Color(0xFF195748)
+private val Stage1stDarkContainer = Color(0xFF13332B)
+private val Stage1stDarkText = Color(0xFF7FD1BC)
+
 data class PlatformThemeColor(
     val brand: Color,
     val container: Color,
@@ -125,6 +132,7 @@ fun getPlatformBrandColor(platform: String): Color? {
         "bilibili", "tv.danmaku.bili", "com.bilibili.app.in" -> BilibiliPink
         "netease", "com.netease.cloudmusic" -> NeteaseRed
         "xiaohongshu", "com.xingin.xhs" -> XiaohongshuRed
+        "stage1st", "me.ykrank.s1next" -> Stage1stTeal
         else -> null
     }
 }
@@ -196,6 +204,11 @@ fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor
             PlatformThemeColor(XiaohongshuRed, XiaohongshuDarkContainer, XiaohongshuDarkText)
         } else {
             PlatformThemeColor(XiaohongshuRed, XiaohongshuLightContainer, XiaohongshuLightText)
+        }
+        "stage1st", "me.ykrank.s1next" -> if (isDark) {
+            PlatformThemeColor(Stage1stTeal, Stage1stDarkContainer, Stage1stDarkText)
+        } else {
+            PlatformThemeColor(Stage1stTeal, Stage1stLightContainer, Stage1stLightText)
         }
         else -> if (isDark) {
             PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))

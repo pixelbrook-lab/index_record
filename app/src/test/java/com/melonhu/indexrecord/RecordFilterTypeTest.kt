@@ -79,6 +79,7 @@ class RecordFilterTypeTest {
         assertEquals("nga", PlatformCatalog.platformForPackage("gov.pianzong.androidnga"))
         assertEquals("netease", PlatformCatalog.platformForPackage("com.netease.cloudmusic"))
         assertEquals("xiaohongshu", PlatformCatalog.platformForPackage("com.xingin.xhs"))
+        assertEquals("stage1st", PlatformCatalog.platformForPackage("me.ykrank.s1next"))
         assertEquals("zhihu", PlatformCatalog.platformForPackage("zhihu"))
         assertEquals(null, PlatformCatalog.platformForPackage("com.unknown.package"))
     }

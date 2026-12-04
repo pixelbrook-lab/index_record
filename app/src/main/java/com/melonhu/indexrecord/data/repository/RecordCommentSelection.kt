@@ -3,9 +3,11 @@ package com.melonhu.indexrecord.data.repository
 import com.melonhu.indexrecord.data.model.BilibiliTopic
 import com.melonhu.indexrecord.data.model.NeteaseThread
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.Stage1stThread
 import com.melonhu.indexrecord.data.model.XiaohongshuNote
 import com.melonhu.indexrecord.data.model.bilibiliTopic
 import com.melonhu.indexrecord.data.model.neteaseThread
+import com.melonhu.indexrecord.data.model.stage1stThread
 import com.melonhu.indexrecord.data.model.xiaohongshuNote
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.distinctRecordIdentities
@@ -67,6 +69,18 @@ internal fun selectXiaohongshuComments(
         it.recordType == "comment" && it.xiaohongshuNote() == note && it.replyTarget() != null
     }
     if (record.platformId == note.parentId) return owned
+    val children = owned.groupBy { it.replyTarget() }
+    return collectRecordComments(record) { parents -> parents.flatMap { children[it].orEmpty() } }
+}
+
+/** On a Stage1st thread page, tid proves ownership even when intermediate quoted floors are missing. */
+internal fun selectStage1stComments(
+    record: UniversalRecord, thread: Stage1stThread, candidates: List<UniversalRecord>
+): List<UniversalRecord> {
+    val owned = candidates.filter {
+        it.recordType == "comment" && it.stage1stThread() == thread && it.replyTarget() != null
+    }
+    if (record.platformId == thread.parentId) return owned
     val children = owned.groupBy { it.replyTarget() }
     return collectRecordComments(record) { parents -> parents.flatMap { children[it].orEmpty() } }
 }

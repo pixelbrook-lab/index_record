@@ -89,6 +89,12 @@ internal class XiaohongshuRecordMetadata(values: JsonObject) {
         .orEmpty()
 }
 
+internal class Stage1stRecordMetadata(values: JsonObject) {
+    val forumName: String = values.metadataText("forum_name")
+    val typeName: String = values.metadataText("type_name")
+    val floor: Long? = values.optionalEngagementCount("floor")
+}
+
 /** Only the selected platform gets an adapter, even if the payload contains foreign keys. */
 internal class PlatformMetadataAdapters(values: JsonObject, platform: String) {
     constructor(extraMetadata: String, platform: String) : this(parseMetadataObject(extraMetadata), platform)
@@ -105,6 +111,7 @@ internal class PlatformMetadataAdapters(values: JsonObject, platform: String) {
     val bilibili: BilibiliRecordMetadata? = if (platform == "bilibili") BilibiliRecordMetadata(values) else null
     val netease: NeteaseRecordMetadata? = if (platform == "netease") NeteaseRecordMetadata(values) else null
     val xiaohongshu: XiaohongshuRecordMetadata? = if (platform == "xiaohongshu") XiaohongshuRecordMetadata(values) else null
+    val stage1st: Stage1stRecordMetadata? = if (platform == "stage1st") Stage1stRecordMetadata(values) else null
 }
 
 private fun JsonObject.metadataText(key: String): String =

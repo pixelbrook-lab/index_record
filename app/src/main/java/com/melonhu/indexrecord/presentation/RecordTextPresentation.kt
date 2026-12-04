@@ -28,6 +28,10 @@ internal fun recordDisplayTitle(
                 "comment" -> "小红书评论"
                 else -> "无标题"
             }
+            "stage1st" -> when (record.recordType) {
+                "comment" -> "Stage1st 回复"
+                else -> "无标题"
+            }
             "coolapk" -> "${record.authorName.ifBlank { "酷安用户" }}的动态"
             "douban" -> when {
                 record.recordType == "feed" ||
@@ -72,6 +76,11 @@ internal fun recordContext(
             .takeIf { it.isNotBlank() }
             ?.let { add(it) }
     }.joinToString(" · ")
+    "stage1st" -> listOfNotNull(
+        metadata.stage1st?.forumName?.takeIf { it.isNotBlank() },
+        metadata.stage1st?.typeName?.takeIf { it.isNotBlank() },
+        metadata.stage1st?.floor?.takeIf { it > 0L }?.let { "$it 楼" }
+    ).joinToString(" · ")
     else -> ""
 }
 

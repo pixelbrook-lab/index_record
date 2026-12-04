@@ -39,6 +39,9 @@ internal fun RecordContent.directRelation(): RecordRelation? {
         platform == "xiaohongshu" && recordType == "comment" -> XiaohongshuNote.fromCommentId(platformId)
             ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
             ?.let { RecordRelation.ReplyTo(target) }
+        platform == "stage1st" && recordType == "comment" -> Stage1stThread.fromCommentId(platformId)
+            ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
+            ?.let { RecordRelation.ReplyTo(target) }
         recordType == "comment" -> RecordRelation.ReplyTo(target)
         platform in setOf("weibo", "threads", "bluesky") -> RecordRelation.ReferencesContent(target)
         else -> null

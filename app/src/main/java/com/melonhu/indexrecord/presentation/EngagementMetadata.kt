@@ -98,6 +98,10 @@ internal fun platformEngagement(platform: String, values: JsonObject): Engagemen
             likeCount = count("vote_good"),
             replyCount = count("replies")
         )
+        "stage1st" -> EngagementMetadata(
+            replyCount = count("replies"),
+            viewCount = count("views")
+        )
         // Reddit's signed/hidden score is interpreted by RedditMetadata, never as a like count.
         else -> EngagementMetadata()
     }

@@ -20,7 +20,8 @@ object RecordContentPolicy {
         "nga" to listOf("post"),
         "bilibili" to listOf("video", "opus"),
         "netease" to listOf("song", "playlist", "album", "program"),
-        "xiaohongshu" to listOf("image_note", "video_note")
+        "xiaohongshu" to listOf("image_note", "video_note"),
+        "stage1st" to listOf("post")
     )
 
     private val secondaryTypesByPlatform: Map<String, List<String>> = mapOf(
@@ -38,7 +39,8 @@ object RecordContentPolicy {
         "nga" to listOf("comment"),
         "bilibili" to listOf("comment"),
         "netease" to listOf("comment"),
-        "xiaohongshu" to listOf("comment")
+        "xiaohongshu" to listOf("comment"),
+        "stage1st" to listOf("comment")
     )
 
     fun isPrimaryContent(platform: String, recordType: String): Boolean =

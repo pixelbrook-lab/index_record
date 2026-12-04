@@ -430,6 +430,7 @@
     <string name="diagnostics_enabled_title">記錄採集日誌</string>
     <string name="diagnostics_enabled_desc">關閉後不再寫入新事件，已有日誌保留</string>
     <string name="platform_xiaohongshu">小紅書</string>
+    <string name="platform_stage1st">Stage1st</string>
     <string name="type_image_note">圖文筆記</string>
     <string name="type_video_note">影片筆記</string>
 </resources>

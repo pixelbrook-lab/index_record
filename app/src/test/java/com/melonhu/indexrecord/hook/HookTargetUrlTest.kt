@@ -214,6 +214,17 @@ class HookTargetUrlTest {
     }
 
     @Test
+    fun testStage1stTargetUrls() {
+        assertTrue(Stage1stHook.isTargetUrl("https://bbs.saraba1st.com/2b/api/mobile/index.php?module=viewthread&tid=2200001&page=1"))
+        assertTrue(Stage1stHook.isTargetUrl("https://stage1st.com/2b/api/mobile/index.php?module=viewthread&version=4&tid=2200001"))
+        assertTrue(Stage1stHook.isTargetUrl("https://app.saraba1st.com/2b/api/app/thread/page"))
+
+        assertFalse(Stage1stHook.isTargetUrl("https://bbs.saraba1st.com/2b/api/mobile/index.php?module=forumdisplay&fid=75"))
+        assertFalse(Stage1stHook.isTargetUrl("https://example.com/2b/api/mobile/index.php?module=viewthread&tid=1"))
+        assertFalse(Stage1stHook.isTargetUrl(null))
+    }
+
+    @Test
     fun testReflectionHelper() {
         assertEquals(java.lang.Integer::class.java, ReflectionHelper.wrapPrimitive(Int::class.javaPrimitiveType))
         assertEquals(java.lang.Boolean::class.java, ReflectionHelper.wrapPrimitive(Boolean::class.javaPrimitiveType))

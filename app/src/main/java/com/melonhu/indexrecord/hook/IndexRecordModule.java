@@ -82,6 +82,10 @@ public class IndexRecordModule extends XposedModule {
                 hook = new XiaohongshuHook();
                 hookTag = "XiaohongshuRecord: ";
                 break;
+            case Stage1stHook.HOST_APP:
+                hook = new Stage1stHook();
+                hookTag = "Stage1stRecord: ";
+                break;
             default:
                 detach();
                 return;

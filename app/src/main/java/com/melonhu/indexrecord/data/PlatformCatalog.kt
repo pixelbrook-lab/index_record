@@ -10,6 +10,7 @@ object PlatformCatalog {
     internal const val BILIBILI_INTERNATIONAL_PACKAGE = "com.bilibili.app.in"
     internal const val NETEASE_PACKAGE = "com.netease.cloudmusic"
     internal const val XIAOHONGSHU_PACKAGE = "com.xingin.xhs"
+    internal const val STAGE1ST_PACKAGE = "me.ykrank.s1next"
     internal const val ZHIHU_PLUS_PACKAGE = "com.github.zly2006.zhplus"
     internal const val ZHIHU_PLUS_LITE_PACKAGE = "com.github.zly2006.zhplus.lite"
     internal const val TIEBA_LITE_PACKAGE = "com.huanchengfly.tieba.post"
@@ -29,7 +30,8 @@ object PlatformCatalog {
         Platform("nga", "NGA", "gov.pianzong.androidnga"),
         Platform("bilibili", "Bilibili", BILIBILI_PACKAGE),
         Platform("netease", "网易云音乐", NETEASE_PACKAGE),
-        Platform("xiaohongshu", "小红书", XIAOHONGSHU_PACKAGE)
+        Platform("xiaohongshu", "小红书", XIAOHONGSHU_PACKAGE),
+        Platform("stage1st", "Stage1st", STAGE1ST_PACKAGE)
     )
     private val byId = platforms.associateBy { it.id }
     private val packageNames = platforms.associate { it.defaultPackage to it.name } + mapOf(
@@ -72,7 +74,7 @@ object PlatformCatalog {
 
     fun typeLabel(platform: String, type: String): String = when {
         type == "comment" && platform == "tieba" -> "楼中楼"
-        type == "comment" && platform in setOf("reddit", "threads", "hupu", "xiaoheihe", "bluesky", "nga") -> "回复"
+        type == "comment" && platform in setOf("reddit", "threads", "hupu", "xiaoheihe", "bluesky", "nga", "stage1st") -> "回复"
         else -> typeNames[type] ?: type.trim().ifEmpty { "类型未知" }
     }
 
@@ -110,12 +112,13 @@ object PlatformCatalog {
         "bilibili" -> R.string.platform_bilibili
         "netease" -> R.string.platform_netease
         "xiaohongshu" -> R.string.platform_xiaohongshu
+        "stage1st" -> R.string.platform_stage1st
         else -> null
     }
 
     fun typeNameRes(platform: String, type: String): Int? = when {
         type == "comment" && platform == "tieba" -> R.string.type_subfloor
-        type == "comment" && platform in setOf("reddit", "threads", "hupu", "xiaoheihe", "bluesky", "nga") -> R.string.type_reply
+        type == "comment" && platform in setOf("reddit", "threads", "hupu", "xiaoheihe", "bluesky", "nga", "stage1st") -> R.string.type_reply
         type == "question" -> R.string.type_question
         type == "answer" -> R.string.type_answer
         type == "article" -> R.string.type_article
