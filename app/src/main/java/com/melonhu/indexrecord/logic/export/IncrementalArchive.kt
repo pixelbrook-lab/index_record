@@ -7,6 +7,7 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.OutputStream
 import java.io.OutputStreamWriter
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -89,7 +90,8 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
         includeRawData: Boolean,
         appVersionName: String,
         appVersionCode: Int,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
     ): ArchiveExportResult {
         val incremental = base != null
         val captureFloor = base?.lastExportAt?.let { it - CAPTURE_MARGIN_MS } ?: Long.MIN_VALUE
@@ -105,53 +107,71 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
         var maxRecordId = recordMark
         var maxSnapshotId = snapshotMark
         var maxRawId = rawMark
+        var processed = 0
 
-        ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
+        ZipOutputStream(BufferedOutputStream(outputStream, 64 * 1024)).use { zip ->
+            zip.setLevel(Deflater.BEST_SPEED)
             val writer = BufferedWriter(OutputStreamWriter(zip, Charsets.UTF_8))
 
-            zip.putNextEntry(ZipEntry(ENTRY_RECORDS))
-            source.forEachRecord { record ->
-                if (record.id > maxRecordId) maxRecordId = record.id
-                val included = !incremental || record.captureTime > captureFloor || record.id > recordMark
-                if (included) {
-                    writer.write(encodeRecord(record))
-                    writer.write("\n")
-                    recordsWritten++
-                } else {
-                    recordsSkipped++
-                }
-            }
-            writer.flush()
-            zip.closeEntry()
+            source.readTx {
+                val expectedTotal = (
+                    source.countRecords() +
+                        source.countSnapshots() +
+                        (if (includeRawData) source.countRawData() else 0L)
+                    ).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                onProgress(0, expectedTotal)
 
-            zip.putNextEntry(ZipEntry(ENTRY_SNAPSHOTS))
-            source.forEachSnapshot { snapshot ->
-                if (snapshot.id > maxSnapshotId) maxSnapshotId = snapshot.id
-                val included = !incremental || snapshot.captureTime > captureFloor || snapshot.id > snapshotMark
-                if (included) {
-                    writer.write(encodeSnapshot(snapshot))
-                    writer.write("\n")
-                    snapshotsWritten++
-                } else {
-                    snapshotsSkipped++
-                }
-            }
-            writer.flush()
-            zip.closeEntry()
-
-            if (includeRawData) {
-                zip.putNextEntry(ZipEntry(ENTRY_RAW_DATA))
-                source.forEachRawData { raw ->
-                    if (raw.id > maxRawId) maxRawId = raw.id
-                    val included = !incremental || raw.timestamp > captureFloor || raw.id > rawMark
+                zip.putNextEntry(ZipEntry(ENTRY_RECORDS))
+                source.forEachRecord { record ->
+                    if (record.id > maxRecordId) maxRecordId = record.id
+                    val included = !incremental || record.captureTime > captureFloor || record.id > recordMark
                     if (included) {
-                        writer.write(encodeRawData(raw))
+                        writer.write(encodeRecord(record))
                         writer.write("\n")
-                        rawDataWritten++
+                        recordsWritten++
+                    } else {
+                        recordsSkipped++
                     }
+                    processed++
+                    onProgress(processed, maxOf(expectedTotal, processed))
                 }
                 writer.flush()
                 zip.closeEntry()
+
+                zip.putNextEntry(ZipEntry(ENTRY_SNAPSHOTS))
+                source.forEachSnapshot { snapshot ->
+                    if (snapshot.id > maxSnapshotId) maxSnapshotId = snapshot.id
+                    val included = !incremental || snapshot.captureTime > captureFloor || snapshot.id > snapshotMark
+                    if (included) {
+                        writer.write(encodeSnapshot(snapshot))
+                        writer.write("\n")
+                        snapshotsWritten++
+                    } else {
+                        snapshotsSkipped++
+                    }
+                    processed++
+                    onProgress(processed, maxOf(expectedTotal, processed))
+                }
+                writer.flush()
+                zip.closeEntry()
+
+                if (includeRawData) {
+                    zip.putNextEntry(ZipEntry(ENTRY_RAW_DATA))
+                    source.forEachRawData { raw ->
+                        if (raw.id > maxRawId) maxRawId = raw.id
+                        val included = !incremental || raw.timestamp > captureFloor || raw.id > rawMark
+                        if (included) {
+                            writer.write(encodeRawData(raw))
+                            writer.write("\n")
+                            rawDataWritten++
+                        }
+                        processed++
+                        onProgress(processed, maxOf(expectedTotal, processed))
+                    }
+                    writer.flush()
+                    zip.closeEntry()
+                }
+                onProgress(processed, maxOf(expectedTotal, processed))
             }
 
             zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))

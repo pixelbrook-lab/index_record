@@ -170,12 +170,16 @@ public class ZhihuHook implements PlatformHook {
                     if (!isTargetUrl(url)) {
                         return result;
                     }
+                    HookCaptureClient client = context.getCaptureClient();
+                    if (client != null) client.countHit();
                     String contentType = conn.getContentType();
                     if (contentType == null) {
+                        if (client != null) client.countRejectedContentType();
                         return result;
                     }
                     String ct = contentType.toLowerCase();
                     if (!ct.contains("json") && !ct.contains("text")) {
+                        if (client != null) client.countRejectedContentType();
                         return result;
                     }
                     context.log("[Found URL] " + (url.length() > 100 ? url.substring(0, 100) : url));
@@ -266,6 +270,8 @@ public class ZhihuHook implements PlatformHook {
             completed = true;
             byte[] bytes = buffer.toByteArray();
             if (bytes.length == 0) {
+                HookCaptureClient client = context.getCaptureClient();
+                if (client != null) client.countRejectedEmptyBody();
                 return;
             }
             long capturedAt = System.currentTimeMillis();

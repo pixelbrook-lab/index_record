@@ -170,7 +170,12 @@ public class TiebaHook implements PlatformHook {
     }
 
     private void capture(HookContext context, byte[] original, String url, String endpoint) {
-        if (original == null || original.length == 0) return;
+        HookCaptureClient client = context.getCaptureClient();
+        if (client != null) client.countHit();
+        if (original == null || original.length == 0) {
+            if (client != null) client.countRejectedEmptyBody();
+            return;
+        }
         if (original.length > MAX_BYTES) {
             context.log("Skipped oversized " + endpoint + ": " + original.length);
             return;
@@ -179,11 +184,11 @@ public class TiebaHook implements PlatformHook {
         final long capturedAt = System.currentTimeMillis();
         context.getExecutor().submit(() -> {
             try {
-                HookCaptureClient client = context.getCaptureClient();
-                if (client != null) {
-                    client.enqueue(url, bytes, "application/x-protobuf", context.getPackageName(), capturedAt);
+                HookCaptureClient enqueueClient = context.getCaptureClient();
+                if (enqueueClient != null) {
+                    enqueueClient.enqueue(url, bytes, "application/x-protobuf", context.getPackageName(), capturedAt);
                     context.log("Captured " + endpoint + " protobuf: " + bytes.length + " bytes");
-                    client.sync();
+                    enqueueClient.sync();
                 }
             } catch (Exception e) {
                 context.log("Capture failed: " + e, e);

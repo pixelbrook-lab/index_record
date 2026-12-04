@@ -218,4 +218,27 @@ class IncrementalArchiveTest {
         assertEquals(1L, result.cursor.snapshotMark)
         assertEquals(baseNow, result.cursor.lastExportAt)
     }
+
+    @Test
+    fun archiveReadsAllTablesInsideSingleReadTransaction() {
+        val source = source()
+        val file = archiveFile()
+        val events = mutableListOf<Pair<Int, Int>>()
+        IncrementalArchiveWriter(source).write(
+            file.outputStream(),
+            null,
+            true,
+            "0.10.0",
+            10,
+            baseNow
+        ) { processed, total ->
+            events += processed to total
+        }
+
+        assertEquals(1, source.readTxCalls)
+        assertFalse(source.sawOutsideTx)
+        assertEquals(0, source.readTxDepth)
+        assertEquals(0 to 4, events.first())
+        assertEquals(4 to 4, events.last())
+    }
 }

@@ -147,6 +147,7 @@ public final class BilibiliHook implements PlatformHook {
             if (recent.size() == 128) recent.removeFirst();
             recent.addLast(new WeakReference<>(response));
         }
+        client.countHit();
         long time = System.currentTimeMillis();
         context.getExecutor().execute(() -> {
             try {
@@ -167,7 +168,10 @@ public final class BilibiliHook implements PlatformHook {
                     default:
                         return;
                 }
-                if (json == null) return;
+                if (json == null) {
+                    client.countRejectedEmptyBody();
+                    return;
+                }
                 byte[] payload = json
                     .toString()
                     .getBytes(StandardCharsets.UTF_8);

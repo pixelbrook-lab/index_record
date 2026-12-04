@@ -77,16 +77,19 @@ public class XiaoheiheHook implements PlatformHook {
                     String url = urlObj != null ? urlObj.toString() : null;
                     if (!isTargetUrl(url)) return response;
 
+                    HookCaptureClient client = context.getCaptureClient();
+                    if (client != null) client.countHit();
+
                     String contentType = finalHeader != null
                         ? (String) finalHeader.invoke(response, "Content-Type")
                         : "application/json";
 
                     Object peekedBody = finalPeek.invoke(response, 5 * 1024 * 1024L);
-                    if (peekedBody == null) return response;
-
-                    byte[] bodyBytes = (byte[]) finalBytes.invoke(peekedBody);
+                    byte[] bodyBytes = peekedBody != null ? (byte[]) finalBytes.invoke(peekedBody) : null;
                     if (bodyBytes != null && bodyBytes.length > 0) {
                         handleResponse(context, url, contentType != null ? contentType : "application/json", bodyBytes);
+                    } else if (client != null) {
+                        client.countRejectedEmptyBody();
                     }
                 } catch (Throwable t) {
                     context.log("Failed to capture response: " + t);

@@ -15,7 +15,8 @@ import java.util.Locale
  */
 internal object HtmlToMarkdown {
     private const val INDENT = "  "
-    private val WHITESPACE = Regex("[\\t\\n\\r ]+")
+    private val MULTI_NEWLINE = Regex("\n{3,}")
+    private val TRAILING_SPACE = Regex("[ \\t]+\n")
     private val BLOCK_TAGS = setOf("p", "div", "section", "article", "header", "footer", "figure")
 
     fun convert(html: String): String {
@@ -136,7 +137,7 @@ internal object HtmlToMarkdown {
     }
 
     private fun renderTable(table: Element, out: StringBuilder) {
-        val matrix = table.select("tr").map { row ->
+        val matrix = table.getElementsByTag("tr").map { row ->
             row.children()
                 .filter { it.tagName().equals("td", true) || it.tagName().equals("th", true) }
                 .map { tidy(it.text()).replace("\n", " ").trim().replace("|", "\\|") }
@@ -179,12 +180,42 @@ internal object HtmlToMarkdown {
         return if (trimmed.contains('`')) "`` $trimmed ``" else "`$trimmed`"
     }
 
-    private fun collapse(text: String): String = text.replace(WHITESPACE, " ")
+    private fun collapse(text: String): String {
+        val len = text.length
+        var i = 0
+        var prevSpace = false
+        while (i < len) {
+            val c = text[i]
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (c != ' ' || prevSpace) break
+                prevSpace = true
+            } else {
+                prevSpace = false
+            }
+            i++
+        }
+        if (i == len) return text
+        val out = StringBuilder(len)
+        out.append(text, 0, i)
+        while (i < len) {
+            val c = text[i++]
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+                if (!prevSpace) {
+                    out.append(' ')
+                    prevSpace = true
+                }
+            } else {
+                out.append(c)
+                prevSpace = false
+            }
+        }
+        return out.toString()
+    }
 
     private fun tidy(text: String): String =
         text.replace("\u00a0", " ")
-            .replace(Regex("\n{3,}"), "\n\n")
-            .replace(Regex("[ \\t]+\n"), "\n")
+            .replace(MULTI_NEWLINE, "\n\n")
+            .replace(TRAILING_SPACE, "\n")
             .trim()
 
     private fun StringBuilder.ensureBlankLine() {

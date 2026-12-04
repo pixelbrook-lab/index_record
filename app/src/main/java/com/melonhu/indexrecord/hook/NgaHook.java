@@ -71,10 +71,14 @@ public class NgaHook implements PlatformHook {
                         Object urlObj = ReflectionHelper.callMethod(req, "getUrl");
                         String url = urlObj != null ? urlObj.toString() : null;
                         if (isTargetUrl(url)) {
+                            HookCaptureClient client = context.getCaptureClient();
+                            if (client != null) client.countHit();
                             byte[] bytes = (byte[]) finalDataField.get(nr);
                             if (bytes != null && bytes.length > 0) {
                                 String enrichedUrl = appendSafeParamsToUrl(url, req);
                                 enqueueCapture(context, enrichedUrl, "application/json", bytes);
+                            } else if (client != null) {
+                                client.countRejectedEmptyBody();
                             }
                         }
                     }

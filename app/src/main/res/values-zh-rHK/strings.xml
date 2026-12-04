@@ -341,6 +341,12 @@
     <string name="data_export_title">匯出資料庫</string>
     <string name="data_export_desc">匯出為壓縮備份檔案（.zip），可用於跨裝置遷移或存檔</string>
     <string name="data_exporting">正在匯出備份…</string>
+    <string name="data_export_saving_file">正在寫入所選檔案…</string>
+    <string name="data_export_saving_progress">正在寫入：%1$s / %2$s (%3$d%%)</string>
+    <string name="data_export_ready_title">壓縮包已就緒</string>
+    <string name="data_export_ready_message">已產生 %1$s（%2$s），請選擇儲存位置。</string>
+    <string name="data_export_choose_location">選擇儲存位置</string>
+    <string name="data_export_discard">放棄</string>
     <string name="data_import_title">匯入資料庫</string>
     <string name="data_import_desc">從備份壓縮包增量合併記錄與歷史快照，不會覆蓋現有資料</string>
     <string name="data_importing">正在匯入並合併…</string>

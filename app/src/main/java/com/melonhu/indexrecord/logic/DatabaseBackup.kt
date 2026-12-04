@@ -16,7 +16,9 @@ import com.melonhu.indexrecord.data.model.UniversalRecord_
 import com.melonhu.indexrecord.data.model.decodeSnapshotRecord
 import com.melonhu.indexrecord.data.model.encodeSnapshotRecord
 import com.melonhu.indexrecord.data.model.identity
+import io.objectbox.Box
 import io.objectbox.BoxStore
+import io.objectbox.Property
 import io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -28,6 +30,7 @@ import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.security.MessageDigest
 import java.util.concurrent.Callable
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -119,45 +122,30 @@ internal class ObjectBoxBackupStorage(
 
     override fun countRawData(): Long = rawBox.count()
 
-    override fun streamRecords(consumer: (UniversalRecord) -> Unit) {
-        val query = recordBox.query().order(UniversalRecord_.id).build()
-        try {
-            var offset = 0L
-            while (true) {
-                val chunk = query.find(offset, STREAM_CHUNK_SIZE)
-                if (chunk.isEmpty()) break
-                chunk.forEach(consumer)
-                offset += chunk.size
-            }
-        } finally {
-            query.close()
-        }
-    }
+    override fun streamRecords(consumer: (UniversalRecord) -> Unit) =
+        streamById(recordBox, UniversalRecord_.id, { it.id }, consumer)
 
-    override fun streamSnapshots(consumer: (RecordSnapshot) -> Unit) {
-        val query = snapshotBox.query().order(RecordSnapshot_.id).build()
-        try {
-            var offset = 0L
-            while (true) {
-                val chunk = query.find(offset, STREAM_CHUNK_SIZE)
-                if (chunk.isEmpty()) break
-                chunk.forEach(consumer)
-                offset += chunk.size
-            }
-        } finally {
-            query.close()
-        }
-    }
+    override fun streamSnapshots(consumer: (RecordSnapshot) -> Unit) =
+        streamById(snapshotBox, RecordSnapshot_.id, { it.id }, consumer)
 
-    override fun streamRawData(consumer: (RawData) -> Unit) {
-        val query = rawBox.query().order(RawData_.id).build()
+    override fun streamRawData(consumer: (RawData) -> Unit) =
+        streamById(rawBox, RawData_.id, { it.id }, consumer)
+
+    private inline fun <T> streamById(
+        box: Box<T>,
+        idProp: Property<T>,
+        crossinline idOf: (T) -> Long,
+        crossinline consumer: (T) -> Unit
+    ) {
+        val query = box.query().greater(idProp, 0L).order(idProp).build()
         try {
-            var offset = 0L
+            var lastId = 0L
             while (true) {
-                val chunk = query.find(offset, STREAM_CHUNK_SIZE)
+                query.setParameter(idProp, lastId)
+                val chunk = query.find(0L, STREAM_CHUNK_SIZE)
                 if (chunk.isEmpty()) break
-                chunk.forEach(consumer)
-                offset += chunk.size
+                for (item in chunk) consumer(item)
+                lastId = idOf(chunk.last())
             }
         } finally {
             query.close()
@@ -220,7 +208,8 @@ internal class DatabaseBackupManager(
         includeRawData: Boolean,
         appVersionName: String,
         appVersionCode: Int,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
     ): DatabaseExportResult = storage.readTx {
         var exportedRecords = 0L
         var exportedSnapshots = 0L
@@ -229,8 +218,13 @@ internal class DatabaseBackupManager(
         val expectedRecords = storage.countRecords()
         val expectedSnapshots = storage.countSnapshots()
         val expectedRawData = if (includeRawData) storage.countRawData() else 0L
+        val total = (expectedRecords + expectedSnapshots + expectedRawData)
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        var processed = 0
+        onProgress(0, total)
 
-        ZipOutputStream(BufferedOutputStream(outputStream)).use { zip ->
+        ZipOutputStream(BufferedOutputStream(outputStream, 64 * 1024)).use { zip ->
+            zip.setLevel(Deflater.BEST_SPEED)
             val writer = BufferedWriter(OutputStreamWriter(zip, Charsets.UTF_8))
 
             zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
@@ -243,6 +237,8 @@ internal class DatabaseBackupManager(
                 writer.write(encodeSnapshotRecord(record))
                 writer.newLine()
                 exportedRecords++
+                processed++
+                onProgress(processed, total)
             }
             writer.flush()
             zip.closeEntry()
@@ -252,6 +248,8 @@ internal class DatabaseBackupManager(
                 writer.write(encodeBackupSnapshot(snapshot))
                 writer.newLine()
                 exportedSnapshots++
+                processed++
+                onProgress(processed, total)
             }
             writer.flush()
             zip.closeEntry()
@@ -262,11 +260,14 @@ internal class DatabaseBackupManager(
                     writer.write(encodeBackupRawData(raw))
                     writer.newLine()
                     exportedRawData++
+                    processed++
+                    onProgress(processed, total)
                 }
                 writer.flush()
                 zip.closeEntry()
             }
         }
+        onProgress(processed, total)
 
         DatabaseExportResult(
             recordCount = exportedRecords,

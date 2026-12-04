@@ -75,19 +75,7 @@ public class HupuHook implements PlatformHook {
                         String url = urlObj != null ? urlObj.toString() : "";
                         context.log("[RealCall URL] " + url);
                         if (isTargetUrl(url)) {
-                            String contentType = (String) ReflectionHelper.callMethod(response, "header", "Content-Type");
-                            if (contentType != null) {
-                                String ct = contentType.toLowerCase();
-                                if (ct.contains("json") || ct.contains("text")) {
-                                    Object peekedBody = ReflectionHelper.callMethod(response, "peekBody", 5 * 1024 * 1024L);
-                                    if (peekedBody != null) {
-                                        byte[] bytes = (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes");
-                                        if (bytes != null && bytes.length > 0) {
-                                            handleResponse(context, url, contentType, bytes);
-                                        }
-                                    }
-                                }
-                            }
+                            inspectOkHttpResponse(context, response, url);
                         }
                     } catch (Throwable t) {
                         context.log("RealCall error: " + t);
@@ -132,19 +120,7 @@ public class HupuHook implements PlatformHook {
                                 String url = urlObj != null ? urlObj.toString() : "";
                                 context.log("[OkOne Intercept URL] " + url);
                                 if (isTargetUrl(url)) {
-                                    String contentType = (String) ReflectionHelper.callMethod(response, "header", "Content-Type");
-                                    if (contentType != null) {
-                                        String ct = contentType.toLowerCase();
-                                        if (ct.contains("json") || ct.contains("text")) {
-                                            Object peekedBody = ReflectionHelper.callMethod(response, "peekBody", 5 * 1024 * 1024L);
-                                            if (peekedBody != null) {
-                                                byte[] bytes = (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes");
-                                                if (bytes != null && bytes.length > 0) {
-                                                    handleResponse(context, url, contentType, bytes);
-                                                }
-                                            }
-                                        }
-                                    }
+                                    inspectOkHttpResponse(context, response, url);
                                 }
                             }
                             return response;
@@ -166,6 +142,28 @@ public class HupuHook implements PlatformHook {
             context.log("OkOne interceptor installed into builder");
         } catch (Throwable t) {
             context.log("Failed to install OkOne interceptor: " + t);
+        }
+    }
+
+    private void inspectOkHttpResponse(HookContext context, Object response, String url) throws Throwable {
+        HookCaptureClient client = context.getCaptureClient();
+        if (client != null) client.countHit();
+        String contentType = (String) ReflectionHelper.callMethod(response, "header", "Content-Type");
+        if (contentType == null) {
+            if (client != null) client.countRejectedContentType();
+            return;
+        }
+        String ct = contentType.toLowerCase();
+        if (!ct.contains("json") && !ct.contains("text")) {
+            if (client != null) client.countRejectedContentType();
+            return;
+        }
+        Object peekedBody = ReflectionHelper.callMethod(response, "peekBody", 5 * 1024 * 1024L);
+        byte[] bytes = peekedBody != null ? (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes") : null;
+        if (bytes != null && bytes.length > 0) {
+            handleResponse(context, url, contentType, bytes);
+        } else if (client != null) {
+            client.countRejectedEmptyBody();
         }
     }
 

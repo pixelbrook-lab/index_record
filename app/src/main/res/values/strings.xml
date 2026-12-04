@@ -420,15 +420,21 @@
         name="data_export_desc"
     >导出为压缩备份文件（.zip），可用于跨设备迁移或存档</string>
     <string name="data_exporting">正在导出备份…</string>
+    <string name="data_export_saving_file">正在写入所选文件…</string>
+    <string name="data_export_saving_progress">正在写入：%1$s / %2$s (%3$d%%)</string>
+    <string name="data_export_ready_title">压缩包已就绪</string>
+    <string name="data_export_ready_message">已生成 %1$s（%2$s），请选择保存位置。</string>
+    <string name="data_export_choose_location">选择保存位置</string>
+    <string name="data_export_discard">放弃</string>
     <string name="data_export_markdown_title">导出为 Markdown</string>
     <string
         name="data_export_markdown_desc"
-    >每篇记录生成一个带 YAML 头信息的 .md 文件，可直接放入 Obsidian、Logseq 等笔记库；重复导出只更新发生变化的文件</string>
-    <string name="data_exporting_markdown">正在写入 Markdown 文件…</string>
+    >每篇记录生成带 YAML 头信息的 .md 文件并按平台分目录打包为 .zip，可直接解压导入 Obsidian、Logseq 等笔记库</string>
+    <string name="data_exporting_markdown">正在打包 Markdown 压缩包…</string>
     <string name="data_export_markdown_success_title">Markdown 导出完成</string>
     <string
         name="data_export_markdown_success_message"
-    >新增或更新 %1$d 篇，未变化 %2$d 篇，失败 %3$d 篇\n目录：%4$s</string>
+    >已导出 %1$d 篇 Markdown（共 %2$d 条，失败 %3$d 篇）。</string>
     <string name="data_export_delta_title">导出增量备份</string>
     <string
         name="data_export_delta_desc"

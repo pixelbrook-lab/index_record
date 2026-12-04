@@ -214,4 +214,29 @@ class PlatformHealthEvaluatorTest {
             )
         )
     }
+
+    @Test
+    fun singleFailureAfterRecoveryDoesNotTriggerFailing() {
+        val health = evaluate(
+            listOf(
+                DiagnosticsFixtures.capture(timestamp = BASE_TIME, outcome = CaptureOutcome.FAILED, records = 0, notes = listOf(DiagnosticNote("s", "m"))),
+                DiagnosticsFixtures.capture(timestamp = BASE_TIME + MINUTE, outcome = CaptureOutcome.FAILED, records = 0, notes = listOf(DiagnosticNote("s", "m"))),
+                DiagnosticsFixtures.capture(timestamp = BASE_TIME + 2 * MINUTE, outcome = CaptureOutcome.FAILED, records = 0, notes = listOf(DiagnosticNote("s", "m"))),
+                DiagnosticsFixtures.capture(timestamp = now - HOUR, outcome = CaptureOutcome.PERSISTED, records = 2),
+                DiagnosticsFixtures.capture(timestamp = now - MINUTE, outcome = CaptureOutcome.FAILED, records = 0, notes = listOf(DiagnosticNote("s", "m")))
+            )
+        )
+        assertEquals(PlatformHealth.OK, health)
+    }
+
+    @Test
+    fun newerFrameDoesNotTriggerVersionChanged() {
+        val health = evaluate(
+            listOf(
+                DiagnosticsFixtures.capture(timestamp = now - 2 * MINUTE, hostVersion = "10.5.2", outcome = CaptureOutcome.PERSISTED, records = 2),
+                DiagnosticsFixtures.frame(timestamp = now - MINUTE, hostApp = DiagnosticsFixtures.ZHIHU)
+            )
+        )
+        assertEquals(PlatformHealth.OK, health)
+    }
 }

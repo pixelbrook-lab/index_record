@@ -5,6 +5,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 把一条记录渲染成带 YAML front-matter 的 Markdown 文件。
@@ -30,11 +31,15 @@ internal object MarkdownExport {
             add("LPT$index")
         }
     }
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+    private val SHA256_LOCAL = ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
+    private val PLATFORM_SLUG_CACHE = ConcurrentHashMap<String, String>()
 
     fun render(record: ExportRecord, zone: ZoneId = ZoneId.systemDefault()): String {
         val title = record.title.trim()
         val body = bodyOf(record)
-        return buildString {
+        val initialCapacity = (body.length + 512).coerceIn(512, 65_536)
+        return StringBuilder(initialCapacity).apply {
             append("---\n")
             append(yamlEntry("title", title.ifBlank { fallbackTitle(record) }))
             append(yamlEntry("platform", record.platform))
@@ -63,7 +68,7 @@ internal object MarkdownExport {
             if (record.sourceUrl.isNotBlank()) {
                 append("\n> 原文：<").append(record.sourceUrl).append(">\n")
             }
-        }
+        }.toString()
     }
 
     /**
@@ -75,7 +80,7 @@ internal object MarkdownExport {
      */
     fun fileName(record: ExportRecord, zone: ZoneId = ZoneId.systemDefault()): String {
         val slug = slugify(record.title.ifBlank { record.recordType })
-        val platform = slugify(record.platform)
+        val platform = slugifyPlatform(record.platform)
         val datePrefix = if (record.publishTime > 0L) {
             FILE_STAMP_FORMAT.format(Instant.ofEpochMilli(record.publishTime).atZone(zone)) + "_"
         } else {
@@ -84,12 +89,15 @@ internal object MarkdownExport {
         return "${datePrefix}${platform}_${slug}__${shortHash(record.identityKey)}.md"
     }
 
+    fun slugifyPlatform(platform: String): String =
+        PLATFORM_SLUG_CACHE.getOrPut(platform) { slugify(platform) }
+
     /**
      * 内容指纹只覆盖「会改变阅读价值」的字段，不含 captureTime：
      * 同一条内容被重复捕获时不应该重写文件，否则每次刷新都会产生全库写入。
      */
     fun contentFingerprint(record: ExportRecord): String {
-        val digest = MessageDigest.getInstance("SHA-256")
+        val digest = SHA256_LOCAL.get()!!.apply { reset() }
         fun feed(value: String) {
             digest.update(value.toByteArray(Charsets.UTF_8))
             digest.update(0)
@@ -102,7 +110,7 @@ internal object MarkdownExport {
         feed(record.sourceUrl)
         feed(record.publishTime.toString())
         feed(record.parentId)
-        return digest.digest().joinToString(separator = "") { "%02x".format(it.toInt() and 255) }
+        return toHex(digest.digest(), 32)
     }
 
     fun bodyOf(record: ExportRecord): String {
@@ -165,7 +173,18 @@ internal object MarkdownExport {
     }
 
     private fun shortHash(value: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        return digest.take(6).joinToString(separator = "") { "%02x".format(it.toInt() and 255) }
+        val digest = SHA256_LOCAL.get()!!.apply { reset() }
+        return toHex(digest.digest(value.toByteArray(Charsets.UTF_8)), 6)
+    }
+
+    private fun toHex(bytes: ByteArray, byteCount: Int): String {
+        val count = minOf(bytes.size, byteCount)
+        val out = CharArray(count * 2)
+        for (i in 0 until count) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(out)
     }
 }

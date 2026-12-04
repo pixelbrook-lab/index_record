@@ -50,14 +50,20 @@ public class NeteaseCloudMusicHook implements PlatformHook {
                         Object urlObj = request != null ? ReflectionHelper.callMethod(request, "url") : null;
                         String url = urlObj != null ? urlObj.toString() : "";
                         if (isTargetUrl(url)) {
+                            HookCaptureClient client = context.getCaptureClient();
+                            if (client != null) client.countHit();
                             String contentType = (String) ReflectionHelper.callMethod(response, "header", "Content-Type");
-                            if (isJsonOrText(contentType)) {
+                            if (!isJsonOrText(contentType)) {
+                                if (client != null) client.countRejectedContentType();
+                            } else {
                                 Object peekedBody = ReflectionHelper.callMethod(response, "peekBody", MAX_PEEK_BYTES);
-                                if (peekedBody != null) {
-                                    byte[] bytes = (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes");
-                                    if (bytes != null && bytes.length > 0) {
-                                        handleResponse(context, url, contentType, bytes);
-                                    }
+                                byte[] bytes = peekedBody != null
+                                    ? (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes")
+                                    : null;
+                                if (bytes != null && bytes.length > 0) {
+                                    handleResponse(context, url, contentType, bytes);
+                                } else if (client != null) {
+                                    client.countRejectedEmptyBody();
                                 }
                             }
                         }

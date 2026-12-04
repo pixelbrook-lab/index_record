@@ -482,6 +482,12 @@
         name="data_export_desc"
     >Export records and snapshots to a backup archive (.zip)</string>
     <string name="data_exporting">Exporting backup…</string>
+    <string name="data_export_saving_file">Writing to selected file…</string>
+    <string name="data_export_saving_progress">Writing: %1$s / %2$s (%3$d%%)</string>
+    <string name="data_export_ready_title">Archive ready</string>
+    <string name="data_export_ready_message">Generated %1$s (%2$s). Choose where to save it.</string>
+    <string name="data_export_choose_location">Choose location</string>
+    <string name="data_export_discard">Discard</string>
     <string name="data_import_title">Import database</string>
     <string
         name="data_import_desc"

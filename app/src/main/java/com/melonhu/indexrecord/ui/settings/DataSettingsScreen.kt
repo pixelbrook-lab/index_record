@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.ui.settings
 
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -42,9 +44,7 @@ import com.melonhu.indexrecord.logic.BackupErrorReason
 import com.melonhu.indexrecord.viewmodel.DataBackupError
 import com.melonhu.indexrecord.viewmodel.DataBackupOperationState
 import com.melonhu.indexrecord.viewmodel.DataBackupViewModel
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.melonhu.indexrecord.viewmodel.ExportKind
 
 private val ZIP_MIME_TYPES = arrayOf(
     "application/zip",
@@ -61,26 +61,28 @@ internal fun DataSettingsScreen(
     val includeRawData by viewModel.includeRawData.collectAsState()
     val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsState()
     val operationState by viewModel.operationState.collectAsState()
+    val context = LocalContext.current
     val isBusy = operationState.isBusy
+    val isActionLocked = isBusy || operationState is DataBackupOperationState.ReadyToSave
     var showClearConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshOverview()
     }
 
-    val exportLauncher = rememberLauncherForActivityResult(
+    val saveZipLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
-            viewModel.exportToUri(uri)
+            viewModel.saveStagedToUri(uri)
         }
     }
 
-    val deltaLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/zip")
-    ) { uri ->
-        if (uri != null) {
-            viewModel.exportArchiveToUri(uri, incremental = true)
+    val readyState = operationState as? DataBackupOperationState.ReadyToSave
+    LaunchedEffect(readyState?.staged?.file, readyState?.autoLaunch) {
+        if (readyState != null && readyState.autoLaunch) {
+            viewModel.markSavePickerLaunched()
+            saveZipLauncher.launch(readyState.staged.suggestedFileName)
         }
     }
 
@@ -139,48 +141,91 @@ internal fun DataSettingsScreen(
 
         if (isBusy) {
             Spacer(modifier = Modifier.height(12.dp))
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            when (val active = operationState) {
+                is DataBackupOperationState.Preparing -> {
+                    val progress = active.progress
+                    if (progress != null && progress.total > 0) {
+                        val fraction = (progress.processed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+                        val percent = (fraction * 100).toInt()
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${progress.processed} / ${progress.total} ($percent%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                is DataBackupOperationState.Saving -> {
+                    if (active.totalBytes > 0L) {
+                        val fraction = (active.copiedBytes.toFloat() / active.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        val percent = (fraction * 100).toInt()
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = stringResource(
+                                R.string.data_export_saving_progress,
+                                Formatter.formatShortFileSize(context, active.copiedBytes),
+                                Formatter.formatShortFileSize(context, active.totalBytes),
+                                percent
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                else -> {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
         DataActionRow(
             title = stringResource(R.string.data_export_title),
-            description = if (operationState is DataBackupOperationState.Exporting) {
-                stringResource(R.string.data_exporting)
-            } else {
-                stringResource(R.string.data_export_desc)
-            },
-            enabled = !isBusy,
-            onClick = {
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                exportLauncher.launch("index_record_backup_$stamp.zip")
-            }
+            description = exportRowDescription(
+                state = operationState,
+                kind = ExportKind.DATABASE,
+                preparingRes = R.string.data_exporting,
+                idleRes = R.string.data_export_desc
+            ),
+            enabled = !isActionLocked,
+            onClick = viewModel::startDatabaseExport
         )
 
         DataActionRow(
             title = stringResource(R.string.data_export_markdown_title),
-            description = if (operationState is DataBackupOperationState.MarkdownExporting) {
-                stringResource(R.string.data_exporting_markdown)
-            } else {
-                stringResource(R.string.data_export_markdown_desc)
-            },
-            enabled = !isBusy,
-            onClick = viewModel::exportMarkdownVault
+            description = exportRowDescription(
+                state = operationState,
+                kind = ExportKind.MARKDOWN,
+                preparingRes = R.string.data_exporting_markdown,
+                idleRes = R.string.data_export_markdown_desc
+            ),
+            enabled = !isActionLocked,
+            onClick = viewModel::startMarkdownExport
         )
 
         DataActionRow(
             title = stringResource(R.string.data_export_delta_title),
-            description = if (operationState is DataBackupOperationState.ArchiveExporting) {
-                stringResource(R.string.data_exporting_archive)
-            } else {
-                stringResource(R.string.data_export_delta_desc)
-            },
-            enabled = !isBusy,
-            onClick = {
-                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                deltaLauncher.launch("index_record_backup_delta_$stamp.zip")
-            }
+            description = exportRowDescription(
+                state = operationState,
+                kind = ExportKind.DELTA_ARCHIVE,
+                preparingRes = R.string.data_exporting_archive,
+                idleRes = R.string.data_export_delta_desc
+            ),
+            enabled = !isActionLocked,
+            onClick = viewModel::startDeltaArchiveExport
         )
 
         DataActionRow(
@@ -190,7 +235,7 @@ internal fun DataSettingsScreen(
             } else {
                 stringResource(R.string.data_import_desc)
             },
-            enabled = !isBusy,
+            enabled = !isActionLocked,
             onClick = { importLauncher.launch(ZIP_MIME_TYPES) }
         )
 
@@ -199,7 +244,7 @@ internal fun DataSettingsScreen(
             description = stringResource(R.string.data_include_raw_desc),
             checked = includeRawData,
             onCheckedChange = {
-                if (!isBusy) viewModel.setIncludeRawData(it)
+                if (!isActionLocked) viewModel.setIncludeRawData(it)
             }
         )
 
@@ -218,7 +263,7 @@ internal fun DataSettingsScreen(
             } else {
                 stringResource(R.string.data_clear_desc)
             },
-            enabled = !isBusy,
+            enabled = !isActionLocked,
             onClick = { showClearConfirmDialog = true }
         )
         Spacer(modifier = Modifier.height(24.dp))
@@ -341,9 +386,8 @@ internal fun DataSettingsScreen(
                         stringResource(
                             R.string.data_export_markdown_success_message,
                             state.result.written,
-                            state.result.unchanged,
-                            state.result.failed,
-                            state.directory
+                            state.result.totalRecords,
+                            state.result.failed
                         )
                     )
                 },
@@ -396,6 +440,33 @@ internal fun DataSettingsScreen(
                 }
             )
         }
+        is DataBackupOperationState.ReadyToSave -> {
+            if (!state.autoLaunch) {
+                AlertDialog(
+                    onDismissRequest = {},
+                    title = { Text(stringResource(R.string.data_export_ready_title)) },
+                    text = {
+                        Text(
+                            stringResource(
+                                R.string.data_export_ready_message,
+                                state.staged.suggestedFileName,
+                                Formatter.formatShortFileSize(context, state.staged.sizeBytes)
+                            )
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { saveZipLauncher.launch(state.staged.suggestedFileName) }) {
+                            Text(stringResource(R.string.data_export_choose_location))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::discardStaged) {
+                            Text(stringResource(R.string.data_export_discard))
+                        }
+                    }
+                )
+            }
+        }
         is DataBackupOperationState.Error -> {
             val errorText = when (val err = state.error) {
                 is DataBackupError.Backup -> when (err.reason) {
@@ -418,6 +489,18 @@ internal fun DataSettingsScreen(
         }
         else -> Unit
     }
+}
+
+@Composable
+private fun exportRowDescription(
+    state: DataBackupOperationState,
+    kind: ExportKind,
+    preparingRes: Int,
+    idleRes: Int
+): String = when {
+    state is DataBackupOperationState.Preparing && state.kind == kind -> stringResource(preparingRes)
+    state is DataBackupOperationState.Saving && state.kind == kind -> stringResource(R.string.data_export_saving_file)
+    else -> stringResource(idleRes)
 }
 
 @Composable

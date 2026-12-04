@@ -5,11 +5,12 @@ import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.logic.export.ArchiveExportResult
 import com.melonhu.indexrecord.logic.export.AutoBackupConfig
 import com.melonhu.indexrecord.logic.export.AutoBackupPolicy
+import com.melonhu.indexrecord.logic.export.BackupCursor
 import com.melonhu.indexrecord.logic.export.BackupCursorStore
 import com.melonhu.indexrecord.logic.export.ExportSource
 import com.melonhu.indexrecord.logic.export.IncrementalArchiveWriter
-import com.melonhu.indexrecord.logic.export.MarkdownVaultExporter
-import com.melonhu.indexrecord.logic.export.VaultExportResult
+import com.melonhu.indexrecord.logic.export.MarkdownZipExportResult
+import com.melonhu.indexrecord.logic.export.MarkdownZipExporter
 import java.io.File
 import java.io.OutputStream
 
@@ -24,18 +25,21 @@ internal class RecordExportManager(
     private val appContext = context.applicationContext
     private val cursorStore = BackupCursorStore(File(root(), CURSOR_FILE))
 
-    /** 应用专属外部目录，不需要任何存储权限，用户可用文件管理器或 USB 直接取走。 */
+    /** 应用专属外部目录，用于自动备份等无需交互的增量存档。 */
     fun exportRoot(): File = root().also { it.mkdirs() }
 
-    fun markdownDirectory(): File = File(root(), MARKDOWN_DIR).also { it.mkdirs() }
-
-    fun exportMarkdown(removeStale: Boolean = false): VaultExportResult =
-        MarkdownVaultExporter(source, removeStale = removeStale).export(markdownDirectory())
+    fun exportMarkdownZip(
+        outputStream: OutputStream,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
+    ): MarkdownZipExportResult =
+        MarkdownZipExporter(source).export(outputStream, onProgress = onProgress)
 
     fun exportArchive(
         outputStream: OutputStream,
         incremental: Boolean,
-        includeRawData: Boolean
+        includeRawData: Boolean,
+        saveCursor: Boolean = true,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
     ): ArchiveExportResult {
         val base = if (incremental) cursorStore.load() else null
         val result = IncrementalArchiveWriter(source).write(
@@ -43,10 +47,17 @@ internal class RecordExportManager(
             base = base,
             includeRawData = includeRawData,
             appVersionName = BuildConfig.VERSION_NAME,
-            appVersionCode = BuildConfig.VERSION_CODE
+            appVersionCode = BuildConfig.VERSION_CODE,
+            onProgress = onProgress
         )
-        cursorStore.save(result.cursor)
+        if (saveCursor) {
+            cursorStore.save(result.cursor)
+        }
         return result
+    }
+
+    fun commitArchiveCursor(cursor: BackupCursor) {
+        cursorStore.save(cursor)
     }
 
     fun lastExportAt(): Long = cursorStore.load()?.lastExportAt ?: 0L
@@ -59,7 +70,6 @@ internal class RecordExportManager(
 
     private companion object {
         const val ROOT_DIR = "index_record_export"
-        const val MARKDOWN_DIR = "markdown"
         const val CURSOR_FILE = "backup-cursor.json"
     }
 }

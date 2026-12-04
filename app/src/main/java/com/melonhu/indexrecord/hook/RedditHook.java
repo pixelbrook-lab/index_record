@@ -128,23 +128,33 @@ public class RedditHook implements PlatformHook {
         String url
     ) throws Throwable {
         if (response == null || context.getAndroidContext() == null) return;
+        HookCaptureClient client = context.getCaptureClient();
+        if (client != null) client.countHit();
         int code = (int) ReflectionHelper.callMethod(response, "code");
         if (code < 200 || code >= 300) return;
         Object body = ReflectionHelper.callMethod(response, "body");
-        if (
-            body == null ||
-            (long) ReflectionHelper.callMethod(body, "contentLength") > MAX_BODY
-        ) return;
+        if (body == null) {
+            if (client != null) client.countRejectedEmptyBody();
+            return;
+        }
+        if ((long) ReflectionHelper.callMethod(body, "contentLength") > MAX_BODY) return;
         Object peek = ReflectionHelper.callMethod(
             response,
             "peekBody",
             (long) MAX_BODY + 1
         );
-        if (peek == null) return;
+        if (peek == null) {
+            if (client != null) client.countRejectedEmptyBody();
+            return;
+        }
         Object source = ReflectionHelper.callMethod(peek, "source");
         final Object requestInfo = readRequest(context, request, source);
         final byte[] bytes = (byte[]) ReflectionHelper.callMethod(peek, "bytes");
-        if (bytes == null || bytes.length == 0 || bytes.length > MAX_BODY) return;
+        if (bytes == null || bytes.length == 0) {
+            if (client != null) client.countRejectedEmptyBody();
+            return;
+        }
+        if (bytes.length > MAX_BODY) return;
         context.getExecutor().submit(() -> saveCapture(context, url, requestInfo, bytes));
     }
 

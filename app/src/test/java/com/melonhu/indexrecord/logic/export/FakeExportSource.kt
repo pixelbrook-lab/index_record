@@ -5,10 +5,41 @@ internal class FakeExportSource(
     val snapshots: MutableList<ExportSnapshot> = mutableListOf(),
     val rawData: MutableList<ExportRawData> = mutableListOf()
 ) : ExportSource {
-    override fun forEachRecord(consumer: (ExportRecord) -> Unit) = records.forEach(consumer)
-    override fun forEachSnapshot(consumer: (ExportSnapshot) -> Unit) = snapshots.forEach(consumer)
-    override fun forEachRawData(consumer: (ExportRawData) -> Unit) = rawData.forEach(consumer)
+    var readTxDepth: Int = 0
+        private set
+    var readTxCalls: Int = 0
+        private set
+    var sawOutsideTx: Boolean = false
+        private set
+
+    override fun <T> readTx(block: () -> T): T {
+        readTxCalls++
+        readTxDepth++
+        return try {
+            block()
+        } finally {
+            readTxDepth--
+        }
+    }
+
+    override fun forEachRecord(consumer: (ExportRecord) -> Unit) {
+        if (readTxDepth == 0) sawOutsideTx = true
+        records.forEach(consumer)
+    }
+
+    override fun forEachSnapshot(consumer: (ExportSnapshot) -> Unit) {
+        if (readTxDepth == 0) sawOutsideTx = true
+        snapshots.forEach(consumer)
+    }
+
+    override fun forEachRawData(consumer: (ExportRawData) -> Unit) {
+        if (readTxDepth == 0) sawOutsideTx = true
+        rawData.forEach(consumer)
+    }
+
     override fun countRecords(): Long = records.size.toLong()
+    override fun countSnapshots(): Long = snapshots.size.toLong()
+    override fun countRawData(): Long = rawData.size.toLong()
 }
 
 internal fun testRecord(

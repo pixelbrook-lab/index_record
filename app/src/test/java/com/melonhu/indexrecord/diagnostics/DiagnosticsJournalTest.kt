@@ -67,4 +67,27 @@ class DiagnosticsJournalTest {
         journal.append("")
         assertEquals(0, journal.rawLines().size)
     }
+
+    @Test
+    fun concurrentAppendsReadsAndRotationStayConsistent() {
+        val journal = DiagnosticsJournal(tempFile(), maxBytes = 400, maxLines = 20)
+        val writers = (0 until 4).map { worker ->
+            Thread {
+                for (i in 1..40) {
+                    journal.append(DiagnosticsCodec.encodeReceived(worker * 100L + i, "a.b", "1"))
+                }
+            }
+        }
+        val readers = (0 until 2).map {
+            Thread {
+                repeat(40) {
+                    journal.readEntries()
+                    journal.sizeBytes()
+                }
+            }
+        }
+        (writers + readers).forEach { it.start() }
+        (writers + readers).forEach { it.join() }
+        assertTrue(journal.readEntries().isNotEmpty())
+    }
 }

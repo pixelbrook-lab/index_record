@@ -43,18 +43,22 @@ public class BlueskyHook implements PlatformHook {
                     if ("BODY_COMPLETED".equals(stateName) && self != null) {
                         String url = extractUrl(self);
                         if (url != null && isTargetUrl(url)) {
+                            HookCaptureClient client = context.getCaptureClient();
+                            if (client != null) client.countHit();
                             byte[] bytes = extractAccumulatedBytes(self);
                             if (bytes != null && bytes.length > 0) {
                                 context.log("[Capture OK] Size: " + bytes.length + " url=" + url);
                                 context.getExecutor().submit(() -> {
                                     try {
-                                        HookCaptureClient client = context.getCaptureClient();
-                                        if (client != null) {
-                                            client.enqueue(url, bytes, "application/json", HOST_APP, System.currentTimeMillis());
-                                            client.sync();
+                                        HookCaptureClient enqueueClient = context.getCaptureClient();
+                                        if (enqueueClient != null) {
+                                            enqueueClient.enqueue(url, bytes, "application/json", HOST_APP, System.currentTimeMillis());
+                                            enqueueClient.sync();
                                         }
                                     } catch (Exception ignored) {}
                                 });
+                            } else if (client != null) {
+                                client.countRejectedEmptyBody();
                             }
                         }
                     }

@@ -117,7 +117,6 @@ internal class FunnelAggregator(
                         rejectedEmptyBody = counts.rejectedEmptyBody + frame.rejectedEmptyBody,
                         enqueueFailures = counts.enqueueFailures + frame.enqueueFailures
                     )
-                    noteVersion(frame.hostApp, entry.timestamp)
                 }
 
                 is JournalEntry.Capture -> acceptCapture(entry.event)
@@ -149,6 +148,7 @@ internal class FunnelAggregator(
                 if (lastSuccessAt == null || event.timestamp >= lastSuccessAt!!) {
                     lastSuccessAt = event.timestamp
                     versionAtLastSuccess = event.hostVersion.ifBlank { versionAtLastSuccess }
+                    failuresAfterLastSuccess = 0L
                 }
             }
 

@@ -61,8 +61,11 @@ internal data class ExportRawData(
 
 /** 导出层唯一的数据入口。Android 侧由 ObjectBox 实现，桌面端可由 SQLite 实现。 */
 internal interface ExportSource {
+    fun <T> readTx(block: () -> T): T = block()
     fun forEachRecord(consumer: (ExportRecord) -> Unit)
     fun forEachSnapshot(consumer: (ExportSnapshot) -> Unit)
     fun forEachRawData(consumer: (ExportRawData) -> Unit)
     fun countRecords(): Long
+    fun countSnapshots(): Long = 0L
+    fun countRawData(): Long = 0L
 }

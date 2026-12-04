@@ -159,23 +159,26 @@ public class CoolapkHook implements PlatformHook {
                         return response;
                     }
 
+                    HookCaptureClient client = context.getCaptureClient();
+                    if (client != null) client.countHit();
                     context.log("[Found URL] " + (url.length() > 100 ? url.substring(0, 100) : url));
                     String contentType = (String) methods.responseHeader.invoke(response, "Content-Type");
                     if (contentType == null) {
+                        if (client != null) client.countRejectedContentType();
                         return response;
                     }
                     String ct = contentType.toLowerCase();
                     if (!ct.contains("json") && !ct.contains("text")) {
+                        if (client != null) client.countRejectedContentType();
                         return response;
                     }
 
                     Object peekedBody = methods.responsePeekBody.invoke(response, MAX_PEEK_BYTES);
-                    if (peekedBody == null) {
-                        return response;
-                    }
-                    byte[] bytes = (byte[]) methods.bodyBytes.invoke(peekedBody);
+                    byte[] bytes = peekedBody != null ? (byte[]) methods.bodyBytes.invoke(peekedBody) : null;
                     if (bytes != null && bytes.length > 0) {
                         enqueueCapture(context, url, contentType, bytes);
+                    } else if (client != null) {
+                        client.countRejectedEmptyBody();
                     }
                 } catch (Throwable t) {
                     context.log("Obfuscated OkHttp capture failed: " + t.getMessage(), t);

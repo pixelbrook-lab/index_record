@@ -16,6 +16,50 @@ internal data class VaultExportResult(
 
 internal data class MarkdownIndexEntry(val file: String, val fingerprint: String)
 
+internal interface VaultDirectory {
+    val displayPath: String
+    fun exists(name: String): Boolean
+    fun readTextOrNull(name: String): String?
+    fun writeFile(name: String, content: String)
+    fun delete(name: String): Boolean
+}
+
+internal class FileVaultDirectory(private val directory: File) : VaultDirectory {
+    init {
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw IOException("无法创建导出目录: ${directory.absolutePath}")
+        }
+    }
+
+    override val displayPath: String
+        get() = directory.absolutePath
+
+    override fun exists(name: String): Boolean = File(directory, name).isFile
+
+    override fun readTextOrNull(name: String): String? {
+        val target = File(directory, name)
+        return if (target.isFile) target.readText(Charsets.UTF_8) else null
+    }
+
+    override fun writeFile(name: String, content: String) {
+        val target = File(directory, name)
+        val temporary = File(directory, "$name.tmp")
+        temporary.writeText(content, Charsets.UTF_8)
+        if (!temporary.renameTo(target)) {
+            if (target.exists() && !target.delete()) {
+                temporary.delete()
+                throw IOException("无法覆盖已有文件: ${target.absolutePath}")
+            }
+            if (!temporary.renameTo(target)) {
+                temporary.delete()
+                throw IOException("无法写入文件: ${target.absolutePath}")
+            }
+        }
+    }
+
+    override fun delete(name: String): Boolean = File(directory, name).takeIf { it.isFile }?.delete() == true
+}
+
 /**
  * 把一个库导出成 Markdown 文件夹（每篇一个 .md），并维护增量索引。
  *
@@ -27,12 +71,10 @@ internal class MarkdownVaultExporter(
     private val zone: ZoneId = ZoneId.systemDefault(),
     private val removeStale: Boolean = false
 ) {
-    fun export(directory: File): VaultExportResult {
-        if (!directory.isDirectory && !directory.mkdirs()) {
-            throw IOException("无法创建导出目录: ${directory.absolutePath}")
-        }
-        val indexFile = File(directory, INDEX_FILE_NAME)
-        val entries = loadIndex(indexFile)
+    fun export(directory: File): VaultExportResult = export(FileVaultDirectory(directory))
+
+    fun export(directory: VaultDirectory): VaultExportResult {
+        val entries = loadIndex(directory)
         val seen = HashSet<String>(entries.size)
 
         var total = 0
@@ -40,28 +82,29 @@ internal class MarkdownVaultExporter(
         var unchanged = 0
         var failed = 0
 
-        source.forEachRecord { record ->
-            total++
-            val key = record.identityKey
-            seen.add(key)
-            try {
-                val fileName = MarkdownExport.fileName(record, zone)
-                val fingerprint = MarkdownExport.contentFingerprint(record)
-                val previous = entries[key]
-                val target = File(directory, fileName)
+        source.readTx {
+            source.forEachRecord { record ->
+                total++
+                val key = record.identityKey
+                seen.add(key)
+                try {
+                    val fileName = MarkdownExport.fileName(record, zone)
+                    val fingerprint = MarkdownExport.contentFingerprint(record)
+                    val previous = entries[key]
 
-                if (previous != null && previous.fingerprint == fingerprint && target.isFile) {
-                    unchanged++
-                } else {
-                    writeAtomically(target, MarkdownExport.render(record, zone))
-                    written++
-                    if (previous != null && previous.file != fileName) {
-                        File(directory, previous.file).takeIf { it.isFile }?.delete()
+                    if (previous != null && previous.fingerprint == fingerprint && directory.exists(fileName)) {
+                        unchanged++
+                    } else {
+                        directory.writeFile(fileName, MarkdownExport.render(record, zone))
+                        written++
+                        if (previous != null && previous.file != fileName) {
+                            directory.delete(previous.file)
+                        }
+                        entries[key] = MarkdownIndexEntry(fileName, fingerprint)
                     }
-                    entries[key] = MarkdownIndexEntry(fileName, fingerprint)
+                } catch (error: Exception) {
+                    failed++
                 }
-            } catch (error: Exception) {
-                failed++
             }
         }
 
@@ -71,12 +114,12 @@ internal class MarkdownVaultExporter(
             while (iterator.hasNext()) {
                 val entry = iterator.next()
                 if (entry.key in seen) continue
-                if (File(directory, entry.value.file).takeIf { it.isFile }?.delete() == true) removedStale++
+                if (directory.delete(entry.value.file)) removedStale++
                 iterator.remove()
             }
         }
 
-        saveIndex(indexFile, entries)
+        saveIndex(directory, entries)
         return VaultExportResult(
             totalRecords = total,
             written = written,
@@ -86,21 +129,10 @@ internal class MarkdownVaultExporter(
         )
     }
 
-    private fun writeAtomically(target: File, content: String) {
-        val temporary = File(target.parentFile, "${target.name}.tmp")
-        temporary.writeText(content, Charsets.UTF_8)
-        if (target.exists() && !target.delete()) {
-            throw IOException("无法覆盖已有文件: ${target.absolutePath}")
-        }
-        if (!temporary.renameTo(target)) {
-            throw IOException("无法写入文件: ${target.absolutePath}")
-        }
-    }
-
-    private fun loadIndex(file: File): MutableMap<String, MarkdownIndexEntry> {
+    private fun loadIndex(directory: VaultDirectory): MutableMap<String, MarkdownIndexEntry> {
         val entries = LinkedHashMap<String, MarkdownIndexEntry>()
-        if (!file.isFile) return entries
-        val parsed = runCatching { JsonParser.parseString(file.readText(Charsets.UTF_8)).asJsonObject }.getOrNull()
+        val rawText = directory.readTextOrNull(INDEX_FILE_NAME) ?: return entries
+        val parsed = runCatching { JsonParser.parseString(rawText).asJsonObject }.getOrNull()
             ?: return entries
         val rawEntries = parsed.getAsJsonObject("entries") ?: return entries
         for ((key, value) in rawEntries.entrySet()) {
@@ -112,7 +144,7 @@ internal class MarkdownVaultExporter(
         return entries
     }
 
-    private fun saveIndex(file: File, entries: Map<String, MarkdownIndexEntry>) {
+    private fun saveIndex(directory: VaultDirectory, entries: Map<String, MarkdownIndexEntry>) {
         val payload = JsonObject().apply {
             addProperty("version", INDEX_VERSION)
             addProperty("updatedAt", System.currentTimeMillis())
@@ -125,7 +157,7 @@ internal class MarkdownVaultExporter(
                 }
             })
         }
-        writeAtomically(file, payload.toString())
+        directory.writeFile(INDEX_FILE_NAME, payload.toString())
     }
 
     companion object {

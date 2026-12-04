@@ -180,4 +180,57 @@ class FunnelAggregatorTest {
         assertEquals(1L, snapshot.days.last().received)
         assertEquals(1L, snapshot.days.last().failed)
     }
+
+    @Test
+    fun frameDoesNotOverwriteHostVersionWithPackageName() {
+        val snapshot = DiagnosticsFixtures.aggregate(
+            listOf(
+                DiagnosticsFixtures.received(timestamp = BASE_TIME, hostVersion = "10.5.2"),
+                DiagnosticsFixtures.capture(timestamp = BASE_TIME + MINUTE, hostVersion = "10.5.2"),
+                DiagnosticsFixtures.frame(timestamp = BASE_TIME + 2 * MINUTE, hostApp = DiagnosticsFixtures.ZHIHU)
+            )
+        )
+        val zhihu = snapshot.forPlatform("zhihu")!!
+        assertEquals("10.5.2", zhihu.versionAtLastSuccess)
+        assertEquals("10.5.2", zhihu.latestHostVersion)
+    }
+
+    @Test
+    fun successResetsConsecutiveFailureCount() {
+        val snapshot = DiagnosticsFixtures.aggregate(
+            listOf(
+                DiagnosticsFixtures.capture(
+                    timestamp = BASE_TIME,
+                    outcome = CaptureOutcome.FAILED,
+                    records = 0,
+                    notes = listOf(DiagnosticNote("s", "m"))
+                ),
+                DiagnosticsFixtures.capture(
+                    timestamp = BASE_TIME + MINUTE,
+                    outcome = CaptureOutcome.FAILED,
+                    records = 0,
+                    notes = listOf(DiagnosticNote("s", "m"))
+                ),
+                DiagnosticsFixtures.capture(
+                    timestamp = BASE_TIME + 2 * MINUTE,
+                    outcome = CaptureOutcome.FAILED,
+                    records = 0,
+                    notes = listOf(DiagnosticNote("s", "m"))
+                ),
+                DiagnosticsFixtures.capture(
+                    timestamp = BASE_TIME + 3 * MINUTE,
+                    outcome = CaptureOutcome.PERSISTED,
+                    records = 1
+                ),
+                DiagnosticsFixtures.capture(
+                    timestamp = BASE_TIME + 4 * MINUTE,
+                    outcome = CaptureOutcome.FAILED,
+                    records = 0,
+                    notes = listOf(DiagnosticNote("s", "m"))
+                )
+            )
+        )
+        val zhihu = snapshot.forPlatform("zhihu")!!
+        assertEquals(1L, zhihu.failuresAfterLastSuccess)
+    }
 }

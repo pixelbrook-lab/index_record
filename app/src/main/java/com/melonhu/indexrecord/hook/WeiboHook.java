@@ -58,8 +58,14 @@ public class WeiboHook implements PlatformHook {
                     String url = (String) ReflectionHelper.callMethod(thisObj, "getRequestUrl");
                     if (!isTargetUrl(url)) return result;
 
+                    HookCaptureClient hitClient = context.getCaptureClient();
+                    if (hitClient != null) hitClient.countHit();
+
                     String text = (String) ReflectionHelper.callMethod(thisObj, "getResponseStr");
-                    if (text == null || text.isEmpty()) return result;
+                    if (text == null || text.isEmpty()) {
+                        if (hitClient != null) hitClient.countRejectedEmptyBody();
+                        return result;
+                    }
 
                     byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
                     context.log("[Engine capture] " + Uri.parse(url).getPath() + " bytes=" + bytes.length);

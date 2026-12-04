@@ -72,6 +72,8 @@ public class ThreadsHook implements PlatformHook {
                                 if ("com.facebook.tigon.TigonCallbacks".equals(c.getName())) {
                                     installCallbacks(context, type);
                                     captures.put(arg, new Capture(url));
+                                    HookCaptureClient client = context.getCaptureClient();
+                                    if (client != null) client.countHit();
                                     break;
                                 }
                             }
@@ -137,6 +139,11 @@ public class ThreadsHook implements PlatformHook {
 
     private void saveCapture(HookContext context, String url, byte[] rawBytes) {
         try {
+            if (rawBytes == null || rawBytes.length == 0) {
+                HookCaptureClient client = context.getCaptureClient();
+                if (client != null) client.countRejectedEmptyBody();
+                return;
+            }
             byte[] bytes = rawBytes;
             if (
                 bytes.length >= 2 &&

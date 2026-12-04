@@ -19,30 +19,56 @@ internal class DiagnosticsJournal(
     private val maxBytes: Long = DEFAULT_MAX_BYTES,
     private val maxLines: Int = DEFAULT_MAX_LINES
 ) {
+    private val lock = Any()
+
     companion object {
         const val DEFAULT_MAX_BYTES = 1_048_576L
         const val DEFAULT_MAX_LINES = 4_000
         const val FILE_NAME = "capture_journal.jsonl"
     }
 
-    fun sizeBytes(): Long = if (file.isFile) file.length() else 0L
+    fun sizeBytes(): Long = synchronized(lock) {
+        if (file.isFile) file.length() else 0L
+    }
 
     /** 采集链路上的调用，绝不能因为日志失败而中断抓取，所以这里吞掉 IO 异常。 */
     fun append(line: String) {
         if (line.isBlank()) return
         val single = line.replace('\n', ' ').replace('\r', ' ')
-        try {
-            file.parentFile?.mkdirs()
-            FileOutputStream(file, true).use { out ->
-                out.write((single + "\n").toByteArray(StandardCharsets.UTF_8))
+        synchronized(lock) {
+            try {
+                file.parentFile?.mkdirs()
+                FileOutputStream(file, true).use { out ->
+                    out.write((single + "\n").toByteArray(StandardCharsets.UTF_8))
+                }
+            } catch (_: IOException) {
+                return
             }
-        } catch (_: IOException) {
-            return
+            rotateIfNeeded()
         }
-        rotateIfNeeded()
     }
 
-    fun rawLines(): List<String> {
+    fun rawLines(): List<String> = synchronized(lock) {
+        readRawLinesLocked()
+    }
+
+    fun readEntries(limit: Int = maxLines): List<JournalEntry> = synchronized(lock) {
+        val lines = readRawLinesLocked()
+        if (lines.isEmpty()) return emptyList()
+        val decoded = ArrayList<JournalEntry>(lines.size)
+        lines.forEach { line ->
+            DiagnosticsCodec.decode(line)?.let(decoded::add)
+        }
+        // 帧回传和解析事件来自不同进程，落盘顺序不保证严格有序。
+        decoded.sortedBy { it.timestamp }.takeLast(limit.coerceAtLeast(1))
+    }
+
+    fun clear() = synchronized(lock) {
+        runCatching { if (file.isFile) file.delete() }
+        Unit
+    }
+
+    private fun readRawLinesLocked(): List<String> {
         if (!file.isFile) return emptyList()
         return try {
             Files.readAllLines(file.toPath(), StandardCharsets.UTF_8).filter { it.isNotBlank() }
@@ -51,24 +77,9 @@ internal class DiagnosticsJournal(
         }
     }
 
-    fun readEntries(limit: Int = maxLines): List<JournalEntry> {
-        val lines = rawLines()
-        if (lines.isEmpty()) return emptyList()
-        val decoded = ArrayList<JournalEntry>(lines.size)
-        lines.forEach { line ->
-            DiagnosticsCodec.decode(line)?.let(decoded::add)
-        }
-        // 帧回传和解析事件来自不同进程，落盘顺序不保证严格有序。
-        return decoded.sortedBy { it.timestamp }.takeLast(limit.coerceAtLeast(1))
-    }
-
-    fun clear() {
-        runCatching { if (file.isFile) file.delete() }
-    }
-
     private fun rotateIfNeeded() {
         if (file.length() <= maxBytes) return
-        val kept = rawLines().takeLast(maxLines / 2)
+        val kept = readRawLinesLocked().takeLast(maxLines / 2)
         val temp = File(file.parentFile, file.name + ".tmp")
         try {
             file.parentFile?.mkdirs()

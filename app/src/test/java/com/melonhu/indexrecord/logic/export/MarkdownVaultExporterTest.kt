@@ -159,4 +159,31 @@ class MarkdownVaultExporterTest {
         assertFalse(text.contains("\r"))
         assertTrue(text.contains("第一行\n第二行\n第三行"))
     }
+
+    @Test
+    fun exporterReadsInsideSingleReadTransactionAndSupportsCustomVaultDirectory() {
+        val source = FakeExportSource()
+        source.records += testRecord(id = 1, platformId = "a-1", title = "第一篇")
+        val memoryFiles = linkedMapOf<String, String>()
+        val customDir = object : VaultDirectory {
+            override val displayPath: String = "saf://custom"
+            override fun exists(name: String): Boolean = name in memoryFiles
+            override fun readTextOrNull(name: String): String? = memoryFiles[name]
+            override fun writeFile(name: String, content: String) {
+                memoryFiles[name] = content
+            }
+            override fun delete(name: String): Boolean = memoryFiles.remove(name) != null
+        }
+
+        val first = MarkdownVaultExporter(source, zone).export(customDir)
+        assertEquals(1, source.readTxCalls)
+        assertFalse(source.sawOutsideTx)
+        assertEquals(1, first.written)
+        assertTrue(MarkdownVaultExporter.INDEX_FILE_NAME in memoryFiles)
+
+        val second = MarkdownVaultExporter(source, zone).export(customDir)
+        assertEquals(2, source.readTxCalls)
+        assertEquals(0, second.written)
+        assertEquals(1, second.unchanged)
+    }
 }
