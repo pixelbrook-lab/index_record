@@ -27,7 +27,11 @@ internal fun recordHeaderPresentation(record: RecordContent): RecordHeaderPresen
         ?: (metadata.coolapk?.ratingScore?.let { it / 2.0 } ?: 0.0)
     return RecordHeaderPresentation(
         title = record.title,
-        titleImage = metadata.zhihu?.titleImage ?: metadata.coolapk?.messageCover ?: metadata.bilibili?.cover ?: metadata.netease?.cover.orEmpty(),
+        titleImage = metadata.zhihu?.titleImage
+            ?: metadata.coolapk?.messageCover
+            ?: metadata.bilibili?.cover
+            ?: metadata.netease?.cover
+            ?: metadata.xiaohongshu?.takeIf { record.recordType == "video_note" }?.cover.orEmpty(),
         author = record.authorName.ifBlank { "作者未知" },
         authorHeadline = authorHeadline,
         starCount = starCount
@@ -38,8 +42,11 @@ internal data class RecordBodyPresentation(
     val content: String,
     val contentFormat: MarkdownContentFormat,
     val enableMath: Boolean,
-    val images: List<String> = emptyList()
+    val images: List<String> = emptyList(),
+    val fullWidthImages: Boolean = false
 )
+
+private val XHS_TOPIC_SYNTAX_REGEX = Regex("#([^#\\r\\n]+?)\\[话题\\]#")
 
 internal fun recordBodyPresentation(record: RecordContent): RecordBodyPresentation {
     val format = record.bodyFormat()
@@ -47,9 +54,16 @@ internal fun recordBodyPresentation(record: RecordContent): RecordBodyPresentati
     val images = when (record.platform) {
         "bilibili" -> metadata.bilibili?.images.orEmpty()
         "netease" -> metadata.netease?.images.orEmpty()
+        "xiaohongshu" -> if (record.recordType == "video_note") emptyList() else metadata.xiaohongshu?.images.orEmpty()
         else -> emptyList()
     }
-    return RecordBodyPresentation(record.content, format.renderingFormat, format.enableMath, images)
+    val content = if (record.platform == "xiaohongshu") {
+        XHS_TOPIC_SYNTAX_REGEX.replace(record.content) { "#${it.groupValues[1].trim()}" }
+    } else {
+        record.content
+    }
+    val fullWidthImages = record.platform == "xiaohongshu" && record.recordType == "image_note"
+    return RecordBodyPresentation(content, format.renderingFormat, format.enableMath, images, fullWidthImages)
 }
 
 internal fun commentPlainText(record: RecordContent): String = record.bodyPlainText()

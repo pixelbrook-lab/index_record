@@ -287,8 +287,15 @@ internal class ImageSearchProcessor(
             runCatching {
                 if (record.extraMetadata.isNotBlank() && record.extraMetadata != "{}") {
                     val obj = JsonParser.parseString(record.extraMetadata).asJsonObject
-                    for (key in listOf("title_image", "message_cover")) {
+                    for (key in listOf("title_image", "message_cover", "cover")) {
                         val value = obj.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                            ?.asString?.trim().orEmpty()
+                        if (value.startsWith("http://") || value.startsWith("https://")) {
+                            urls.add(value)
+                        }
+                    }
+                    obj.get("images")?.takeIf { it.isJsonArray }?.asJsonArray?.forEach { el ->
+                        val value = el.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
                             ?.asString?.trim().orEmpty()
                         if (value.startsWith("http://") || value.startsWith("https://")) {
                             urls.add(value)

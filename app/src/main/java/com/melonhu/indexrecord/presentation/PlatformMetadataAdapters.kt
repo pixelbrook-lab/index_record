@@ -77,6 +77,18 @@ internal class NeteaseRecordMetadata(values: JsonObject) {
         .orEmpty()
 }
 
+internal class XiaohongshuRecordMetadata(values: JsonObject) {
+    val cover: String = values.metadataText("cover")
+    val durationSeconds: Long? = values.optionalEngagementCount("duration")
+    val ipLocation: String = values.metadataText("ip_location")
+    val topics: List<String> = values.get("topics")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        .orEmpty()
+    val images: List<String> = values.get("images")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        .orEmpty()
+}
+
 /** Only the selected platform gets an adapter, even if the payload contains foreign keys. */
 internal class PlatformMetadataAdapters(values: JsonObject, platform: String) {
     constructor(extraMetadata: String, platform: String) : this(parseMetadataObject(extraMetadata), platform)
@@ -92,6 +104,7 @@ internal class PlatformMetadataAdapters(values: JsonObject, platform: String) {
     val xiaoheihe: XiaoheiheRecordMetadata? = if (platform == "xiaoheihe") XiaoheiheRecordMetadata(values) else null
     val bilibili: BilibiliRecordMetadata? = if (platform == "bilibili") BilibiliRecordMetadata(values) else null
     val netease: NeteaseRecordMetadata? = if (platform == "netease") NeteaseRecordMetadata(values) else null
+    val xiaohongshu: XiaohongshuRecordMetadata? = if (platform == "xiaohongshu") XiaohongshuRecordMetadata(values) else null
 }
 
 private fun JsonObject.metadataText(key: String): String =

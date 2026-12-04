@@ -96,6 +96,13 @@ private val NeteaseLightText = Color(0xFFA81D1D)
 private val NeteaseDarkContainer = Color(0xFF3E1818)
 private val NeteaseDarkText = Color(0xFFFF9B9B)
 
+// 小红书红
+val XiaohongshuRed = Color(0xFFFF2442)
+private val XiaohongshuLightContainer = Color(0xFFFFEBEF)
+private val XiaohongshuLightText = Color(0xFFB7122B)
+private val XiaohongshuDarkContainer = Color(0xFF3E141D)
+private val XiaohongshuDarkText = Color(0xFFFF8FA0)
+
 data class PlatformThemeColor(
     val brand: Color,
     val container: Color,
@@ -117,6 +124,7 @@ fun getPlatformBrandColor(platform: String): Color? {
         "nga", "gov.pianzong.androidnga" -> NgaAmber
         "bilibili", "tv.danmaku.bili", "com.bilibili.app.in" -> BilibiliPink
         "netease", "com.netease.cloudmusic" -> NeteaseRed
+        "xiaohongshu", "com.xingin.xhs" -> XiaohongshuRed
         else -> null
     }
 }
@@ -183,6 +191,11 @@ fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor
             PlatformThemeColor(NeteaseRed, NeteaseDarkContainer, NeteaseDarkText)
         } else {
             PlatformThemeColor(NeteaseRed, NeteaseLightContainer, NeteaseLightText)
+        }
+        "xiaohongshu", "com.xingin.xhs" -> if (isDark) {
+            PlatformThemeColor(XiaohongshuRed, XiaohongshuDarkContainer, XiaohongshuDarkText)
+        } else {
+            PlatformThemeColor(XiaohongshuRed, XiaohongshuLightContainer, XiaohongshuLightText)
         }
         else -> if (isDark) {
             PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))

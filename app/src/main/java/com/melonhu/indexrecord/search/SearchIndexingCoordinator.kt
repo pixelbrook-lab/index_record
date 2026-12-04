@@ -168,7 +168,8 @@ internal class SearchIndexingCoordinator(
     private val imageAutoIndexModeFlow: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode,
     private val isWifiConnectedFlow: StateFlow<Boolean> = MutableStateFlow(false),
     private val backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode,
-    private val imageCacheLimitBytesFlow: StateFlow<Long> = RecordSettings.imageCacheLimitBytes
+    private val imageCacheLimitBytesFlow: StateFlow<Long> = RecordSettings.imageCacheLimitBytes,
+    private val isScreenOffNow: () -> Boolean = { isScreenOffFlow.value }
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -300,7 +301,7 @@ internal class SearchIndexingCoordinator(
         if (_isPaused.value) return false
         return autoIndexModeFlow.value.allowsAutoIndexing(
             isCharging = isChargingFlow.value,
-            isScreenOff = isScreenOffFlow.value
+            isScreenOff = isScreenOffNow()
         ) || _manualSemanticIndexing.value
     }
 
@@ -308,7 +309,7 @@ internal class SearchIndexingCoordinator(
         if (_isPaused.value) return false
         return imageAutoIndexModeFlow.value.allowsAutoIndexing(
             isWifiConnected = isWifiConnectedFlow.value,
-            isScreenOff = isScreenOffFlow.value
+            isScreenOff = isScreenOffNow()
         ) || _manualImageIndexing.value
     }
 
@@ -768,7 +769,7 @@ internal class SearchIndexingCoordinator(
                 isPaused = _isPaused.value,
                 autoIndexMode = autoIndexModeFlow.value,
                 isCharging = isChargingFlow.value,
-                isScreenOff = isScreenOffFlow.value,
+                isScreenOff = isScreenOffNow(),
                 isManualSemanticIndexing = _manualSemanticIndexing.value,
                 imageAutoIndexMode = imageAutoIndexModeFlow.value,
                 isWifiConnected = isWifiConnectedFlow.value,
@@ -840,7 +841,8 @@ internal class SearchIndexingCoordinator(
             imageAutoIndexModeFlow: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode,
             isWifiConnectedFlow: StateFlow<Boolean> = MutableStateFlow(false),
             backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode,
-            imageCacheLimitBytesFlow: StateFlow<Long> = RecordSettings.imageCacheLimitBytes
+            imageCacheLimitBytesFlow: StateFlow<Long> = RecordSettings.imageCacheLimitBytes,
+            isScreenOffNow: () -> Boolean = { isScreenOffFlow.value }
         ): SearchIndexingCoordinator {
             val appCtx = context.applicationContext
             val ftsDbFile = File(appCtx.filesDir, "search_index.db")
@@ -858,7 +860,8 @@ internal class SearchIndexingCoordinator(
                 imageAutoIndexModeFlow = imageAutoIndexModeFlow,
                 isWifiConnectedFlow = isWifiConnectedFlow,
                 backendModeFlow = backendModeFlow,
-                imageCacheLimitBytesFlow = imageCacheLimitBytesFlow
+                imageCacheLimitBytesFlow = imageCacheLimitBytesFlow,
+                isScreenOffNow = isScreenOffNow
             )
         }
     }

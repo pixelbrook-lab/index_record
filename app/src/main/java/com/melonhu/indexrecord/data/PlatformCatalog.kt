@@ -9,6 +9,7 @@ object PlatformCatalog {
     internal const val BILIBILI_PACKAGE = "tv.danmaku.bili"
     internal const val BILIBILI_INTERNATIONAL_PACKAGE = "com.bilibili.app.in"
     internal const val NETEASE_PACKAGE = "com.netease.cloudmusic"
+    internal const val XIAOHONGSHU_PACKAGE = "com.xingin.xhs"
     internal const val ZHIHU_PLUS_PACKAGE = "com.github.zly2006.zhplus"
     internal const val ZHIHU_PLUS_LITE_PACKAGE = "com.github.zly2006.zhplus.lite"
     internal const val TIEBA_LITE_PACKAGE = "com.huanchengfly.tieba.post"
@@ -27,7 +28,8 @@ object PlatformCatalog {
         Platform("bluesky", "Bluesky", "xyz.blueskyweb.app"),
         Platform("nga", "NGA", "gov.pianzong.androidnga"),
         Platform("bilibili", "Bilibili", BILIBILI_PACKAGE),
-        Platform("netease", "网易云音乐", NETEASE_PACKAGE)
+        Platform("netease", "网易云音乐", NETEASE_PACKAGE),
+        Platform("xiaohongshu", "小红书", XIAOHONGSHU_PACKAGE)
     )
     private val byId = platforms.associateBy { it.id }
     private val packageNames = platforms.associate { it.defaultPackage to it.name } + mapOf(
@@ -64,7 +66,8 @@ object PlatformCatalog {
         "topic" to "帖子", "post" to "帖子", "review" to "长评", "interest" to "短评",
         "subject" to "条目", "note" to "日记", "tweet" to "推文", "status" to "微博",
         "feed" to "动态", "rating" to "点评", "feedArticle" to "图文", "video" to "视频", "opus" to "图文",
-        "song" to "歌曲", "playlist" to "歌单", "album" to "专辑", "program" to "播客"
+        "song" to "歌曲", "playlist" to "歌单", "album" to "专辑", "program" to "播客",
+        "image_note" to "图文笔记", "video_note" to "视频笔记"
     )
 
     fun typeLabel(platform: String, type: String): String = when {
@@ -87,6 +90,7 @@ object PlatformCatalog {
         "feed", "rating", "feedArticle" -> "酷安${typeLabel("coolapk", type)}"
         "video", "opus" -> "Bilibili${typeLabel("bilibili", type)}"
         "song", "playlist", "album", "program" -> "网易云音乐${typeLabel("netease", type)}"
+        "image_note", "video_note" -> "小红书${typeLabel("xiaohongshu", type)}"
         else -> typeLabel("", type)
     }
 
@@ -105,6 +109,7 @@ object PlatformCatalog {
         "nga" -> R.string.platform_nga
         "bilibili" -> R.string.platform_bilibili
         "netease" -> R.string.platform_netease
+        "xiaohongshu" -> R.string.platform_xiaohongshu
         else -> null
     }
 
@@ -136,6 +141,8 @@ object PlatformCatalog {
         type == "playlist" -> R.string.type_playlist
         type == "album" -> R.string.type_album
         type == "program" -> R.string.type_program
+        type == "image_note" -> R.string.type_image_note
+        type == "video_note" -> R.string.type_video_note
         else -> null
     }
 }

@@ -78,6 +78,10 @@ public class IndexRecordModule extends XposedModule {
                 hook = new NeteaseCloudMusicHook();
                 hookTag = "NeteaseRecord: ";
                 break;
+            case XiaohongshuHook.HOST_APP:
+                hook = new XiaohongshuHook();
+                hookTag = "XiaohongshuRecord: ";
+                break;
             default:
                 detach();
                 return;

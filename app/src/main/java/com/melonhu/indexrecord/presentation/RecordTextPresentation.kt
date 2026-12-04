@@ -24,6 +24,10 @@ internal fun recordDisplayTitle(
                 "comment" -> "网易云音乐评论"
                 else -> "无标题"
             }
+            "xiaohongshu" -> when (record.recordType) {
+                "comment" -> "小红书评论"
+                else -> "无标题"
+            }
             "coolapk" -> "${record.authorName.ifBlank { "酷安用户" }}的动态"
             "douban" -> when {
                 record.recordType == "feed" ||
@@ -59,6 +63,15 @@ internal fun recordContext(
         metadata.netease?.radioName?.takeIf { it.isNotBlank() },
         formatDuration(metadata.netease?.durationSeconds).takeIf { it.isNotBlank() }
     ).joinToString(" · ")
+    "xiaohongshu" -> buildList {
+        metadata.xiaohongshu?.topics.orEmpty()
+            .filter { it.isNotBlank() }
+            .take(3)
+            .forEach { add("#$it") }
+        formatDuration(metadata.xiaohongshu?.durationSeconds)
+            .takeIf { it.isNotBlank() }
+            ?.let { add(it) }
+    }.joinToString(" · ")
     else -> ""
 }
 

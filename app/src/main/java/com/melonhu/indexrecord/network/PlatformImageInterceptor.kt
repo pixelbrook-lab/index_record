@@ -22,7 +22,7 @@ object PlatformImageInterceptor : Interceptor {
     }
 
     internal fun rewrite(request: Request): Request {
-        val upgradedUrl = secureNeteaseImageUrl(secureBilibiliImageUrl(request.url))
+        val upgradedUrl = secureXiaohongshuImageUrl(secureNeteaseImageUrl(secureBilibiliImageUrl(request.url)))
         val url = upgradedUrl.toString()
         val host = upgradedUrl.host
         val builder = if (upgradedUrl == request.url) {
@@ -46,6 +46,10 @@ object PlatformImageInterceptor : Interceptor {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
                 builder.header("Referer", "https://weibo.com/")
             }
+            host == "xhscdn.com" || host.endsWith(".xhscdn.com") || host == "ci.xiaohongshu.com" -> {
+                builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
+                builder.header("Referer", "https://www.xiaohongshu.com/")
+            }
             else -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
             }
@@ -65,6 +69,14 @@ internal fun secureBilibiliImageUrl(url: HttpUrl): HttpUrl =
 // NetEase Cloud Music supplies HTTP p*.music.126.net URLs for user avatars and covers.
 internal fun secureNeteaseImageUrl(url: HttpUrl): HttpUrl =
     if (!url.isHttps && url.port == 80 && url.host.endsWith(".music.126.net")) {
+        url.newBuilder().scheme("https").port(443).build()
+    } else {
+        url
+    }
+
+// Xiaohongshu supplies HTTP sns-*.xhscdn.com URLs in note image payloads.
+internal fun secureXiaohongshuImageUrl(url: HttpUrl): HttpUrl =
+    if (!url.isHttps && url.port == 80 && (url.host == "xhscdn.com" || url.host.endsWith(".xhscdn.com") || url.host == "ci.xiaohongshu.com")) {
         url.newBuilder().scheme("https").port(443).build()
     } else {
         url

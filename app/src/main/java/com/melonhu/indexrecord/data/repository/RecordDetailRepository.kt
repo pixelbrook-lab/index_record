@@ -14,6 +14,7 @@ import com.melonhu.indexrecord.data.model.UniversalRecord_
 import com.melonhu.indexrecord.data.model.bilibiliTopic
 import com.melonhu.indexrecord.data.model.directRelation
 import com.melonhu.indexrecord.data.model.neteaseThread
+import com.melonhu.indexrecord.data.model.xiaohongshuNote
 
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.inCaptureRole
@@ -94,6 +95,13 @@ private class RecordDetailQueries(private val box: Box<UniversalRecord>, private
                 .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
                 .startsWith(UniversalRecord_.platformId, thread.commentPrefix, StringOrder.CASE_SENSITIVE).build()
             return try { selectNeteaseComments(record, thread, query.find()) } finally { query.close() }
+        }
+        if (platform == "xiaohongshu") {
+            val note = record.xiaohongshuNote() ?: return emptyList()
+            val query = box.query().equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
+                .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
+                .startsWith(UniversalRecord_.platformId, note.commentPrefix, StringOrder.CASE_SENSITIVE).build()
+            return try { selectXiaohongshuComments(record, note, query.find()) } finally { query.close() }
         }
         if (platform == "reddit") {
             // Disconnected Reddit branches may identify their post only through post_id.

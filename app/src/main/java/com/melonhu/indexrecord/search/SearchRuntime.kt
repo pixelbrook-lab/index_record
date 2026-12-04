@@ -4,12 +4,16 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.display.DisplayManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import android.view.Display
 import androidx.core.content.ContextCompat
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
@@ -54,6 +58,7 @@ internal object SearchRuntime {
     private val _isWifiConnected = MutableStateFlow(false)
     private var powerReceiverRegistered = false
     private var screenReceiverRegistered = false
+    private var displayListenerRegistered = false
     private var networkCallbackRegistered = false
     @Volatile
     private var lastScreenOffKeepAlive = false
@@ -78,6 +83,7 @@ internal object SearchRuntime {
         _isWifiConnected.value = queryIsWifiConnected(ctx)
         registerPowerReceiver(ctx)
         registerScreenReceiver(ctx)
+        registerDisplayListener(ctx)
         registerNetworkCallback(ctx)
         RecordStorageEvents.registerObserver(storageObserver)
         val deferred = CompletableDeferred<HybridSearchEngine?>()
@@ -93,7 +99,8 @@ internal object SearchRuntime {
                     isScreenOffFlow = _isScreenOff.asStateFlow(),
                     imageAutoIndexModeFlow = RecordSettings.imageAutoIndexMode,
                     isWifiConnectedFlow = _isWifiConnected.asStateFlow(),
-                    backendModeFlow = RecordSettings.semanticBackendMode
+                    backendModeFlow = RecordSettings.semanticBackendMode,
+                    isScreenOffNow = { _isScreenOff.value && queryIsScreenOff(ctx) }
                 )
                 val eng = HybridSearchEngine(
                     ftsStore = coord.ftsStore,
@@ -109,8 +116,7 @@ internal object SearchRuntime {
                     _indexingState.value = state
                     val shouldKeepAlive = state.shouldRunScreenOffKeepAlive
                     if (shouldKeepAlive != lastScreenOffKeepAlive) {
-                        lastScreenOffKeepAlive = shouldKeepAlive
-                        ScreenOffIndexingService.sync(ctx, shouldKeepAlive)
+                        lastScreenOffKeepAlive = ScreenOffIndexingService.sync(ctx, shouldKeepAlive)
                     }
                 }
             } catch (t: Throwable) {
@@ -205,6 +211,19 @@ internal object SearchRuntime {
         }
     }
 
+    fun refreshScreenState() {
+        val ctx = appContext ?: return
+        val screenOff = queryIsScreenOff(ctx)
+        updateScreenOffState(ctx, screenOff)
+    }
+
+    private fun updateScreenOffState(context: Context, screenOff: Boolean) {
+        _isScreenOff.value = screenOff
+        if (!screenOff && lastScreenOffKeepAlive) {
+            lastScreenOffKeepAlive = ScreenOffIndexingService.sync(context, false)
+        }
+    }
+
     private fun registerPowerReceiver(context: Context) {
         if (powerReceiverRegistered) return
         val receiver = object : BroadcastReceiver() {
@@ -224,7 +243,7 @@ internal object SearchRuntime {
             context,
             receiver,
             filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
+            ContextCompat.RECEIVER_EXPORTED
         )
         powerReceiverRegistered = true
     }
@@ -233,11 +252,12 @@ internal object SearchRuntime {
         if (screenReceiverRegistered) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ignored: Context?, intent: Intent?) {
-                _isScreenOff.value = when (intent?.action) {
+                val screenOff = when (intent?.action) {
                     Intent.ACTION_SCREEN_OFF -> true
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> false
                     else -> queryIsScreenOff(context)
                 }
+                updateScreenOffState(context, screenOff)
             }
         }
         val filter = IntentFilter().apply {
@@ -249,9 +269,31 @@ internal object SearchRuntime {
             context,
             receiver,
             filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
+            ContextCompat.RECEIVER_EXPORTED
         )
         screenReceiverRegistered = true
+    }
+
+    private fun registerDisplayListener(context: Context) {
+        if (displayListenerRegistered) return
+        val dm = context.getSystemService(DisplayManager::class.java) ?: return
+        runCatching {
+            dm.registerDisplayListener(
+                object : DisplayManager.DisplayListener {
+                    override fun onDisplayAdded(displayId: Int) = Unit
+                    override fun onDisplayRemoved(displayId: Int) = Unit
+                    override fun onDisplayChanged(displayId: Int) {
+                        if (displayId == Display.DEFAULT_DISPLAY) {
+                            updateScreenOffState(context, queryIsScreenOff(context))
+                        }
+                    }
+                },
+                Handler(Looper.getMainLooper())
+            )
+            displayListenerRegistered = true
+        }.onFailure { t ->
+            Log.w(TAG, "Failed to register display listener", t)
+        }
     }
 
     private fun queryIsScreenOff(context: Context): Boolean = runCatching {

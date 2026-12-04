@@ -24,6 +24,8 @@ internal data class RecordIdentity(val platform: String, val contentId: String) 
             contentId.startsWith("netease_album_") ||
             contentId.startsWith("netease_program_")
         ) -> RecordIdentityKind.POST
+        platform == "xiaohongshu" && XiaohongshuNote.fromCommentId(contentId) != null -> RecordIdentityKind.COMMENT
+        platform == "xiaohongshu" && contentId.startsWith("xiaohongshu_note_") -> RecordIdentityKind.POST
         else -> RecordIdentityKind.CONTENT
     }
     fun storageIds(): Set<String> = when {

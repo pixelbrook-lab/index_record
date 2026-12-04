@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.settings.LocaleHelper
 import com.melonhu.indexrecord.ui.main.MainScreen
 import com.melonhu.indexrecord.ui.theme.IndexRecordTheme
@@ -30,6 +31,11 @@ import com.melonhu.indexrecord.viewmodel.SettingsViewModel
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocaleHelper.applyLanguage(newBase))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SearchRuntime.refreshScreenState()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

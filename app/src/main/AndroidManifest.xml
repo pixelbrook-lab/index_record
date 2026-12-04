@@ -30,6 +30,7 @@
         <package android:name="com.github.zly2006.zhplus.lite" />
         <package android:name="com.huanchengfly.tieba.post" />
         <package android:name="com.netease.cloudmusic" />
+        <package android:name="com.xingin.xhs" />
     </queries>
 
     <application

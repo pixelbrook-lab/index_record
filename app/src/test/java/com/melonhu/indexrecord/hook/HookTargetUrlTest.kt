@@ -195,6 +195,25 @@ class HookTargetUrlTest {
     }
 
     @Test
+    fun testXiaohongshuTargetUrls() {
+        assertTrue(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v1/note/imagefeed?note_id=000000000000000000000001"))
+        assertTrue(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v2/note/feed"))
+        assertTrue(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v4/note/videofeed"))
+        assertTrue(XiaohongshuHook.isTargetUrl("https://rec.xiaohongshu.com/api/sns/v4/note/videofeed?note_id=000000000000000000000002"))
+        assertTrue(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v5/note/comment/list?note_id=000000000000000000000001"))
+        assertTrue(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v3/note/comment/sub_comments?note_id=000000000000000000000001"))
+        assertTrue(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v5/note/comment/sub/list?note_id=000000000000000000000001"))
+
+        assertFalse(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v4/note/user/posted?user_id=000000000000000000000009"))
+        assertFalse(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v1/note/detailfeed/preload"))
+        assertFalse(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v1/note/uncollect"))
+        assertFalse(XiaohongshuHook.isTargetUrl("https://edith.xiaohongshu.com/api/sns/v1/system_service/config"))
+        assertFalse(XiaohongshuHook.isTargetUrl("https://sns-na-i6.xhscdn.com/notes_pre_post/abc"))
+        assertFalse(XiaohongshuHook.isTargetUrl("https://example.com/api/sns/v5/note/comment/list"))
+        assertFalse(XiaohongshuHook.isTargetUrl(null))
+    }
+
+    @Test
     fun testReflectionHelper() {
         assertEquals(java.lang.Integer::class.java, ReflectionHelper.wrapPrimitive(Int::class.javaPrimitiveType))
         assertEquals(java.lang.Boolean::class.java, ReflectionHelper.wrapPrimitive(Boolean::class.javaPrimitiveType))

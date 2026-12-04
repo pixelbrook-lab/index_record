@@ -3,8 +3,10 @@ package com.melonhu.indexrecord.data.repository
 import com.melonhu.indexrecord.data.model.BilibiliTopic
 import com.melonhu.indexrecord.data.model.NeteaseThread
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.XiaohongshuNote
 import com.melonhu.indexrecord.data.model.bilibiliTopic
 import com.melonhu.indexrecord.data.model.neteaseThread
+import com.melonhu.indexrecord.data.model.xiaohongshuNote
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.distinctRecordIdentities
 import com.melonhu.indexrecord.data.model.identity
@@ -53,6 +55,18 @@ internal fun selectNeteaseComments(
         it.recordType == "comment" && it.neteaseThread() == thread && it.replyTarget() != null
     }
     if (record.platformId == thread.parentId) return owned
+    val children = owned.groupBy { it.replyTarget() }
+    return collectRecordComments(record) { parents -> parents.flatMap { children[it].orEmpty() } }
+}
+
+/** On a Xiaohongshu note page, note_id proves ownership even when intermediate replies are missing. */
+internal fun selectXiaohongshuComments(
+    record: UniversalRecord, note: XiaohongshuNote, candidates: List<UniversalRecord>
+): List<UniversalRecord> {
+    val owned = candidates.filter {
+        it.recordType == "comment" && it.xiaohongshuNote() == note && it.replyTarget() != null
+    }
+    if (record.platformId == note.parentId) return owned
     val children = owned.groupBy { it.replyTarget() }
     return collectRecordComments(record) { parents -> parents.flatMap { children[it].orEmpty() } }
 }

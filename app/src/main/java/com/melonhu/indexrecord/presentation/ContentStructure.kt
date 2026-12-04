@@ -16,7 +16,8 @@ internal fun contentStructure(record: RecordContent): ContentStructure = Content
         "answer", "article", "pin", "comment", "tweet", "status", "thread", "post",
         "topic", "review", "interest", "note", "lou", "floor",
         "feed", "rating", "feedArticle", "question", "video", "opus",
-        "song", "playlist", "album", "program"
+        "song", "playlist", "album", "program",
+        "image_note", "video_note"
     ),
     hasRelatedContent = record.directRelation() != null
 )
