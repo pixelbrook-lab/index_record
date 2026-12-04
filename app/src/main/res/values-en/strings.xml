@@ -561,4 +561,33 @@
     >Third-party Libraries</string>
     <string name="about_index_image_desc">Index Librorum Prohibitorum</string>
     <string name="about_link_copied">Link copied to clipboard</string>
+    <string name="settings_section_diagnostics">Capture diagnostics</string>
+    <string name="settings_section_diagnostics_desc">Funnel counts and per-platform health</string>
+    <string name="diagnostics_intro">Only counts and outcomes are stored here, never post content. URLs lose their query strings and numeric IDs before being written, so the exported bundle can be shared as-is.</string>
+    <string name="diagnostics_funnel_title">Capture funnel</string>
+    <string name="diagnostics_stage_hit">Target requests hit</string>
+    <string name="diagnostics_stage_enqueued">Queued by hook</string>
+    <string name="diagnostics_stage_received">Received by app</string>
+    <string name="diagnostics_stage_parsed">Parsed with records</string>
+    <string name="diagnostics_stage_written">Records written</string>
+    <string name="diagnostics_loss_hint">%1$d hit but not queued · %2$d queued but not received · %3$d not parsed yet</string>
+    <string name="diagnostics_platforms_title">Platform health</string>
+    <string name="diagnostics_platforms_empty">No captures recorded yet. Browse a host app for a while, then refresh.</string>
+    <string name="diagnostics_last_success">Last success %1$s</string>
+    <string name="diagnostics_host_version">Host %1$s</string>
+    <string name="diagnostics_state_ok">Healthy</string>
+    <string name="diagnostics_state_never">Never captured</string>
+    <string name="diagnostics_state_failing">Repeatedly failing</string>
+    <string name="diagnostics_state_empty">Parsing to nothing</string>
+    <string name="diagnostics_state_version">Needs update after host upgrade</string>
+    <string name="diagnostics_state_stale">No success for a long time</string>
+    <string name="diagnostics_export_title">Export diagnostics</string>
+    <string name="diagnostics_export_desc">Builds a zip (report + journal tail). URLs are already redacted, so it can be sent to the author directly.</string>
+    <string name="diagnostics_exported">Diagnostics exported</string>
+    <string name="diagnostics_export_failed">Export failed: %1$s</string>
+    <string name="diagnostics_clear_title">Clear diagnostics journal</string>
+    <string name="diagnostics_clear_desc">Deletes only the diagnostics journal; saved records are untouched</string>
+    <string name="diagnostics_journal_size">Diagnostics journal %1$s</string>
+    <string name="diagnostics_enabled_title">Record capture journal</string>
+    <string name="diagnostics_enabled_desc">When off, no new events are written; existing entries are kept</string>
 </resources>

@@ -420,6 +420,28 @@
         name="data_export_desc"
     >导出为压缩备份文件（.zip），可用于跨设备迁移或存档</string>
     <string name="data_exporting">正在导出备份…</string>
+    <string name="data_export_markdown_title">导出为 Markdown</string>
+    <string
+        name="data_export_markdown_desc"
+    >每篇记录生成一个带 YAML 头信息的 .md 文件，可直接放入 Obsidian、Logseq 等笔记库；重复导出只更新发生变化的文件</string>
+    <string name="data_exporting_markdown">正在写入 Markdown 文件…</string>
+    <string name="data_export_markdown_success_title">Markdown 导出完成</string>
+    <string
+        name="data_export_markdown_success_message"
+    >新增或更新 %1$d 篇，未变化 %2$d 篇，失败 %3$d 篇\n目录：%4$s</string>
+    <string name="data_export_delta_title">导出增量备份</string>
+    <string
+        name="data_export_delta_desc"
+    >只打包上次导出之后的新增与变更，体积更小；恢复时需要先导入最近一次完整备份</string>
+    <string name="data_exporting_archive">正在导出增量备份…</string>
+    <string name="data_export_delta_success_title">增量备份完成</string>
+    <string
+        name="data_export_delta_success_message"
+    >记录 %1$d 条、快照 %2$d 条，跳过未变更记录 %3$d 条。\n恢复时请先导入最近一次完整备份，再导入本文件。</string>
+    <string name="data_auto_backup_title">启动时自动备份</string>
+    <string
+        name="data_auto_backup_desc"
+    >打开应用时检查，距上次导出超过 24 小时则自动写一份增量备份到应用专属目录（无需存储权限）</string>
     <string name="data_import_title">导入数据库</string>
     <string
         name="data_import_desc"
@@ -491,4 +513,33 @@
     <string name="about_third_party_licenses_title">第三方开源库</string>
     <string name="about_index_image_desc">茵蒂克丝</string>
     <string name="about_link_copied">链接已复制到剪贴板</string>
+    <string name="settings_section_diagnostics">采集诊断</string>
+    <string name="settings_section_diagnostics_desc">漏斗数字与平台健康状态</string>
+    <string name="diagnostics_intro">这里只统计数量和结局，不保存正文。链接在写入前已去掉查询串和数字 ID，导出的诊断包可以直接发给作者。</string>
+    <string name="diagnostics_funnel_title">采集漏斗</string>
+    <string name="diagnostics_stage_hit">命中目标请求</string>
+    <string name="diagnostics_stage_enqueued">写入采集队列</string>
+    <string name="diagnostics_stage_received">应用侧接收</string>
+    <string name="diagnostics_stage_parsed">解析成功</string>
+    <string name="diagnostics_stage_written">写入记录</string>
+    <string name="diagnostics_loss_hint">命中未入队 %1$d · 入队未接收 %2$d · 尚未解析 %3$d</string>
+    <string name="diagnostics_platforms_title">平台状态</string>
+    <string name="diagnostics_platforms_empty">还没有采集记录。回宿主 App 刷一会儿，再回来刷新。</string>
+    <string name="diagnostics_last_success">最后成功 %1$s</string>
+    <string name="diagnostics_host_version">宿主 %1$s</string>
+    <string name="diagnostics_state_ok">正常</string>
+    <string name="diagnostics_state_never">从未成功</string>
+    <string name="diagnostics_state_failing">连续失败</string>
+    <string name="diagnostics_state_empty">解析为空</string>
+    <string name="diagnostics_state_version">升级后待适配</string>
+    <string name="diagnostics_state_stale">长期无成功</string>
+    <string name="diagnostics_export_title">导出诊断包</string>
+    <string name="diagnostics_export_desc">生成 zip（报告 + 日志尾部），链接已脱敏，可直接发给作者</string>
+    <string name="diagnostics_exported">诊断包已导出</string>
+    <string name="diagnostics_export_failed">导出失败：%1$s</string>
+    <string name="diagnostics_clear_title">清空诊断日志</string>
+    <string name="diagnostics_clear_desc">只删除诊断日志，不影响已保存的记录</string>
+    <string name="diagnostics_journal_size">当前诊断日志 %1$s</string>
+    <string name="diagnostics_enabled_title">记录采集日志</string>
+    <string name="diagnostics_enabled_desc">关闭后不再写入新事件，已有日志保留</string>
 </resources>

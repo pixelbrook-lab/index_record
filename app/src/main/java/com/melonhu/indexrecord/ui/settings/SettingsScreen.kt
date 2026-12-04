@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
@@ -92,6 +93,11 @@ private enum class SettingsSubPage(
         titleRes = R.string.settings_section_data,
         subtitleRes = R.string.settings_section_data_desc,
         icon = Icons.Outlined.Storage
+    ),
+    DIAGNOSTICS(
+        titleRes = R.string.settings_section_diagnostics,
+        subtitleRes = R.string.settings_section_diagnostics_desc,
+        icon = Icons.Outlined.BugReport
     ),
     UPDATE(
         titleRes = R.string.settings_section_update,
@@ -187,6 +193,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             SettingsSubPage.RECORD -> RecordSettingsScreen(viewModel, onBack)
                             SettingsSubPage.SEARCH -> SearchSettingsScreen(viewModel, onBack)
                             SettingsSubPage.DATA -> DataSettingsScreen(onBack = onBack)
+                            SettingsSubPage.DIAGNOSTICS -> DiagnosticsSettingsScreen(onBack = onBack)
                             SettingsSubPage.UPDATE -> UpdateSettingsScreen(onBack = onBack)
                             SettingsSubPage.ABOUT -> AboutSettingsScreen(onBack = onBack)
                         }

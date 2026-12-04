@@ -12,6 +12,8 @@ import android.util.Log
 import io.objectbox.Box
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
+import com.melonhu.indexrecord.logic.DiagnosticsRecorder
 import java.io.FileInputStream
 
 
@@ -29,6 +31,8 @@ object RecordSyncBridge : Binder() {
             if (ObjectBox.store != null) {
                 rawDataBox = ObjectBox.store.boxFor(RawData::class.java)
             }
+            // 宿主进程可能先于 App.onCreate 送达诊断帧，这里保证单例已就绪。
+            DiagnosticsRecorder.init(context)
         } catch (e: Exception) {
             Log.e(TAG, "Error initializing RecordSyncBridge", e)
         }
@@ -86,7 +90,13 @@ object RecordSyncBridge : Binder() {
     }
 
     private fun saveRawData(url: String, hostApp: String, json: String, timestamp: Long): Boolean {
+        // 诊断帧走同一条通道，但不入库：它描述的是「采集链路本身」。
+        if (DiagnosticProtocol.isDiagnosticUrl(url)) {
+            DiagnosticsRecorder.recordFrame(url, json)
+            return true
+        }
         if (json.isBlank()) return false
+        DiagnosticsRecorder.recordReceived(hostApp)
         val box = rawDataBox ?: run {
             try {
                 if (ObjectBox.store != null) {

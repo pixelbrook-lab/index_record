@@ -22,6 +22,9 @@ import java.nio.file.Files;
 import java.util.concurrent.ExecutorService;
 import org.json.JSONObject;
 
+import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol;
+import com.melonhu.indexrecord.diagnostics.HookCounters;
+
 /** Shared capture storage and transport for hooked host processes. */
 public final class HookCaptureClient {
 
@@ -31,6 +34,9 @@ public final class HookCaptureClient {
         "com.melonhu.indexrecord.sync.IRecordSyncBridge";
     private static final int TRANSACTION_SYNC_FILE =
         IBinder.FIRST_CALL_TRANSACTION + 1;
+    private static final int TRANSACTION_SYNC_STRING =
+        IBinder.FIRST_CALL_TRANSACTION + 2;
+    private static final long COUNTER_FLUSH_INTERVAL_MS = 60_000L;
     private static final Uri RAW_DATA = Uri.parse(
         "content://com.melonhu.indexrecord.provider/raw_data"
     );
@@ -52,6 +58,7 @@ public final class HookCaptureClient {
     private final String tag;
     private final Logger logger;
     private final CaptureQueue queue;
+    private final HookCounters counters = new HookCounters();
     private volatile IBinder syncBinder;
     private volatile Preparation beforeSync;
     private volatile PayloadFilter payloadFilter;
@@ -129,10 +136,75 @@ public final class HookCaptureClient {
         try {
             queue.enqueue(url, bytes, contentType, hostApp, timestamp);
         } catch (IOException error) {
+            counters.onEnqueue(false);
             log("Cannot commit capture; incomplete files retained", error);
+            flushCountersIfDue();
             throw error;
         }
+        counters.onEnqueue(true);
         if (queueLinkEnabled) createQueueLink();
+        flushCountersIfDue();
+    }
+
+    /** Hook 看见了白名单 URL。应用侧看不到这一步，所以由宿主进程自己记。 */
+    public void countHit() {
+        counters.onHit();
+        flushCountersIfDue();
+    }
+
+    public void countRejectedContentType() {
+        counters.onRejectedContentType();
+        flushCountersIfDue();
+    }
+
+    public void countRejectedEmptyBody() {
+        counters.onRejectedEmptyBody();
+        flushCountersIfDue();
+    }
+
+    /**
+     * 计数帧只在 binder 可用且到点时才发，避免每抓一条就多一次跨进程调用。
+     * 拿不到 binder 时不取走计数，等下一次同步建链后再发。
+     */
+    private void flushCountersIfDue() {
+        IBinder binder = syncBinder;
+        if (binder == null || !binder.isBinderAlive()) return;
+        long now = System.currentTimeMillis();
+        if (!counters.shouldFlush(now, COUNTER_FLUSH_INTERVAL_MS)) return;
+        final String frame = counters.drainJson(now, context.getPackageName());
+        try {
+            executor.submit(() -> {
+                sendDiagnosticFrame(frame);
+            });
+        } catch (Exception error) {
+            log("Cannot schedule diagnostics flush", error);
+        }
+    }
+
+    private boolean sendDiagnosticFrame(String frame) {
+        IBinder binder = syncBinder;
+        if (binder == null || !binder.isBinderAlive()) return false;
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(BRIDGE_DESCRIPTOR);
+            data.writeString(DiagnosticProtocol.URL_FUNNEL);
+            data.writeString(context.getPackageName());
+            data.writeLong(System.currentTimeMillis());
+            data.writeString(frame);
+            if (!binder.transact(TRANSACTION_SYNC_STRING, data, reply, 0)) {
+                return false;
+            }
+            reply.readException();
+            return reply.readInt() == 1;
+        } catch (Exception error) {
+            if (error instanceof DeadObjectException) syncBinder = null;
+            log("Diagnostics frame not delivered", error);
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
     }
 
     public void sync() {

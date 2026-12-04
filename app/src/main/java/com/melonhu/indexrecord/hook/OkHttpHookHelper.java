@@ -1,5 +1,7 @@
 package com.melonhu.indexrecord.hook;
 
+import com.melonhu.indexrecord.sync.HookCaptureClient;
+
 import java.io.IOException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -166,17 +168,27 @@ public final class OkHttpHookHelper {
                     }
 
                     private void handleTargetResponse(Object response, String url) {
+                        HookCaptureClient client = context.getCaptureClient();
                         try {
+                            if (client != null) client.countHit();
                             context.log("[Found URL] " + (url.length() > 100 ? url.substring(0, 100) : url));
                             String contentType = (String) ReflectionHelper.callMethod(response, "header", "Content-Type");
-                            if (!contentTypeFilter.isTargetContentType(contentType)) return;
+                            if (!contentTypeFilter.isTargetContentType(contentType)) {
+                                if (client != null) client.countRejectedContentType();
+                                return;
+                            }
 
                             Object peekedBody = ReflectionHelper.callMethod(response, "peekBody", maxPeekBytes);
-                            if (peekedBody == null) return;
+                            if (peekedBody == null) {
+                                if (client != null) client.countRejectedEmptyBody();
+                                return;
+                            }
                             byte[] bytes = (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes");
 
                             if (bytes != null && bytes.length > 0) {
                                 listener.onResponse(url, contentType, bytes, response);
+                            } else if (client != null) {
+                                client.countRejectedEmptyBody();
                             }
                         } catch (Throwable ignored) {}
                     }

@@ -137,6 +137,7 @@ object DataProcessor {
 
                 val parsedItems = chunk.map { raw ->
                     processing.parse(raw, persistence) { e -> Log.e(TAG, "Failed to process raw ID: ${raw.id}", e) }
+                        .also { capture -> raw.recordDiagnostic(capture) }
                 }
 
                 // 同一事务中写入有效记录，仅删除成功或主动忽略的 RawData。
@@ -144,7 +145,12 @@ object DataProcessor {
                     val processedRawIds = processing.persist(parsedItems, persistence)
                     if (processedRawIds.isNotEmpty()) rawBox.remove(*processedRawIds)
                 }
-                RecordStorageEvents.notifyRecordsPersisted(recordRepository.drainPersisted())
+                val persisted = recordRepository.drainPersisted()
+                RecordStorageEvents.notifyRecordsPersisted(persisted)
+                // 入库量按平台汇总：漏斗最后一段必须是真实写进数据库的条数。
+                persisted.groupBy { it.platform }.forEach { (platform, records) ->
+                    DiagnosticsRecorder.recordWritten(platform, records.size)
+                }
                 retainedOffset += parsedItems.count { !it.result.consumeRaw }
                 parsedItems.filter { !it.result.consumeRaw }.forEach { item ->
                     val raw = chunk.firstOrNull { it.id == item.rawId }

@@ -59,6 +59,7 @@ internal fun DataSettingsScreen(
 ) {
     val overview by viewModel.overview.collectAsState()
     val includeRawData by viewModel.includeRawData.collectAsState()
+    val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsState()
     val operationState by viewModel.operationState.collectAsState()
     val isBusy = operationState.isBusy
     var showClearConfirmDialog by remember { mutableStateOf(false) }
@@ -72,6 +73,14 @@ internal fun DataSettingsScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.exportToUri(uri)
+        }
+    }
+
+    val deltaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportArchiveToUri(uri, incremental = true)
         }
     }
 
@@ -150,6 +159,31 @@ internal fun DataSettingsScreen(
         )
 
         DataActionRow(
+            title = stringResource(R.string.data_export_markdown_title),
+            description = if (operationState is DataBackupOperationState.MarkdownExporting) {
+                stringResource(R.string.data_exporting_markdown)
+            } else {
+                stringResource(R.string.data_export_markdown_desc)
+            },
+            enabled = !isBusy,
+            onClick = viewModel::exportMarkdownVault
+        )
+
+        DataActionRow(
+            title = stringResource(R.string.data_export_delta_title),
+            description = if (operationState is DataBackupOperationState.ArchiveExporting) {
+                stringResource(R.string.data_exporting_archive)
+            } else {
+                stringResource(R.string.data_export_delta_desc)
+            },
+            enabled = !isBusy,
+            onClick = {
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                deltaLauncher.launch("index_record_backup_delta_$stamp.zip")
+            }
+        )
+
+        DataActionRow(
             title = stringResource(R.string.data_import_title),
             description = if (operationState is DataBackupOperationState.Importing) {
                 stringResource(R.string.data_importing)
@@ -167,6 +201,13 @@ internal fun DataSettingsScreen(
             onCheckedChange = {
                 if (!isBusy) viewModel.setIncludeRawData(it)
             }
+        )
+
+        SettingsSwitchRow(
+            title = stringResource(R.string.data_auto_backup_title),
+            description = stringResource(R.string.data_auto_backup_desc),
+            checked = autoBackupEnabled,
+            onCheckedChange = viewModel::setAutoBackupEnabled
         )
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -284,6 +325,49 @@ internal fun DataSettingsScreen(
                 onDismissRequest = viewModel::dismissResult,
                 title = { Text(stringResource(R.string.data_import_success_title)) },
                 text = { Text(baseMessage + rawSummary) },
+                confirmButton = {
+                    TextButton(onClick = viewModel::dismissResult) {
+                        Text(stringResource(R.string.common_confirm))
+                    }
+                }
+            )
+        }
+        is DataBackupOperationState.MarkdownExported -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissResult,
+                title = { Text(stringResource(R.string.data_export_markdown_success_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.data_export_markdown_success_message,
+                            state.result.written,
+                            state.result.unchanged,
+                            state.result.failed,
+                            state.directory
+                        )
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = viewModel::dismissResult) {
+                        Text(stringResource(R.string.common_confirm))
+                    }
+                }
+            )
+        }
+        is DataBackupOperationState.ArchiveExported -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissResult,
+                title = { Text(stringResource(R.string.data_export_delta_success_title)) },
+                text = {
+                    Text(
+                        stringResource(
+                            R.string.data_export_delta_success_message,
+                            state.result.recordsWritten,
+                            state.result.snapshotsWritten,
+                            state.result.recordsSkipped
+                        )
+                    )
+                },
                 confirmButton = {
                     TextButton(onClick = viewModel::dismissResult) {
                         Text(stringResource(R.string.common_confirm))
