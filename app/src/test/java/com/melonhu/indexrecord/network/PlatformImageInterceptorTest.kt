@@ -33,5 +33,21 @@ class PlatformImageInterceptorTest {
         )
         assertEquals("https://i0.hdslb.com/bfs/archive/cover.jpg", biliReq.url.toString())
         assertTrue(biliReq.header("User-Agent")?.contains("Chrome/130.0.0.0") == true)
+
+        val weiboImageReq = PlatformImageInterceptor.rewrite(
+            Request.Builder().url("https://wx3.sinaimg.cn/large/008wWlrKly1iivzcjgwifj307x0303yl.jpg").build()
+        )
+        assertTrue(weiboImageReq.header("User-Agent")?.contains("Chrome/130.0.0.0") == true)
+        assertEquals("https://weibo.com/", weiboImageReq.header("Referer"))
+
+        val weiboAvatarReq = PlatformImageInterceptor.rewrite(
+            Request.Builder().url("https://tvax4.sinaimg.cn/crop.0.0.1080.1080.180/test.jpg").build()
+        )
+        assertEquals("https://weibo.com/", weiboAvatarReq.header("Referer"))
+
+        val nonWeiboReq = PlatformImageInterceptor.rewrite(
+            Request.Builder().url("https://example.invalid/image?ref=sinaimg.cn").build()
+        )
+        assertNull(nonWeiboReq.header("Referer"))
     }
 }

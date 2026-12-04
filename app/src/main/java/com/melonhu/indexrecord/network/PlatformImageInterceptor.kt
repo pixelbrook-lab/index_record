@@ -24,6 +24,7 @@ object PlatformImageInterceptor : Interceptor {
     internal fun rewrite(request: Request): Request {
         val upgradedUrl = secureNeteaseImageUrl(secureBilibiliImageUrl(request.url))
         val url = upgradedUrl.toString()
+        val host = upgradedUrl.host
         val builder = if (upgradedUrl == request.url) {
             request.newBuilder()
         } else {
@@ -40,6 +41,10 @@ object PlatformImageInterceptor : Interceptor {
             url.contains("zhimg.com") || url.contains("zhihu.com") -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
                 builder.header("Referer", "https://www.zhihu.com/")
+            }
+            host == "sinaimg.cn" || host.endsWith(".sinaimg.cn") -> {
+                builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
+                builder.header("Referer", "https://weibo.com/")
             }
             else -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
