@@ -488,4 +488,38 @@ class RecordPersistenceTest {
         assertEquals(before.extraMetadata, after.extraMetadata)
         assertEquals("电影短评：987654321", after.title)
     }
+
+    @Test fun xiaoheiheLinkTreeAndWebViewMergeBodyAndStatsInEitherOrder() {
+        val treePost = UniversalRecord(
+            platform = "xiaoheihe",
+            recordType = "post",
+            platformId = "xiaoheihe_post_198555726",
+            title = "Steam冬促",
+            content = "",
+            extraMetadata = """{"ip_location":"浙江","link_award_num":247,"like_count":247,"favour_count":126,"favlists_count":126,"comment_num":21,"reply_count":21,"battery_count":55,"link_id":"198555726"}"""
+        )
+        val webViewPost = UniversalRecord(
+            platform = "xiaoheihe",
+            recordType = "post",
+            platformId = "xiaoheihe_post_198555726",
+            title = "Steam冬促",
+            content = "完整长文正文",
+            extraMetadata = """{"ip_location":"浙江","up":247,"like_count":247,"battery_count":55,"link_id":"198555726"}"""
+        )
+
+        for (treeFirst in listOf(true, false)) {
+            val repo = MemoryRecordRepository()
+            val writer = RecordPersistence(repo)
+            writer.persist(if (treeFirst) treePost.copy() else webViewPost.copy())
+            writer.persist(if (treeFirst) webViewPost.copy() else treePost.copy())
+            val merged = repo.find("xiaoheihe_post_198555726")!!
+            assertEquals("完整长文正文", merged.content)
+            val m = meta(merged)
+            assertEquals(247L, m["link_award_num"].asLong)
+            assertEquals(126L, m["favour_count"].asLong)
+            assertEquals(126L, m["favlists_count"].asLong)
+            assertEquals(21L, m["comment_num"].asLong)
+            assertEquals(55L, m["battery_count"].asLong)
+        }
+    }
 }

@@ -54,6 +54,7 @@ internal class XiaoheiheRecordMetadata(values: JsonObject) {
     val ipLocation: String = values.metadataText("ip_location")
     val floor: String = values.metadataText("floor")
     val linkId: String = values.metadataText("link_id")
+    val batteryCount: Long? = values.optionalEngagementCount("battery_count")
 }
 
 internal class BilibiliRecordMetadata(values: JsonObject) {

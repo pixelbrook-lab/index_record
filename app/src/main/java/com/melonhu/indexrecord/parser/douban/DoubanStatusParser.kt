@@ -8,6 +8,7 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.markdown.escapeMarkdownText
+import com.melonhu.indexrecord.parser.douban.DoubanUtils.addDoubanLinks
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.appendMissingPhotos
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.extractDoubanPhotos
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.extractUser
@@ -75,6 +76,7 @@ object DoubanStatusParser {
         val content = appendMissingPhotos(sections.joinToString("\n\n"), collectedPhotos)
 
         val extra = JsonObject()
+        addDoubanLinks(extra, json)
         extra.addProperty("status_id", statusId)
         val likeCount = json.statCount("like_count", "reactions_count", "likers_count")
         val commentCount = json.statCount("comments_count")

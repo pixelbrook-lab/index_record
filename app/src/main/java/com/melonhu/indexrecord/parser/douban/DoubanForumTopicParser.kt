@@ -7,6 +7,7 @@ import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.parser.douban.DoubanUtils.addDoubanLinks
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.doubanHtmlToMarkdown
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.extractUser
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.parseDoubanDate
@@ -66,6 +67,7 @@ object DoubanForumTopicParser {
         val ipLocation = json.safeString("ip_location")
 
         val extra = JsonObject()
+        addDoubanLinks(extra, json)
         extra.addProperty("topic_id", topicId)
         if (subjectId.isNotBlank()) extra.addProperty("subject_id", subjectId)
         if (subjectTitle.isNotBlank()) extra.addProperty("subject_title", subjectTitle)

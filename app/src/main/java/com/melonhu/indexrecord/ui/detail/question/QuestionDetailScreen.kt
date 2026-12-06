@@ -40,8 +40,10 @@ import com.melonhu.indexrecord.data.repository.AnswerSort
 import com.melonhu.indexrecord.viewmodel.QuestionDetailViewModel
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
 import com.melonhu.indexrecord.markdown.RenderMarkdownText
+import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -68,14 +70,19 @@ fun QuestionDetailScreen(
     val sortedAnswerRefs = state.sortedAnswerRefs
     val existingAnswers = state.snapshot.existingAnswers
     val sort = state.sort
-
-
-
+    val sourceLink = remember(current) { resolveRecordSourceLink(current) }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            DetailTopAppBar(title = "问题详情", onBack = onBack, actions = { RecordHistoryAction(record) })
+            DetailTopAppBar(
+                title = "问题详情",
+                onBack = onBack,
+                actions = {
+                    RecordHistoryAction(record)
+                    SourceLinkAction(sourceLink, current.platform)
+                }
+            )
         }
     ) { padding ->
         DetailLoadContent(state.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {

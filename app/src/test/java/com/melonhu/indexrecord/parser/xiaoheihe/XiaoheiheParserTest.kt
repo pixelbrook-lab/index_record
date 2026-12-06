@@ -13,9 +13,13 @@ import com.melonhu.indexrecord.hook.XiaoheiheHook
 import com.melonhu.indexrecord.parser.ParserRegistry
 import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
+import com.melonhu.indexrecord.presentation.StatisticKind
+import com.melonhu.indexrecord.presentation.StatisticsSurface
+import com.melonhu.indexrecord.presentation.recordStatistics
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -47,10 +51,15 @@ class XiaoheiheParserTest {
         val rawWithApp = RawData(url = "https://example.com/foo", json = "{}", hostApp = XiaoheiheHook.HOST_APP, timestamp = 0L)
         assertTrue(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/bbs/app/link/tree/v2", rawWithApp))
         assertTrue(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/bbs/app/comment/sub/comments", rawWithApp))
+        assertTrue(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/bbs/app/link/web/view", rawWithApp))
         assertTrue(XiaoheiheParser.canHandle("https://api.maxjia.com/bbs/app/link/tree", rawWithApp))
+
+        val rawHtmlWebView = RawData(url = "https://api.xiaoheihe.cn/bbs/app/link/web/view?link_id=1", json = "<!DOCTYPE html><html></html>", hostApp = XiaoheiheHook.HOST_APP, timestamp = 0L)
+        assertFalse(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/bbs/app/link/web/view", rawHtmlWebView))
 
         val rawOtherApp = RawData(url = "https://example.com/foo", json = "{}", hostApp = "com.other.app", timestamp = 0L)
         assertTrue(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/bbs/app/link/tree/v2", rawOtherApp))
+        assertTrue(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/bbs/app/link/web/view", rawOtherApp))
         assertFalse(XiaoheiheParser.canHandle("https://example.com/bbs/app/link/tree", rawOtherApp))
         assertFalse(XiaoheiheParser.canHandle("https://api.xiaoheihe.cn/other/endpoint", rawOtherApp))
     }
@@ -83,8 +92,15 @@ class XiaoheiheParserTest {
         val adapters = PlatformMetadataAdapters(post.extraMetadata, post.platform)
         assertNotNull(adapters.xiaoheihe)
         assertEquals("陕西", adapters.xiaoheihe?.ipLocation)
-        assertEquals(22L, adapters.engagement.likeCount)
+        assertNull(adapters.xiaoheihe?.batteryCount)
+        assertEquals(109L, adapters.engagement.likeCount)
+        assertEquals(22L, adapters.engagement.favoriteCount)
         assertEquals(50L, adapters.engagement.replyCount)
+
+        val detailStats = recordStatistics(post, StatisticsSurface.DETAIL).associate { it.kind to it.value }
+        assertEquals(109L, detailStats[StatisticKind.LIKE])
+        assertEquals(22L, detailStats[StatisticKind.FAVORITE])
+        assertEquals(50L, detailStats[StatisticKind.REPLY])
 
         // Verify root comment
         val rootComment = records.first { it.platformId == "xiaoheihe_comment_1002022354" }
@@ -191,5 +207,85 @@ class XiaoheiheParserTest {
         val meta = PlatformMetadataAdapters(comment.extraMetadata, comment.platform)
         assertEquals("北京", meta.xiaoheihe?.ipLocation)
         assertEquals(10L, meta.engagement.likeCount)
+    }
+
+    @Test
+    fun testParseWebViewArticleWithBatteryAndHtmlDeduplication() {
+        val json = """
+            {
+                "status": "ok",
+                "result": {
+                    "link": {
+                        "linkid": 198555726,
+                        "userid": 9830519,
+                        "title": "【12.5】Steam冬促抢跑！",
+                        "description": "摘要兜底",
+                        "create_at": 1796394464,
+                        "ip_location": "浙江",
+                        "share_url": "https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?link_id=ba3872eb6b2b",
+                        "up": 247,
+                        "battery": {
+                            "charge_limits": [],
+                            "charged": false,
+                            "enabled": 1,
+                            "count": 55
+                        },
+                        "poster": {
+                            "userid": 9830519,
+                            "username": "米迪拉",
+                            "avatar": "https://imgheybox1.max-c.com/avatar/test.jpeg"
+                        },
+                        "content": [
+                            {
+                                "type": "html",
+                                "text": "<p>小黑盒冬季促销已经开启</p><h2>118款史低！</h2><p><img class=\"mention-game\" data-gameid=\"1174180\" data-type=\"game_card\"/></p><p><img data-original=\"https://imgheybox.max-c.com/web/bbs/2026/12/04/a7317425.png\" data-type=\"image\"/></p>"
+                            },
+                            {
+                                "type": "img",
+                                "url": "https://imgheybox1.max-c.com/web/bbs/2026/12/04/a7317425.png?imageMogr2/thumbnail/850x1450"
+                            },
+                            {
+                                "type": "img",
+                                "url": "https://imgheybox1.max-c.com/web/bbs/2026/12/04/extra_only.png?imageMogr2/thumbnail/850x1450"
+                            },
+                            {
+                                "type": "simple_card",
+                                "simple_card": {
+                                    "title": "相关搜索",
+                                    "desc": "Steam冬促"
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        """.trimIndent()
+
+        val records = parse(
+            "https://api.xiaoheihe.cn/bbs/app/link/web/view?return_json=1&link_id=198555726",
+            json
+        )
+        assertEquals(1, records.size)
+        val post = records.single()
+        assertEquals("xiaoheihe", post.platform)
+        assertEquals("post", post.recordType)
+        assertEquals("xiaoheihe_post_198555726", post.platformId)
+        assertEquals("【12.5】Steam冬促抢跑！", post.title)
+        assertEquals("米迪拉", post.authorName)
+        assertEquals("9830519", post.authorId)
+        assertEquals(1796394464000L, post.publishTime)
+        assertEquals(RecordBodyFormat.MARKDOWN.storageValue, post.contentFormat)
+        assertTrue(post.content.contains("小黑盒冬季促销已经开启"))
+        assertTrue(post.content.contains("## 118款史低！"))
+        assertTrue(post.content.contains("![图片](https://imgheybox.max-c.com/web/bbs/2026/12/04/a7317425.png)"))
+        // Deduplicates gallery img already embedded in HTML, while keeping unique imgs.
+        assertFalse(post.content.contains("imgheybox1.max-c.com/web/bbs/2026/12/04/a7317425.png"))
+        assertTrue(post.content.contains("![image](https://imgheybox1.max-c.com/web/bbs/2026/12/04/extra_only.png?imageMogr2/thumbnail/850x1450)"))
+        assertTrue(post.content.contains("> **相关搜索**: Steam冬促"))
+
+        val adapters = PlatformMetadataAdapters(post.extraMetadata, post.platform)
+        assertEquals("浙江", adapters.xiaoheihe?.ipLocation)
+        assertEquals(55L, adapters.xiaoheihe?.batteryCount)
+        assertEquals(247L, adapters.engagement.likeCount)
     }
 }

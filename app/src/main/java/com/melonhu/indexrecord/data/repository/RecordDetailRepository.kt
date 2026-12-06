@@ -23,6 +23,7 @@ import com.melonhu.indexrecord.data.model.refreshCaptureRoles
 import com.melonhu.indexrecord.data.model.immutableList
 import com.melonhu.indexrecord.data.model.resolveRecordIdentity
 import com.melonhu.indexrecord.data.model.toDetailRecord
+import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.presentation.doubanSubjectReference
 
 internal data class RelatedContent(
@@ -41,7 +42,8 @@ internal data class RelatedContent(
 internal class RecordDetailSnapshot(
     val record: DetailRecord,
     comments: List<DetailRecord> = emptyList(),
-    val related: RelatedContent? = null
+    val related: RelatedContent? = null,
+    val rootRecord: DetailRecord? = null
 ) {
     val comments: List<DetailRecord> = immutableList(comments)
 }
@@ -72,7 +74,38 @@ internal fun assembleRecordDetailSnapshot(
         val reference = if (target == null && it is RecordRelation.BelongsToSubject) doubanSubjectReference(current) else null
         RelatedContent(it, (target ?: reference)?.toDetailRecord(), isReference = reference != null)
     }
-    return RecordDetailSnapshot(current.toDetailRecord(), comments(current).map { it.toDetailRecord() }, related)
+    val rootRecord = resolveRootRecord(current, related, find)
+    return RecordDetailSnapshot(current.toDetailRecord(), comments(current).map { it.toDetailRecord() }, related, rootRecord)
+}
+
+private fun resolveRootRecord(
+    current: UniversalRecord,
+    related: RelatedContent?,
+    find: (RecordIdentity) -> UniversalRecord?
+): DetailRecord? {
+    if (current.recordType != "comment") return related?.record
+
+    val platformRootId = when (current.platform) {
+        "bilibili" -> current.bilibiliTopic()?.parentId
+        "netease" -> current.neteaseThread()?.parentId
+        "reddit" -> PlatformMetadataAdapters(current.extraMetadata, "reddit").reddit?.postId?.takeIf { it.isNotBlank() }
+        else -> null
+    }
+    if (!platformRootId.isNullOrBlank()) {
+        find(RecordIdentity.of(current.platform, platformRootId))?.let { return it.toDetailRecord() }
+    }
+
+    var cursor: DetailRecord? = related?.record
+    val visited = HashSet<RecordIdentity>().apply { add(current.identity) }
+    var depth = 0
+    while (cursor != null && depth < 16) {
+        if (cursor.recordType != "comment") return cursor
+        if (!visited.add(cursor.identity)) return null
+        val nextTarget = cursor.directRelation()?.target ?: return null
+        cursor = find(nextTarget)?.toDetailRecord()
+        depth++
+    }
+    return cursor?.takeIf { it.recordType != "comment" }
 }
 
 private class RecordDetailQueries(private val box: Box<UniversalRecord>, private val platform: String) {

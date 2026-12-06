@@ -64,6 +64,13 @@ object WeiboParser : RawDataParser {
             if (o.has("isLongText")) meta.add("is_long_text", o["isLongText"])
             if (richText.isNotBlank()) meta.addProperty("full_text", true)
             if (images.isNotEmpty()) meta.add("images", JsonArray().apply { images.forEach { add(it) } })
+            if (type == "status") {
+                o.str("scheme").trim().takeIf {
+                    it.startsWith("sinaweibo://") || it.startsWith("weibointernational://")
+                }?.let { meta.addProperty("app_scheme", it) }
+            } else if (commentStatusId.isNotEmpty()) {
+                meta.addProperty("status_id", commentStatusId)
+            }
             val record = UniversalRecord(
                             contentFormat = if (images.isEmpty()) RecordBodyFormat.PLAIN_TEXT.storageValue else RecordBodyFormat.MARKDOWN.storageValue,
                             platform = platform, recordType = type, sourceApp = raw.hostApp,

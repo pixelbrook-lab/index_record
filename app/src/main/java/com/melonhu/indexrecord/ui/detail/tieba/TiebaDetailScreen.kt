@@ -1,8 +1,5 @@
 package com.melonhu.indexrecord.ui.detail.tieba
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,12 +17,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.OpenInBrowser
 
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -41,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -50,7 +42,9 @@ import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.RecordRelation
 import com.melonhu.indexrecord.data.model.RelatedTargetState
 import com.melonhu.indexrecord.data.model.directRelation
+import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.components.RelatedRecordCard
@@ -130,11 +124,15 @@ fun TiebaDetailScreen(
                 titleContentColor = TopAppBarDefaults.topAppBarColors().titleContentColor,
                 backContentDescription = "返回",
                 actions = {
+                    val activeSourceRecord = floor?.takeIf { showFirstFloorReplies && it.sourceUrl.isNotBlank() }
+                        ?: current.takeIf { it.sourceUrl.isNotBlank() }
+                        ?: thread
+                        ?: current
+                    val sourceLink = remember(activeSourceRecord, thread) {
+                        resolveRecordSourceLink(activeSourceRecord, thread)
+                    }
                     RecordHistoryAction(record)
-                    TiebaSourceLink(
-                        floor?.sourceUrl?.takeIf { showFirstFloorReplies && it.isNotBlank() }
-                            ?: current.sourceUrl.ifBlank { thread?.sourceUrl.orEmpty() }
-                    )
+                    SourceLinkAction(sourceLink, current.platform)
                 }
             )
         }
@@ -274,26 +272,5 @@ fun TiebaDetailScreen(
     }
     if (viewerUrls.isNotEmpty()) {
         ImageViewerDialog(viewerUrls, viewerIndex, onDismiss = { viewerUrls = emptyList() })
-    }
-}
-
-@Composable
-private fun TiebaSourceLink(url: String) {
-    if (url.isBlank()) return
-
-    val context = LocalContext.current
-    IconButton(onClick = {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                // Resolve a generic web URL so Android uses the default browser, not a Tieba app link.
-                selector = Intent(Intent.ACTION_VIEW, Uri.parse("https://")).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                }
-            })
-        }.onFailure {
-            Toast.makeText(context, "无法打开来源链接", Toast.LENGTH_SHORT).show()
-        }
-    }) {
-        Icon(Icons.Default.OpenInBrowser, contentDescription = "在默认浏览器中打开原帖")
     }
 }

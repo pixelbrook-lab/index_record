@@ -7,6 +7,7 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.markdown.zhihuHtmlToMarkdown
+import com.melonhu.indexrecord.parser.zhihu.ZhihuItemV2Parser.safeObject
 import com.melonhu.indexrecord.parser.zhihu.ZhihuItemV2Parser.safeString
 import org.jsoup.Jsoup
 import java.util.regex.Pattern
@@ -48,6 +49,7 @@ object ZhihuAnswerParser {
         val jsonParams = JsonParser.parseString(raw.json).asJsonObject
         val answerId = jsonParams.safeString("id").ifBlank { cleanUrl.trimEnd('/').substringAfterLast('/') }
         val rawContent = jsonParams.safeString("content")
+            .ifBlank { jsonParams.safeObject("paid_info")?.safeString("content").orEmpty() }
         val content = zhihuHtmlToMarkdown(rawContent)
 
         val authorObj = jsonParams.getAsJsonObject("author")
@@ -109,6 +111,7 @@ object ZhihuAnswerParser {
             ?: throw Exception("Answer data not found for id: $answerId")
 
         val rawContent = answerData.safeString("content")
+            .ifBlank { answerData.safeObject("paidInfo")?.safeString("content").orEmpty() }
         val content = zhihuHtmlToMarkdown(rawContent)
 
         val initialState = fullJson.getAsJsonObject("initialState")

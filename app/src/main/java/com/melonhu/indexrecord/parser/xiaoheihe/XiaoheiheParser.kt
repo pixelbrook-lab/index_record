@@ -7,11 +7,13 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.hook.XiaoheiheHook
+import com.melonhu.indexrecord.logic.export.HtmlToMarkdown
 import com.melonhu.indexrecord.parser.RawDataParser
+import org.jsoup.Jsoup
 
 /**
  * 小黑盒数据解析器。
- * 支持小黑盒帖子详情（link/tree）以及楼中楼评论/回复列表（comment/sub/comments）。
+ * 支持小黑盒帖子详情（link/tree）、长文动态详情（link/web/view）以及楼中楼评论/回复列表（comment/sub/comments）。
  */
 object XiaoheiheParser : RawDataParser {
 
@@ -28,12 +30,16 @@ object XiaoheiheParser : RawDataParser {
         ) {
             return false
         }
-        return isLinkTreeUrl(cleanUrl) || isSubCommentsUrl(cleanUrl)
+        return isLinkTreeUrl(cleanUrl) ||
+            isSubCommentsUrl(cleanUrl) ||
+            (isWebViewUrl(cleanUrl) && raw.json.trimStart().startsWith("{"))
     }
 
     fun isLinkTreeUrl(cleanUrl: String): Boolean = cleanUrl.contains("/bbs/app/link/tree")
 
     fun isSubCommentsUrl(cleanUrl: String): Boolean = cleanUrl.contains("/bbs/app/comment/sub/comments")
+
+    fun isWebViewUrl(cleanUrl: String): Boolean = cleanUrl.contains("/bbs/app/link/web/view")
 
     override fun parse(raw: RawData, cleanUrl: String): List<UniversalRecord> {
         val root = runCatching {
@@ -45,6 +51,7 @@ object XiaoheiheParser : RawDataParser {
 
         return when {
             isLinkTreeUrl(cleanUrl) -> parseLinkTree(root, raw, cleanUrl)
+            isWebViewUrl(cleanUrl) -> parseWebView(root, raw, cleanUrl)
             isSubCommentsUrl(cleanUrl) -> parseSubComments(root, raw, cleanUrl)
             else -> emptyList()
         }
@@ -78,8 +85,10 @@ object XiaoheiheParser : RawDataParser {
                 val ipLocation = body.text("ip_location")
 
                 val stats = linkObj.obj("stats")
+                val linkAwardNum = stats?.long("link_award_num")
                 val favourCount = stats?.long("favour_count")
                 val commentNum = stats?.long("comment_num")
+                val batteryCount = stats?.obj("battery")?.long("count")
 
                 val shareUrl = linkObj.obj("share_info")?.text("share_url").orEmpty()
                 val sourceUrl = shareUrl.ifEmpty {
@@ -88,14 +97,19 @@ object XiaoheiheParser : RawDataParser {
 
                 val extra = JsonObject().apply {
                     if (ipLocation.isNotEmpty()) addProperty("ip_location", ipLocation)
+                    linkAwardNum?.let {
+                        addProperty("link_award_num", it)
+                        addProperty("like_count", it)
+                    }
                     favourCount?.let {
                         addProperty("favour_count", it)
-                        addProperty("like_count", it)
+                        addProperty("favlists_count", it)
                     }
                     commentNum?.let {
                         addProperty("comment_num", it)
                         addProperty("reply_count", it)
                     }
+                    batteryCount?.let { addProperty("battery_count", it) }
                     if (linkId.isNotEmpty()) addProperty("link_id", linkId)
                 }
 
@@ -160,6 +174,70 @@ object XiaoheiheParser : RawDataParser {
         }
 
         return records
+    }
+
+    private fun parseWebView(root: JsonObject, raw: RawData, cleanUrl: String): List<UniversalRecord> {
+        val result = root.obj("result") ?: return emptyList()
+        val linkObj = result.obj("link") ?: return emptyList()
+
+        val linkId = linkObj.text("linkid")
+            .ifEmpty { linkObj.text("link_id") }
+            .ifEmpty { extractParam(cleanUrl, LINK_ID_REGEX) }
+            .ifEmpty { extractParam(raw.url, LINK_ID_REGEX) }
+        if (linkId.isEmpty()) return emptyList()
+
+        val title = linkObj.text("title").trim()
+        val contentArray = linkObj.get("content")?.takeIf { it.isJsonArray }?.asJsonArray
+        val content = if (contentArray != null) {
+            formatContentBlocks(contentArray)
+        } else {
+            ""
+        }.ifEmpty { linkObj.text("description").trim() }
+
+        val userObj = linkObj.obj("poster") ?: linkObj.obj("user")
+        val authorName = userObj?.text("username").orEmpty()
+        val authorId = userObj?.text("userid").orEmpty().ifEmpty { linkObj.text("userid") }
+        val authorAvatar = userObj?.text("avatar").orEmpty()
+            .ifEmpty { userObj?.text("avartar").orEmpty() }
+
+        val rawCreateAt = linkObj.long("create_at") ?: linkObj.long("create_time") ?: 0L
+        val publishTime = if (rawCreateAt > 0L) rawCreateAt * 1000L else raw.timestamp
+        val ipLocation = linkObj.text("ip_location")
+
+        val up = linkObj.long("up")
+        val batteryCount = linkObj.obj("battery")?.long("count")
+        val shareUrl = linkObj.text("share_url")
+        val sourceUrl = shareUrl.ifEmpty { "https://api.xiaoheihe.cn/bbs/app/link/web/view?link_id=$linkId" }
+
+        val extra = JsonObject().apply {
+            if (ipLocation.isNotEmpty()) addProperty("ip_location", ipLocation)
+            up?.let {
+                addProperty("up", it)
+                addProperty("like_count", it)
+            }
+            batteryCount?.let { addProperty("battery_count", it) }
+            addProperty("link_id", linkId)
+        }
+
+        return listOf(
+            UniversalRecord(
+                platform = platform,
+                recordType = "post",
+                sourceApp = raw.hostApp.ifEmpty { XiaoheiheHook.HOST_APP },
+                platformId = "xiaoheihe_post_$linkId",
+                title = title.ifEmpty { "小黑盒帖子" },
+                content = content,
+                authorId = authorId,
+                authorName = authorName,
+                authorAvatar = authorAvatar,
+                sourceUrl = sourceUrl,
+                parentId = "",
+                publishTime = publishTime,
+                captureTime = raw.timestamp,
+                extraMetadata = extra.toString(),
+                contentFormat = RecordBodyFormat.MARKDOWN.storageValue
+            )
+        )
     }
 
     private fun parseSubComments(root: JsonObject, raw: RawData, cleanUrl: String): List<UniversalRecord> {
@@ -265,13 +343,27 @@ object XiaoheiheParser : RawDataParser {
         val array = runCatching {
             JsonParser.parseString(rawText).takeIf { it.isJsonArray }?.asJsonArray
         }.getOrNull() ?: return rawText
+        return formatContentBlocks(array).ifEmpty { rawText }
+    }
 
+    private fun formatContentBlocks(array: JsonArray): String {
         val sb = StringBuilder()
+        val htmlImageKeys = mutableSetOf<String>()
         for (elem in array) {
             if (!elem.isJsonObject) continue
             val item = elem.asJsonObject
-            val type = item.text("type")
-            when (type) {
+            when (item.text("type")) {
+                "html" -> {
+                    val html = item.text("text")
+                    if (html.isNotBlank()) {
+                        collectHtmlImageKeys(html, htmlImageKeys)
+                        val md = HtmlToMarkdown.convert(html)
+                        if (md.isNotEmpty()) {
+                            if (sb.isNotEmpty()) sb.append("\n\n")
+                            sb.append(md)
+                        }
+                    }
+                }
                 "text" -> {
                     val t = item.text("text")
                     if (t.isNotEmpty()) {
@@ -284,7 +376,8 @@ object XiaoheiheParser : RawDataParser {
                         val t = item.text("text")
                         if (t.startsWith("http://") || t.startsWith("https://")) t else ""
                     }
-                    if (url.isNotEmpty()) {
+                    val pathKey = imagePathKey(url)
+                    if (url.isNotEmpty() && (pathKey.isEmpty() || pathKey !in htmlImageKeys)) {
                         if (sb.isNotEmpty()) sb.append("\n\n")
                         sb.append("![image]($url)")
                     }
@@ -308,8 +401,22 @@ object XiaoheiheParser : RawDataParser {
                 }
             }
         }
-        return sb.toString().ifEmpty { rawText }
+        return sb.toString()
     }
+
+    private fun collectHtmlImageKeys(html: String, out: MutableSet<String>) {
+        val doc = Jsoup.parseBodyFragment(html)
+        for (img in doc.select("img")) {
+            val url = sequenceOf("src", "data-src", "data-original", "data-actualsrc")
+                .map { img.attr(it).trim() }
+                .firstOrNull { it.isNotEmpty() } ?: continue
+            val key = imagePathKey(url)
+            if (key.isNotEmpty()) out.add(key)
+        }
+    }
+
+    private fun imagePathKey(url: String): String =
+        url.substringAfter("://", url).substringAfter('/', "").substringBefore('?')
 
     private fun extractParam(url: String, regex: Regex): String =
         regex.find(url)?.groupValues?.getOrNull(1).orEmpty()

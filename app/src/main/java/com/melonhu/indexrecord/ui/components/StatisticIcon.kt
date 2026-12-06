@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.ui.components
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.FormatQuote
@@ -64,4 +65,5 @@ internal fun statisticIcon(kind: StatisticKind): ImageVector = when (kind) {
     StatisticKind.FAVORITE -> Icons.Outlined.StarOutline
     StatisticKind.DANMAKU -> Icons.Outlined.Subtitles
     StatisticKind.COIN -> Icons.Outlined.MonetizationOn
+    StatisticKind.BATTERY -> Icons.Outlined.BatteryChargingFull
 }

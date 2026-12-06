@@ -28,9 +28,11 @@ import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.presentation.replySectionPresentation
+import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
 import androidx.compose.runtime.collectAsState
 import com.melonhu.indexrecord.data.PlatformCatalog
@@ -65,6 +67,9 @@ fun RecordDetailScreen(
 
     val commentRows = rememberRecordDetailCommentRows(comments, commentSort, detailRecord)
     val replySection = replySectionPresentation(detailRecord, commentRows.size)
+    val sourceLink = remember(detailRecord, data.snapshot.rootRecord, data.snapshot.related?.record) {
+        resolveRecordSourceLink(detailRecord, data.snapshot.rootRecord ?: data.snapshot.related?.record)
+    }
     val onImageClick: (List<String>, Int) -> Unit = { urls, index ->
         viewerUrls = urls
         viewerIndex = index
@@ -76,7 +81,10 @@ fun RecordDetailScreen(
             DetailTopAppBar(
                 title = recordDetailTitle(detailRecord),
                 onBack = onBack,
-                actions = { RecordHistoryAction(record) }
+                actions = {
+                    RecordHistoryAction(record)
+                    SourceLinkAction(sourceLink, detailRecord.platform)
+                }
             )
         }
     ) { padding ->

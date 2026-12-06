@@ -377,6 +377,18 @@ private object TiebaPersistence : PlatformPersistence {
         incoming.extraMetadata = TiebaRelations.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
     }
 }
+private object XiaoheihePersistence : PlatformPersistence {
+    override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
+        val prev = runCatching { metadata(existing) }.getOrNull() ?: return
+        val next = runCatching { metadata(incoming) }.getOrNull() ?: return
+        for ((key, value) in prev.entrySet()) {
+            if (!next.has(key) || next.get(key).isJsonNull) {
+                next.add(key, value)
+            }
+        }
+        incoming.extraMetadata = next.toString()
+    }
+}
 private fun metadata(record: UniversalRecord): JsonObject = JsonParser.parseString(record.extraMetadata).asJsonObject
 private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
@@ -423,5 +435,5 @@ private object ZhihuPersistence : PlatformPersistence {
 private fun defaultPersistencePlatforms(): Map<String, PlatformPersistence> = mapOf(
     "weibo" to WeiboPersistence, "threads" to ThreadsPersistence, "bluesky" to BlueskyPersistence, "reddit" to RedditPersistence,
     "zhihu" to ZhihuPersistence, "douban" to DoubanPersistence(),
-    "tieba" to TiebaPersistence, "twitter" to TwitterPersistence
+    "tieba" to TiebaPersistence, "twitter" to TwitterPersistence, "xiaoheihe" to XiaoheihePersistence
 )

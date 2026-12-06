@@ -8,6 +8,7 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.markdown.escapeMarkdownText
+import com.melonhu.indexrecord.parser.douban.DoubanUtils.addDoubanLinks
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.appendMissingPhotos
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.doubanHtmlToMarkdown
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.extractDoubanPhotos
@@ -57,6 +58,7 @@ object DoubanNoteParser {
         val coverUrl = json.safeString("cover_url")
 
         val extra = JsonObject()
+        addDoubanLinks(extra, json)
         extra.addProperty("note_id", noteId)
         val likeCount = json.statCount("like_count", "likers_count", "reactions_count")
         val commentCount = json.statCount("comments_count")

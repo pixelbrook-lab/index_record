@@ -8,6 +8,7 @@ import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.parser.douban.DoubanUtils.addDoubanLinks
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.safeDouble
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.safeLong
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.safeString
@@ -168,6 +169,7 @@ object DoubanSubjectParser {
         val headerBgColor = subjectObj.safeString("header_bg_color")
 
         val extra = JsonObject()
+        addDoubanLinks(extra, subjectObj)
         extra.addProperty("subject_id", subjectId)
         extra.addProperty("subject_title", subjectTitle)
         if (originalTitle.isNotBlank()) extra.addProperty("original_title", originalTitle)

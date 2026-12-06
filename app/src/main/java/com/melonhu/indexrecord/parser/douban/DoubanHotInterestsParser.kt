@@ -7,6 +7,7 @@ import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.parser.douban.DoubanUtils.addDoubanLinks
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.extractUser
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.parseDoubanDate
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.safeLong
@@ -90,6 +91,7 @@ object DoubanHotInterestsParser {
                 val starCount = ratingObj?.safeLong("star_count") ?: 0L
 
                 val extra = JsonObject()
+                addDoubanLinks(extra, item)
                 extra.addProperty("subject_type", subjectType)
                 extra.addProperty("subject_id", subjectId)
                 if (subjectTitle.isNotBlank()) extra.addProperty("subject_title", subjectTitle)

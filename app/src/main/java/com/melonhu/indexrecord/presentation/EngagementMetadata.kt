@@ -72,8 +72,9 @@ internal fun platformEngagement(platform: String, values: JsonObject): Engagemen
             replyCount = count("replies", "reply_count")
         )
         "xiaoheihe" -> EngagementMetadata(
-            likeCount = count("favour_count", "like_count", "up"),
-            replyCount = count("comment_num", "reply_count", "child_num")
+            likeCount = count("link_award_num", "like_count", "up"),
+            replyCount = count("comment_num", "reply_count", "child_num"),
+            favoriteCount = count("favour_count", "favlists_count")
         )
         "bluesky" -> EngagementMetadata(
             likeCount = count("like_count", "likeCount"),

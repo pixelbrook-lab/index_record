@@ -154,6 +154,13 @@ object DoubanUtils {
         get(key)?.takeIf { it.isJsonPrimitive }?.asString?.toLongOrNull()?.takeIf { it >= 0 }
     }
 
+    fun addDoubanLinks(extra: JsonObject, source: JsonObject) {
+        val scheme = source.safeString("uri").trim()
+        if (scheme.startsWith("douban://")) extra.addProperty("app_scheme", scheme)
+        val webUrl = source.safeString("url").trim().ifBlank { source.safeString("sharing_url").trim() }
+        if (webUrl.startsWith("http://") || webUrl.startsWith("https://")) extra.addProperty("web_url", webUrl)
+    }
+
     fun extractPhotoUrl(photoObj: JsonObject): String {
         val imgObj = photoObj.get("image")?.takeIf { it.isJsonObject }?.asJsonObject
         if (imgObj != null) {
@@ -239,6 +246,7 @@ object DoubanUtils {
             }
 
             val extra = JsonObject()
+            addDoubanLinks(extra, commentObj)
             extra.addProperty("vote_count", voteCount)
             extra.addProperty("like_count", voteCount)
             if (ipLocation.isNotBlank()) extra.addProperty("ip_info", ipLocation)

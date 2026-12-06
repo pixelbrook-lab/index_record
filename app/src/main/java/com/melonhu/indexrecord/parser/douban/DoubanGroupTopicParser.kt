@@ -7,6 +7,7 @@ import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.parser.douban.DoubanUtils.addDoubanLinks
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.appendMissingPhotos
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.doubanHtmlToMarkdown
 import com.melonhu.indexrecord.parser.douban.DoubanUtils.extractDoubanPhotos
@@ -54,6 +55,7 @@ object DoubanGroupTopicParser {
         val isPersonal = json.safeString("subtype") == "personal"
 
         val extra = JsonObject()
+        addDoubanLinks(extra, json)
         extra.addProperty("topic_id", topicId)
 
         val groupObj = json.getAsJsonObject("group")

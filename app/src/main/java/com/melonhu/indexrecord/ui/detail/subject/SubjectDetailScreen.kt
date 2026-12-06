@@ -26,7 +26,9 @@ import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
+import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.theme.isAppInDarkTheme
@@ -67,6 +69,8 @@ fun SubjectDetailScreen(
     val animatedBgColor = rememberSubjectBackgroundColor(
         subject.coverUrl, subject.headerBackgroundColor
     )
+    val subjectRecord = data.snapshot.record
+    val sourceLink = remember(subjectRecord) { resolveRecordSourceLink(subjectRecord) }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = animatedBgColor,
@@ -76,7 +80,10 @@ fun SubjectDetailScreen(
                 onBack = onBack,
                 containerColor = animatedBgColor,
                 fontWeight = FontWeight.SemiBold,
-                                actions = { RecordHistoryAction(record) }
+                actions = {
+                    RecordHistoryAction(record)
+                    SourceLinkAction(sourceLink, subjectRecord.platform)
+                }
             )
         }
     ) { innerPadding ->

@@ -4,7 +4,8 @@ import com.melonhu.indexrecord.data.model.RecordContent
 
 internal enum class StatisticKind(val label: String) {
     LIKE("点赞"), DISLIKE("点踩"), REPLY("回复"), REPOST("转发"), VIEW("浏览"), SHARE("分享"),
-    QUOTE("引用"), BOOKMARK("书签"), LOCATION("发布地"), FAVORITE("收藏"), DANMAKU("弹幕"), COIN("投币")
+    QUOTE("引用"), BOOKMARK("书签"), LOCATION("发布地"), FAVORITE("收藏"), DANMAKU("弹幕"), COIN("投币"),
+    BATTERY("充电")
 }
 
 internal data class RecordStatistic(
@@ -65,6 +66,7 @@ internal fun recordStatistics(
             count(StatisticKind.BOOKMARK, counts.bookmarkCount)
             count(StatisticKind.FAVORITE, counts.favoriteCount)
             count(StatisticKind.COIN, metadata.bilibili?.coinCount)
+            count(StatisticKind.BATTERY, metadata.xiaoheihe?.batteryCount)
         }
         count(StatisticKind.VIEW, counts.viewCount)
         count(StatisticKind.DANMAKU, metadata.bilibili?.danmakuCount)
