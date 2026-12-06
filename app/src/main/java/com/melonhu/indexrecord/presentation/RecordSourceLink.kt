@@ -6,6 +6,8 @@ import com.melonhu.indexrecord.data.model.BilibiliTopic
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.bilibiliTopic
 import com.melonhu.indexrecord.data.model.neteaseThread
+import com.melonhu.indexrecord.data.model.stage1stThread
+import com.melonhu.indexrecord.data.model.xiaohongshuNote
 import java.net.URI
 
 internal enum class SourceLinkMode {
@@ -43,6 +45,8 @@ internal fun resolveRecordSourceLink(
     val resolved = when (record.platform) {
         "douban" -> resolveDoubanSourceLink(record, rootRecord)
         "weibo" -> resolveWeiboSourceLink(record, rootRecord)
+        "xiaohongshu" -> resolveXiaohongshuSourceLink(record, rootRecord)
+        "stage1st" -> resolveStage1stSourceLink(record, rootRecord)
         "zhihu" -> resolveZhihuWebUrl(record, rootRecord)?.let { ResolvedSourceLink(it, SourceLinkMode.BROWSER) }
         "bilibili" -> resolveBilibiliWebUrl(record, rootRecord)?.let { ResolvedSourceLink(it, SourceLinkMode.BROWSER) }
         else -> resolveGenericBrowserLink(record, rootRecord)
@@ -254,6 +258,34 @@ private fun resolveBilibiliWebUrl(record: RecordContent, rootRecord: RecordConte
         if (aid != null) return "https://www.bilibili.com/video/av$aid"
     }
     return null
+}
+
+private fun resolveXiaohongshuSourceLink(record: RecordContent, rootRecord: RecordContent?): ResolvedSourceLink? {
+    if (record.recordType == "comment") {
+        rootRecord?.takeIf { it.platform == "xiaohongshu" && it.recordType != "comment" }?.let { root ->
+            resolveXiaohongshuSourceLink(root, null)?.let { return it }
+        }
+    }
+    val note = record.xiaohongshuNote()
+    val webFallback = validHttpUrl(record.sourceUrl) ?: note?.sourceUrl
+    if (note != null) {
+        val scheme = when (record.recordType) {
+            "video_note" -> "xhsdiscover://item/${note.noteId}?type=video"
+            "image_note" -> "xhsdiscover://item/${note.noteId}?type=normal"
+            else -> "xhsdiscover://item/${note.noteId}"
+        }
+        return ResolvedSourceLink(scheme, SourceLinkMode.APP_SCHEME, PlatformCatalog.XIAOHONGSHU_PACKAGE, webFallback)
+    }
+    return webFallback?.let { ResolvedSourceLink(it, SourceLinkMode.BROWSER) }
+}
+
+private fun resolveStage1stSourceLink(record: RecordContent, rootRecord: RecordContent?): ResolvedSourceLink? {
+    val url = validHttpUrl(record.sourceUrl)
+        ?: rootRecord?.takeIf { it.platform == "stage1st" && it.recordType != "comment" }
+            ?.let { validHttpUrl(it.sourceUrl) }
+        ?: record.stage1stThread()?.sourceUrl
+        ?: return null
+    return ResolvedSourceLink(url, SourceLinkMode.APP_SCHEME, PlatformCatalog.STAGE1ST_PACKAGE, url)
 }
 
 private fun resolveGenericBrowserLink(record: RecordContent, rootRecord: RecordContent?): ResolvedSourceLink? {

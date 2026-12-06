@@ -88,6 +88,8 @@ private fun resolveRootRecord(
     val platformRootId = when (current.platform) {
         "bilibili" -> current.bilibiliTopic()?.parentId
         "netease" -> current.neteaseThread()?.parentId
+        "xiaohongshu" -> current.xiaohongshuNote()?.parentId
+        "stage1st" -> current.stage1stThread()?.parentId
         "reddit" -> PlatformMetadataAdapters(current.extraMetadata, "reddit").reddit?.postId?.takeIf { it.isNotBlank() }
         else -> null
     }

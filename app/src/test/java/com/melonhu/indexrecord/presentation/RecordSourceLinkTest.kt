@@ -276,4 +276,108 @@ class RecordSourceLinkTest {
             resolveRecordSourceLink(snapshot.record, snapshot.rootRecord)?.url
         )
     }
+
+    @Test
+    fun xiaohongshuUsesAppSchemeAndCommentInheritsNoteType() {
+        val imageNote = DetailRecord(
+            platform = "xiaohongshu",
+            recordType = "image_note",
+            platformId = "xiaohongshu_note_69cb363d00000000220276cd",
+            sourceUrl = "https://www.xiaohongshu.com/explore/69cb363d00000000220276cd",
+            extraMetadata = """{"note_id":"69cb363d00000000220276cd"}"""
+        )
+        val imageLink = resolveRecordSourceLink(imageNote)!!
+        assertEquals(SourceLinkMode.APP_SCHEME, imageLink.mode)
+        assertEquals("xhsdiscover://item/69cb363d00000000220276cd?type=normal", imageLink.url)
+        assertEquals("com.xingin.xhs", imageLink.targetPackage)
+        assertEquals("https://www.xiaohongshu.com/explore/69cb363d00000000220276cd", imageLink.fallbackBrowserUrl)
+
+        val videoNote = UniversalRecord(
+            platform = "xiaohongshu",
+            recordType = "video_note",
+            platformId = "xiaohongshu_note_69cb363d00000000220276ce",
+            sourceUrl = "https://www.xiaohongshu.com/explore/69cb363d00000000220276ce",
+            extraMetadata = """{"note_id":"69cb363d00000000220276ce"}"""
+        )
+        val subComment = UniversalRecord(
+            platform = "xiaohongshu",
+            recordType = "comment",
+            platformId = "xiaohongshu_comment_69cb363d00000000220276ce_c2",
+            parentId = "xiaohongshu_comment_69cb363d00000000220276ce_c1",
+            sourceUrl = "https://www.xiaohongshu.com/explore/69cb363d00000000220276ce",
+            extraMetadata = """{"note_id":"69cb363d00000000220276ce"}"""
+        )
+        val snapshot = assembleRecordDetailSnapshot(
+            subComment,
+            find = { id: RecordIdentity -> listOf(videoNote, subComment).firstOrNull { it.identity == id } },
+            comments = { emptyList() }
+        )
+        assertEquals(videoNote.platformId, snapshot.rootRecord?.platformId)
+        val videoCommentLink = resolveRecordSourceLink(snapshot.record, snapshot.rootRecord)!!
+        assertEquals(SourceLinkMode.APP_SCHEME, videoCommentLink.mode)
+        assertEquals("xhsdiscover://item/69cb363d00000000220276ce?type=video", videoCommentLink.url)
+        assertEquals("com.xingin.xhs", videoCommentLink.targetPackage)
+
+        val orphanComment = DetailRecord(
+            platform = "xiaohongshu",
+            recordType = "comment",
+            platformId = "xiaohongshu_comment_69cb363d00000000220276cf_c9",
+            parentId = "xiaohongshu_comment_69cb363d00000000220276cf_c1",
+            sourceUrl = ""
+        )
+        val orphanLink = resolveRecordSourceLink(orphanComment, null)!!
+        assertEquals(SourceLinkMode.APP_SCHEME, orphanLink.mode)
+        assertEquals("xhsdiscover://item/69cb363d00000000220276cf", orphanLink.url)
+        assertEquals("https://www.xiaohongshu.com/explore/69cb363d00000000220276cf", orphanLink.fallbackBrowserUrl)
+    }
+
+    @Test
+    fun stage1stOpensInS1NextAndFallsBackToThreadUrl() {
+        val thread = UniversalRecord(
+            platform = "stage1st",
+            recordType = "post",
+            platformId = "stage1st_post_2201234",
+            sourceUrl = "https://bbs.saraba1st.com/2b/thread-2201234-1-1.html",
+            extraMetadata = """{"tid":"2201234"}"""
+        )
+        val threadLink = resolveRecordSourceLink(thread)!!
+        assertEquals(SourceLinkMode.APP_SCHEME, threadLink.mode)
+        assertEquals("https://bbs.saraba1st.com/2b/thread-2201234-1-1.html", threadLink.url)
+        assertEquals("me.ykrank.s1next", threadLink.targetPackage)
+        assertEquals("https://bbs.saraba1st.com/2b/thread-2201234-1-1.html", threadLink.fallbackBrowserUrl)
+
+        val reply = UniversalRecord(
+            platform = "stage1st",
+            recordType = "comment",
+            platformId = "stage1st_comment_2201234_665544",
+            parentId = "stage1st_comment_2201234_665500",
+            sourceUrl = "https://bbs.saraba1st.com/2b/forum.php?mod=redirect&goto=findpost&ptid=2201234&pid=665544",
+            extraMetadata = """{"tid":"2201234"}"""
+        )
+        val snapshot = assembleRecordDetailSnapshot(
+            reply,
+            find = { id: RecordIdentity -> listOf(thread, reply).firstOrNull { it.identity == id } },
+            comments = { emptyList() }
+        )
+        assertEquals(thread.platformId, snapshot.rootRecord?.platformId)
+        val replyLink = resolveRecordSourceLink(snapshot.record, snapshot.rootRecord)!!
+        assertEquals(SourceLinkMode.APP_SCHEME, replyLink.mode)
+        assertEquals(
+            "https://bbs.saraba1st.com/2b/forum.php?mod=redirect&goto=findpost&ptid=2201234&pid=665544",
+            replyLink.url
+        )
+        assertEquals("me.ykrank.s1next", replyLink.targetPackage)
+
+        val replyMissingUrl = DetailRecord(
+            platform = "stage1st",
+            recordType = "comment",
+            platformId = "stage1st_comment_2201234_665545",
+            parentId = "stage1st_post_2201234",
+            sourceUrl = ""
+        )
+        val fallbackLink = resolveRecordSourceLink(replyMissingUrl, null)!!
+        assertEquals(SourceLinkMode.APP_SCHEME, fallbackLink.mode)
+        assertEquals("https://bbs.saraba1st.com/2b/thread-2201234-1-1.html", fallbackLink.url)
+        assertEquals("me.ykrank.s1next", fallbackLink.targetPackage)
+    }
 }
