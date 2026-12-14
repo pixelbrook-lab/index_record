@@ -31,6 +31,8 @@ release-assets/
 
 # Private device backups and one-off maintenance artifacts
 .local/
+/backups/
+/release/
 
 *.dylib
 /research/rednote/static_security

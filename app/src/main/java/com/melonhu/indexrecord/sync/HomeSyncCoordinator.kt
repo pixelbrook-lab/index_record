@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.data.model.RawData_
 
 /** Owns host wake-up and the bounded foreground drain; tied to the caller's lifecycle scope. */
 class HomeSyncCoordinator(
@@ -29,6 +30,7 @@ class HomeSyncCoordinator(
     private val drainPending: suspend () -> Unit = {}
 ) {
     private val rawBox = store.boxFor(RawData::class.java)
+    private val rootDrainer = RootQueueDrainer(application, rawBox)
     private val refreshMutex = Mutex()
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -36,6 +38,17 @@ class HomeSyncCoordinator(
     fun start() {
         scope.launch(Dispatchers.IO) {
             sendSyncBroadcast()
+            // Give live hosts a brief head start via Binder/Provider before root fallback
+            // sweeps any offline or frozen host queues.
+            delay(600)
+            val drained = rootDrainer.drainOfflineQueues(
+                hostPackages = PlatformCatalog.hostPackages,
+                forceRecheck = false,
+                onBatchPersisted = { drainPending() }
+            )
+            if (drained > 0 && rawBox.count() > 0) {
+                drainPending()
+            }
         }
     }
 
@@ -70,31 +83,62 @@ class HomeSyncCoordinator(
         }
     }
 
+    private fun latestRawId(): Long {
+        val query = rawBox.query().orderDesc(RawData_.id).build()
+        return try {
+            query.findFirst()?.id ?: 0L
+        } finally {
+            query.close()
+        }
+    }
+
     suspend fun refresh(): Boolean {
         if (!refreshMutex.tryLock()) return false
         _isRefreshing.value = true
         try {
             withContext(Dispatchers.IO) {
                 sendSyncBroadcast()
+                // Let live hosts push via Binder/Provider first, then sweep offline/frozen queues.
+                delay(500)
+                val rootDrained = rootDrainer.drainOfflineQueues(
+                    hostPackages = PlatformCatalog.hostPackages,
+                    forceRecheck = true,
+                    onBatchPersisted = { drainPending() }
+                )
                 val start = SystemClock.elapsedRealtime()
-                var hasReceivedAny = rawBox.count() > 0
+                var hasReceivedAny = rootDrained > 0 || rawBox.count() > 0
                 var lastPending = -1L
+                var lastMaxId = -1L
+                var lastDrainedMaxId = -1L
                 var stableStart = start
                 while (SystemClock.elapsedRealtime() - start < 15_000L) {
-                    drainPending()
+                    val currentMaxId = latestRawId()
+                    if (lastDrainedMaxId < 0L || currentMaxId > lastDrainedMaxId) {
+                        drainPending()
+                        lastDrainedMaxId = maxOf(currentMaxId, latestRawId())
+                    }
                     val pending = rawBox.count()
                     val now = SystemClock.elapsedRealtime()
                     if (pending > 0) hasReceivedAny = true
-                    if (pending != lastPending) {
+                    if (pending != lastPending || currentMaxId != lastMaxId) {
                         lastPending = pending
+                        lastMaxId = currentMaxId
                         stableStart = now
                     }
                     if (!hasReceivedAny) {
                         if (now - start >= 1_500L && pending == 0L) break
-                    } else if (pending == 0L && now - stableStart >= 800L) break
+                    } else if (pending == 0L && now - stableStart >= 800L) {
+                        break
+                    } else if (pending > 0L && currentMaxId <= lastDrainedMaxId && now - stableStart >= 1_000L) {
+                        // Remaining items are retained failures/partials from this run; stop spinning.
+                        break
+                    }
                     delay(150)
                 }
-                drainPending()
+                val finalMaxId = latestRawId()
+                if (finalMaxId > lastDrainedMaxId) {
+                    drainPending()
+                }
             }
             return true
         } finally {
