@@ -10,6 +10,12 @@ internal data class VectorHit(
     val similarity: Float
 )
 
+internal data class TextVectorHit(
+    val id: Long,
+    val isChunk: Boolean,
+    val similarity: Float
+)
+
 internal class VectorIndexStore(
     private val indexFile: File,
     private val dimensions: Long = DEFAULT_DIMENSIONS
@@ -62,6 +68,15 @@ internal class VectorIndexStore(
         }
     }
 
+    fun upsertTextChunkVector(chunkId: Long, vector: FloatArray) {
+        if (vector.size.toLong() != dimensions) return
+        rwLock.write {
+            ensureOpen()
+            UsearchNative.nativeAdd(nativePtr, textChunkKey(chunkId), vector)
+            dirty = true
+        }
+    }
+
     fun upsertImageVector(imageId: Long, vector: FloatArray) {
         if (vector.size.toLong() != dimensions) return
         rwLock.write {
@@ -71,44 +86,92 @@ internal class VectorIndexStore(
         }
     }
 
-    fun removeTextVector(recordId: Long) {
-        rwLock.write {
-            if (nativePtr == 0L) return
-            if (UsearchNative.nativeRemove(nativePtr, textKey(recordId))) {
-                dirty = true
-            }
+    fun removeTextVector(recordId: Long): Boolean = rwLock.write {
+        if (nativePtr == 0L) return@write false
+        if (UsearchNative.nativeRemove(nativePtr, textKey(recordId))) {
+            dirty = true
+            true
+        } else {
+            false
         }
     }
 
-    fun searchTextTopK(queryVector: FloatArray, limit: Int = 40): List<VectorHit> =
-        searchByModality(queryVector, limit, expectedFlag = 0L)
+    fun removeRawKeys(rawKeys: LongArray): Int {
+        if (rawKeys.isEmpty()) return 0
+        return rwLock.write {
+            if (nativePtr == 0L) return@write 0
+            var removed = 0
+            for (key in rawKeys) {
+                if (UsearchNative.nativeRemove(nativePtr, key)) {
+                    removed++
+                    dirty = true
+                }
+            }
+            removed
+        }
+    }
+
+    fun searchTextTopK(queryVector: FloatArray, limit: Int = 40): List<TextVectorHit> {
+        if (limit <= 0 || queryVector.size.toLong() != dimensions) return emptyList()
+        return rwLock.read {
+            if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) {
+                return@read emptyList()
+            }
+            val outKeys = LongArray(limit)
+            val outDistances = FloatArray(limit)
+            val count = UsearchNative.nativeSearchFiltered(
+                ptr = nativePtr,
+                query = queryVector,
+                limit = limit,
+                keyMask = IMAGE_KEY_FLAG,
+                expectedValue = 0L,
+                outKeys = outKeys,
+                outDistances = outDistances
+            )
+            collectTextHits(count, outKeys, outDistances)
+        }
+    }
 
     fun searchImageTopK(queryVector: FloatArray, limit: Int = 40): List<VectorHit> =
         searchByModality(queryVector, limit, expectedFlag = IMAGE_KEY_FLAG)
 
-    fun searchTextInKeys(queryVector: FloatArray, candidateRecordIds: LongArray, limit: Int = 40): List<VectorHit> {
-        if (limit <= 0 || candidateRecordIds.isEmpty() || queryVector.size.toLong() != dimensions) return emptyList()
+    fun searchTextInKeys(queryVector: FloatArray, candidateVectorKeys: LongArray, limit: Int = 40): List<TextVectorHit> {
+        if (limit <= 0 || candidateVectorKeys.isEmpty() || queryVector.size.toLong() != dimensions) return emptyList()
         return rwLock.read {
             if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) return@read emptyList()
-            val countToFetch = minOf(limit, candidateRecordIds.size)
+            val countToFetch = minOf(limit, candidateVectorKeys.size)
             val outKeys = LongArray(countToFetch)
             val outDistances = FloatArray(countToFetch)
             val count = UsearchNative.nativeSearchInKeys(
                 ptr = nativePtr,
                 query = queryVector,
-                candidateKeys = candidateRecordIds,
+                candidateKeys = candidateVectorKeys,
                 limit = countToFetch,
                 outKeys = outKeys,
                 outDistances = outDistances
             )
-            val hits = ArrayList<VectorHit>(count)
-            for (i in 0 until count) {
-                val id = extractId(outKeys[i])
-                val similarity = (1f - outDistances[i]).coerceIn(-1f, 1f)
-                hits.add(VectorHit(id = id, similarity = similarity))
-            }
-            hits
+            collectTextHits(count, outKeys, outDistances)
         }
+    }
+
+    private fun collectTextHits(
+        count: Int,
+        outKeys: LongArray,
+        outDistances: FloatArray
+    ): List<TextVectorHit> {
+        val hits = ArrayList<TextVectorHit>(count)
+        for (i in 0 until count) {
+            val rawKey = outKeys[i]
+            val similarity = (1f - outDistances[i]).coerceIn(-1f, 1f)
+            hits.add(
+                TextVectorHit(
+                    id = extractId(rawKey),
+                    isChunk = isTextChunkKey(rawKey),
+                    similarity = similarity
+                )
+            )
+        }
+        return hits
     }
 
     fun searchImageInKeys(queryVector: FloatArray, candidateImageIds: LongArray, limit: Int = 40): List<VectorHit> {
@@ -240,9 +303,13 @@ internal class VectorIndexStore(
         const val DEFAULT_EXPANSION_SEARCH = 64L
         const val VECTOR_INDEX_FILENAME = "record_vectors.usearch"
         private const val IMAGE_KEY_FLAG = 1L shl 62
+        private const val TEXT_CHUNK_KEY_FLAG = 1L shl 61
+        private const val KEY_FLAGS_MASK = IMAGE_KEY_FLAG or TEXT_CHUNK_KEY_FLAG
 
         fun textKey(recordId: Long): Long = recordId
+        fun textChunkKey(chunkId: Long): Long = TEXT_CHUNK_KEY_FLAG or chunkId
         fun imageKey(imageId: Long): Long = IMAGE_KEY_FLAG or imageId
-        fun extractId(key: Long): Long = key and IMAGE_KEY_FLAG.inv()
+        fun isTextChunkKey(key: Long): Boolean = (key and TEXT_CHUNK_KEY_FLAG) != 0L
+        fun extractId(key: Long): Long = key and KEY_FLAGS_MASK.inv()
     }
 }

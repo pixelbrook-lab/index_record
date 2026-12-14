@@ -5,11 +5,8 @@ import android.util.Log
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
-import com.melonhu.indexrecord.data.model.bodyPlainText
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
-import com.melonhu.indexrecord.presentation.recordContext
 import com.melonhu.indexrecord.presentation.recordDisplayTitle
-import com.melonhu.indexrecord.presentation.recordPreviewText
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
@@ -193,6 +190,11 @@ internal class SearchIndexingCoordinator(
 
     init {
         refreshCounts()
+        scope.launch {
+            modelManager.activeBackendFlow.collect { backend ->
+                _state.update { it.copy(activeBackend = backend) }
+            }
+        }
         scope.launch {
             modelManager.downloadState.collect { dlState ->
                 _state.update {
@@ -426,7 +428,10 @@ internal class SearchIndexingCoordinator(
             toTextInput(record)
         }
         if (inputs.isEmpty()) return
-        ftsStore.upsertRecordsLight(inputs)
+        val staleKeys = ftsStore.upsertRecordsLight(inputs)
+        if (staleKeys.isNotEmpty()) {
+            vectorStore.removeRawKeys(staleKeys.toLongArray())
+        }
         refreshCounts()
         wakeWorkersIfAllowed()
     }
@@ -490,7 +495,10 @@ internal class SearchIndexingCoordinator(
                         }
                     }
                     if (missing.isNotEmpty()) {
-                        ftsStore.upsertRecordsLight(missing)
+                        val staleKeys = ftsStore.upsertRecordsLight(missing)
+                        if (staleKeys.isNotEmpty()) {
+                            vectorStore.removeRawKeys(staleKeys.toLongArray())
+                        }
                         refreshCounts()
                         wakeWorkersIfAllowed()
                     }
@@ -505,7 +513,14 @@ internal class SearchIndexingCoordinator(
                     .or(UniversalRecord_.recordType.equal("subject"))
             ).build().find()
             if (specialRecords.isNotEmpty()) {
-                ftsStore.upsertRecordsLight(specialRecords.map { toTextInput(it) })
+                val staleKeys = ftsStore.upsertRecordsLight(specialRecords.map { toTextInput(it) })
+                if (staleKeys.isNotEmpty()) {
+                    vectorStore.removeRawKeys(staleKeys.toLongArray())
+                }
+            }
+
+            if (!ftsStore.isTextChunkMigrationDone()) {
+                migrateLegacyLongTextRecords(recordBox)
             }
         } catch (t: Throwable) {
             Log.e(TAG, "Backfill failed", t)
@@ -513,6 +528,31 @@ internal class SearchIndexingCoordinator(
             isBackfillingFlag.set(false)
             refreshCounts()
         }
+    }
+
+    private suspend fun migrateLegacyLongTextRecords(recordBox: io.objectbox.Box<UniversalRecord>) {
+        var afterRecordId = 0L
+        while (true) {
+            awaitIfPaused()
+            val batchIds = ftsStore.nextLegacyDoneTextRecordIds(afterRecordId, BACKFILL_CHUNK_SIZE.toInt())
+            if (batchIds.isEmpty()) break
+            afterRecordId = batchIds.last()
+
+            val recordsById = recordBox.get(batchIds).associateBy { it.id }
+            val toReindex = ArrayList<Long>()
+            for (recordId in batchIds) {
+                val record = recordsById[recordId] ?: continue
+                if (buildSearchableBody(record).length > TextChunker.CHUNK_SIZE) {
+                    toReindex.add(recordId)
+                }
+            }
+            if (toReindex.isNotEmpty()) {
+                ftsStore.resetRecordsToPendingForChunking(toReindex)
+                refreshCounts()
+                wakeWorkersIfAllowed()
+            }
+        }
+        ftsStore.markTextChunkMigrationDone()
     }
 
     /**
@@ -569,17 +609,43 @@ internal class SearchIndexingCoordinator(
                         }
                         val title = recordDisplayTitle(record)
                         val body = buildSearchableBody(record)
-                        val vector = if (title.isBlank() && body.isBlank()) {
-                            null
-                        } else {
-                            modelManager.embedDocument(title, body)
-                        }
-                        if (vector != null) {
-                            vectorStore.upsertTextVector(recordId, vector)
-                            ftsStore.updateTextVectorStatus(recordId, IndexStatus.DONE)
-                            dirtyCount++
-                        } else {
+                        if (title.isBlank() && body.isBlank()) {
                             ftsStore.updateTextVectorStatus(recordId, IndexStatus.FAILED)
+                            continue
+                        }
+
+                        val chunks = ftsStore.ensureTextChunks(recordId, TextChunker.chunk(body))
+                        var interrupted = false
+                        for (chunk in chunks) {
+                            if (chunk.vecStatus != IndexStatus.PENDING) continue
+                            if (!canRunSemanticIndexing()) {
+                                interrupted = true
+                                break
+                            }
+                            val safeStart = chunk.charStart.coerceIn(0, body.length)
+                            val safeEnd = chunk.charEnd.coerceIn(safeStart, body.length)
+                            val chunkText = body.substring(safeStart, safeEnd)
+                            val vector = modelManager.embedDocumentChunk(title, chunkText)
+                            if (vector != null) {
+                                vectorStore.upsertTextChunkVector(chunk.chunkId, vector)
+                                ftsStore.markTextChunkVectorStatus(chunk.chunkId, IndexStatus.DONE)
+                                dirtyCount++
+                            } else {
+                                ftsStore.markTextChunkVectorStatus(chunk.chunkId, IndexStatus.FAILED)
+                            }
+                            if (dirtyCount >= FLUSH_EVERY_N) {
+                                vectorStore.flushIfDirty()
+                                dirtyCount = 0
+                            }
+                        }
+
+                        if (interrupted) {
+                            break
+                        }
+
+                        val allDone = ftsStore.finalizeRecordTextVectorStatus(recordId)
+                        if (allDone && vectorStore.removeTextVector(recordId)) {
+                            dirtyCount++
                         }
                         if (dirtyCount >= FLUSH_EVERY_N) {
                             vectorStore.flushIfDirty()
@@ -810,15 +876,6 @@ internal class SearchIndexingCoordinator(
         recordType = record.recordType,
         sourceApp = RecordContentPolicy.sourceApp(record)
     )
-
-    private fun buildSearchableBody(record: UniversalRecord): String {
-        val contextText = recordContext(record)
-        val preview = recordPreviewText(record)
-        return buildString {
-            if (contextText.isNotBlank()) append(contextText).append('\n')
-            if (preview.isNotBlank()) append(preview)
-        }.trim()
-    }
 
     companion object {
         private const val TAG = "SearchIndexing"

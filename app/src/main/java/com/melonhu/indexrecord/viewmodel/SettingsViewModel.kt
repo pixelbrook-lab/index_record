@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.search.SearchIndexingState
+import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.ui.theme.ThemeColor
 import com.melonhu.indexrecord.ui.theme.ThemeMode
 import com.melonhu.indexrecord.settings.AppLanguage
@@ -105,6 +107,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     val semanticBackendMode: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode
+
+    val resolvedAutoBackend: StateFlow<String?> = RecordSettings.resolvedAutoBackend
+
+    internal val searchIndexingState: StateFlow<SearchIndexingState> = SearchRuntime.indexingState
 
     fun setSemanticBackendMode(mode: SemanticBackendMode) {
         RecordSettings.setSemanticBackendMode(mode)

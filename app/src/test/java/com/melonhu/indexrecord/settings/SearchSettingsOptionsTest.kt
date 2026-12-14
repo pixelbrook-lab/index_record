@@ -34,6 +34,83 @@ class SearchSettingsOptionsTest {
     }
 
     @Test
+    fun resolveAutoDisplayBackendUsesLiveAndFallbackStateAccurately() {
+        assertNull(
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.AUTO,
+                activeBackend = "UNINITIALIZED",
+                lastResolvedAutoBackend = null,
+                isModelReady = false
+            )
+        )
+        assertNull(
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.AUTO,
+                activeBackend = "UNINITIALIZED",
+                lastResolvedAutoBackend = "GPU",
+                isModelReady = false
+            )
+        )
+        assertEquals(
+            "CPU",
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.AUTO,
+                activeBackend = "CPU",
+                lastResolvedAutoBackend = "GPU",
+                isModelReady = true
+            )
+        )
+        assertEquals(
+            "GPU",
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.AUTO,
+                activeBackend = "GPU",
+                lastResolvedAutoBackend = null,
+                isModelReady = true
+            )
+        )
+        assertEquals(
+            "CPU",
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.AUTO,
+                activeBackend = "UNINITIALIZED",
+                lastResolvedAutoBackend = "CPU",
+                isModelReady = true
+            )
+        )
+        // When CPU_ONLY is active, activeBackend="CPU" must not override AUTO's last observed backend.
+        assertEquals(
+            "GPU",
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.CPU_ONLY,
+                activeBackend = "CPU",
+                lastResolvedAutoBackend = "GPU",
+                isModelReady = true
+            )
+        )
+        assertNull(
+            SemanticBackendDisplay.resolveAutoDisplayBackend(
+                selectedMode = SemanticBackendMode.CPU_ONLY,
+                activeBackend = "CPU",
+                lastResolvedAutoBackend = null,
+                isModelReady = true
+            )
+        )
+    }
+
+    @Test
+    fun resolvedAutoBackendNormalizesAndClearsInMemory() {
+        RecordSettings.setResolvedAutoBackend("INVALID")
+        assertNull(RecordSettings.resolvedAutoBackend.value)
+
+        RecordSettings.setResolvedAutoBackend("CPU")
+        assertEquals("CPU", RecordSettings.resolvedAutoBackend.value)
+
+        RecordSettings.setResolvedAutoBackend(null)
+        assertNull(RecordSettings.resolvedAutoBackend.value)
+    }
+
+    @Test
     fun defaultsAndNormalizationMatchExpectations() {
         assertEquals(ImageAutoIndexMode.OFF, RecordSettings.imageAutoIndexMode.value)
         assertEquals(SemanticBackendMode.AUTO, RecordSettings.semanticBackendMode.value)

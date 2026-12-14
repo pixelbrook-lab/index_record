@@ -14,6 +14,7 @@ import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SearchSettingsDefaults
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticBackendDisplay
 import com.melonhu.indexrecord.settings.SemanticBackendMode
 import com.melonhu.indexrecord.viewmodel.SettingsViewModel
 
@@ -26,6 +27,14 @@ internal fun SearchSettingsScreen(
     val autoIndexMode by viewModel.semanticAutoIndexMode.collectAsState()
     val imageAutoIndexMode by viewModel.imageAutoIndexMode.collectAsState()
     val semanticBackendMode by viewModel.semanticBackendMode.collectAsState()
+    val resolvedAutoBackend by viewModel.resolvedAutoBackend.collectAsState()
+    val searchIndexingState by viewModel.searchIndexingState.collectAsState()
+    val resolvedAutoDisplayBackend = SemanticBackendDisplay.resolveAutoDisplayBackend(
+        selectedMode = semanticBackendMode,
+        activeBackend = searchIndexingState.activeBackend,
+        lastResolvedAutoBackend = resolvedAutoBackend,
+        isModelReady = searchIndexingState.isModelReady
+    )
     val imageCacheLimitBytes by viewModel.imageCacheLimitBytes.collectAsState()
     val rememberSearchFilters by viewModel.rememberSearchFilters.collectAsState()
     val searchResultLimit by viewModel.searchResultLimit.collectAsState()
@@ -85,7 +94,14 @@ internal fun SearchSettingsScreen(
             ),
             label = {
                 when (it) {
-                    SemanticBackendMode.AUTO -> stringResource(R.string.settings_search_backend_auto)
+                    SemanticBackendMode.AUTO -> if (resolvedAutoDisplayBackend != null) {
+                        stringResource(
+                            R.string.settings_search_backend_auto_with_backend,
+                            resolvedAutoDisplayBackend
+                        )
+                    } else {
+                        stringResource(R.string.settings_search_backend_auto)
+                    }
                     SemanticBackendMode.CPU_ONLY -> stringResource(R.string.settings_search_backend_cpu_only)
                 }
             },

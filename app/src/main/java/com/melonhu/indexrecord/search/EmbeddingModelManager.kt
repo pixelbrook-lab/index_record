@@ -8,6 +8,7 @@ import com.google.ai.edge.litertlm.EmbeddingEngineConfig
 import com.google.ai.edge.litertlm.EmbeddingOptions
 import com.google.ai.edge.litertlm.InputData
 import com.melonhu.indexrecord.settings.RecordSettings
+import com.melonhu.indexrecord.settings.SemanticBackendDisplay
 import com.melonhu.indexrecord.settings.SemanticBackendMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -89,9 +90,11 @@ internal class EmbeddingModelManager(
     private val _downloadState = MutableStateFlow(initialDownloadState())
     val downloadState: StateFlow<ModelDownloadState> = _downloadState.asStateFlow()
 
-    @Volatile
-    var activeBackend: String = BACKEND_UNINITIALIZED
-        private set
+    private val _activeBackend = MutableStateFlow(BACKEND_UNINITIALIZED)
+    val activeBackendFlow: StateFlow<String> = _activeBackend.asStateFlow()
+
+    val activeBackend: String
+        get() = _activeBackend.value
 
     @Volatile
     var lastInitError: String? = null
@@ -237,7 +240,8 @@ internal class EmbeddingModelManager(
                     runCatching { engine?.close() }
                     engine = null
                     initializedBackendMode = null
-                    activeBackend = BACKEND_UNINITIALIZED
+                    _activeBackend.value = BACKEND_UNINITIALIZED
+                    RecordSettings.setResolvedAutoBackend(null)
                     lastInitError = null
                     lastInferenceError = null
                     modelFile().delete()
@@ -412,7 +416,7 @@ internal class EmbeddingModelManager(
                 runCatching { engine?.close() }
                 engine = null
                 initializedBackendMode = null
-                activeBackend = BACKEND_UNINITIALIZED
+                _activeBackend.value = BACKEND_UNINITIALIZED
             }
         }
     }
@@ -427,7 +431,7 @@ internal class EmbeddingModelManager(
             runCatching { currentEngine.close() }
             engine = null
             initializedBackendMode = null
-            activeBackend = BACKEND_UNINITIALIZED
+            _activeBackend.value = BACKEND_UNINITIALIZED
         }
         if (!isModelDownloaded()) {
             lastInitError = null
@@ -446,9 +450,12 @@ internal class EmbeddingModelManager(
                 }
                 if (initialized != null) {
                     engine = initialized.first
-                    activeBackend = initialized.second
+                    _activeBackend.value = initialized.second
                     initializedBackendMode = desiredMode
                     lastInitError = null
+                    if (desiredMode == SemanticBackendMode.AUTO) {
+                        RecordSettings.setResolvedAutoBackend(initialized.second)
+                    }
                     Log.i(TAG, "EmbeddingGemma 2 initialized on backend=$activeBackend (mode=$desiredMode)")
                     true
                 } else {
@@ -489,12 +496,15 @@ internal class EmbeddingModelManager(
         }
     }
 
-    suspend fun embedDocument(title: String, body: String): FloatArray? {
+    suspend fun embedDocument(title: String, body: String): FloatArray? =
+        embedDocumentChunk(title, body)
+
+    suspend fun embedDocumentChunk(title: String, chunkText: String): FloatArray? {
         if (!ensureInitialized()) return null
         val cleanTitle = title.trim().take(MAX_TITLE_CHARS).ifBlank { "none" }
-        val cleanBody = body.trim()
-        for (limit in intArrayOf(MAX_DOC_CHARS, 360, 160)) {
-            val prompt = "title: $cleanTitle | text: ${cleanBody.take(limit)}"
+        val cleanChunk = chunkText.trim()
+        for (limit in intArrayOf(MAX_DOC_CHARS, 320, 160)) {
+            val prompt = "title: $cleanTitle | text: ${cleanChunk.take(limit)}"
             val result = computeSingle(listOf(InputData.Text(prompt)))
             if (result != null) return result
         }
@@ -542,7 +552,7 @@ internal class EmbeddingModelManager(
         runCatching { engine?.close() }
         engine = null
         initializedBackendMode = null
-        activeBackend = BACKEND_UNINITIALIZED
+        _activeBackend.value = BACKEND_UNINITIALIZED
     }
 
     companion object {
@@ -554,11 +564,11 @@ internal class EmbeddingModelManager(
         const val EXPECTED_MODEL_SHA256 =
             "92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0"
         private const val MAX_TITLE_CHARS = 120
-        private const val MAX_DOC_CHARS = 700
+        private const val MAX_DOC_CHARS = TextChunker.CHUNK_SIZE
         private const val MAX_QUERY_CHARS = 300
 
         const val BACKEND_UNINITIALIZED = "UNINITIALIZED"
-        const val BACKEND_GPU = "GPU"
-        const val BACKEND_CPU = "CPU"
+        const val BACKEND_GPU = SemanticBackendDisplay.BACKEND_GPU
+        const val BACKEND_CPU = SemanticBackendDisplay.BACKEND_CPU
     }
 }

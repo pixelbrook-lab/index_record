@@ -32,6 +32,34 @@ enum class SemanticBackendMode {
     }
 }
 
+internal object SemanticBackendDisplay {
+    const val BACKEND_GPU = "GPU"
+    const val BACKEND_CPU = "CPU"
+
+    fun normalizeResolvedBackend(value: Any?): String? = when (value) {
+        BACKEND_GPU -> BACKEND_GPU
+        BACKEND_CPU -> BACKEND_CPU
+        else -> null
+    }
+
+    /**
+     * Returns the backend label ("GPU" / "CPU") to display alongside "Auto" based on
+     * live runtime state and the last observed AUTO initialization result, or null if unknown.
+     */
+    fun resolveAutoDisplayBackend(
+        selectedMode: SemanticBackendMode,
+        activeBackend: String,
+        lastResolvedAutoBackend: String?,
+        isModelReady: Boolean
+    ): String? {
+        if (selectedMode == SemanticBackendMode.AUTO) {
+            normalizeResolvedBackend(activeBackend)?.let { return it }
+        }
+        if (!isModelReady) return null
+        return normalizeResolvedBackend(lastResolvedAutoBackend)
+    }
+}
+
 internal object SearchSettingsDefaults {
     const val IMAGE_CACHE_UNLIMITED_BYTES = 0L
     const val DEFAULT_IMAGE_CACHE_LIMIT_BYTES = IMAGE_CACHE_UNLIMITED_BYTES

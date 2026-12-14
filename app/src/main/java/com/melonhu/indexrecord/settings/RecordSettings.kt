@@ -111,6 +111,9 @@ object RecordSettings {
     private const val SEMANTIC_BACKEND_MODE = "semantic_backend_mode"
     private val _semanticBackendMode = MutableStateFlow(SemanticBackendMode.AUTO)
     val semanticBackendMode = _semanticBackendMode.asStateFlow()
+    private const val SEMANTIC_AUTO_RESOLVED_BACKEND = "semantic_auto_resolved_backend"
+    private val _resolvedAutoBackend = MutableStateFlow<String?>(null)
+    val resolvedAutoBackend = _resolvedAutoBackend.asStateFlow()
     private const val IMAGE_CACHE_LIMIT_BYTES = "image_cache_limit_bytes"
     private val _imageCacheLimitBytes = MutableStateFlow(SearchSettingsDefaults.DEFAULT_IMAGE_CACHE_LIMIT_BYTES)
     val imageCacheLimitBytes = _imageCacheLimitBytes.asStateFlow()
@@ -134,6 +137,9 @@ object RecordSettings {
         _semanticAutoIndexMode.value = SemanticAutoIndexMode.fromStoredValue(prefs.all[SEMANTIC_AUTO_INDEX_MODE])
         _imageAutoIndexMode.value = ImageAutoIndexMode.fromStoredValue(prefs.all[IMAGE_AUTO_INDEX_MODE])
         _semanticBackendMode.value = SemanticBackendMode.fromStoredValue(prefs.all[SEMANTIC_BACKEND_MODE])
+        _resolvedAutoBackend.value = SemanticBackendDisplay.normalizeResolvedBackend(
+            prefs.all[SEMANTIC_AUTO_RESOLVED_BACKEND]
+        )
         val storedCacheLimit = (prefs.all[IMAGE_CACHE_LIMIT_BYTES] as? Number)?.toLong()
             ?: SearchSettingsDefaults.DEFAULT_IMAGE_CACHE_LIMIT_BYTES
         _imageCacheLimitBytes.value = SearchSettingsDefaults.normalizeImageCacheLimitBytes(storedCacheLimit)
@@ -185,6 +191,20 @@ object RecordSettings {
             prefs.edit().putString(SEMANTIC_BACKEND_MODE, mode.name).apply()
         }
         _semanticBackendMode.value = mode
+    }
+
+    fun setResolvedAutoBackend(backend: String?) {
+        val normalized = SemanticBackendDisplay.normalizeResolvedBackend(backend)
+        if (::prefs.isInitialized) {
+            val editor = prefs.edit()
+            if (normalized != null) {
+                editor.putString(SEMANTIC_AUTO_RESOLVED_BACKEND, normalized)
+            } else {
+                editor.remove(SEMANTIC_AUTO_RESOLVED_BACKEND)
+            }
+            editor.apply()
+        }
+        _resolvedAutoBackend.value = normalized
     }
 
     fun setImageCacheLimitBytes(limitBytes: Long) {

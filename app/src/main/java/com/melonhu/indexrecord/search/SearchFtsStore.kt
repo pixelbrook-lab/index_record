@@ -57,6 +57,23 @@ internal data class IndexedImageInfo(
     val ocrText: String
 )
 
+internal data class PendingTextChunk(
+    val chunkId: Long,
+    val recordId: Long,
+    val chunkIndex: Int,
+    val charStart: Int,
+    val charEnd: Int,
+    val vecStatus: Int
+)
+
+internal data class TextChunkInfo(
+    val chunkId: Long,
+    val recordId: Long,
+    val chunkIndex: Int,
+    val charStart: Int,
+    val charEnd: Int
+)
+
 internal data class IndexingCounts(
     val pendingText: Int,
     val doneText: Int,
@@ -157,6 +174,29 @@ internal class SearchFtsStore(
             """.trimIndent()
         )
 
+        connection.exec(
+            """
+            CREATE TABLE IF NOT EXISTS text_chunk_index_state (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                record_id INTEGER NOT NULL,
+                chunk_index INTEGER NOT NULL,
+                char_start INTEGER NOT NULL,
+                char_end INTEGER NOT NULL,
+                vec_status INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(record_id, chunk_index)
+            );
+            """.trimIndent()
+        )
+        connection.exec(
+            """
+            CREATE TABLE IF NOT EXISTS index_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+            """.trimIndent()
+        )
+
         ensureRecordMetadataColumns()
         ensureDownloadStatusColumn()
 
@@ -166,6 +206,37 @@ internal class SearchFtsStore(
         connection.exec("CREATE INDEX IF NOT EXISTS idx_image_record_id ON image_index_state(record_id);")
         connection.exec("CREATE INDEX IF NOT EXISTS idx_image_download_ocr ON image_index_state(download_status, ocr_status);")
         connection.exec("CREATE INDEX IF NOT EXISTS idx_image_vec ON image_index_state(vec_status, download_status);")
+        connection.exec("CREATE INDEX IF NOT EXISTS idx_text_chunk_record_id ON text_chunk_index_state(record_id);")
+        connection.exec("CREATE INDEX IF NOT EXISTS idx_text_chunk_vec_status ON text_chunk_index_state(vec_status, record_id);")
+
+        initTextChunkMigrationFlagIfFresh()
+    }
+
+    private fun initTextChunkMigrationFlagIfFresh() {
+        val current = queryMeta(META_TEXT_CHUNK_MIGRATION)
+        if (current != null) return
+        val hasLegacyDone = connection.prepare(
+            "SELECT EXISTS(SELECT 1 FROM record_index_state WHERE text_vec_status = ${IndexStatus.DONE})"
+        ).use { stmt ->
+            stmt.step() && stmt.getLong(0) != 0L
+        }
+        if (!hasLegacyDone) {
+            setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+        }
+    }
+
+    private fun queryMeta(key: String): String? =
+        connection.prepare("SELECT value FROM index_meta WHERE key = ?").use { stmt ->
+            stmt.bindText(1, key)
+            if (stmt.step()) stmt.getText(0) else null
+        }
+
+    private fun setMeta(key: String, value: String) {
+        connection.prepare("INSERT OR REPLACE INTO index_meta(key, value) VALUES (?, ?)").use { stmt ->
+            stmt.bindText(1, key)
+            stmt.bindText(2, value)
+            stmt.step()
+        }
     }
 
     private fun ensureRecordMetadataColumns() {
@@ -257,26 +328,34 @@ internal class SearchFtsStore(
         ids
     }
 
-    fun upsertRecordsLight(items: List<RecordTextInput>, now: Long = System.currentTimeMillis()) {
-        if (items.isEmpty()) return
+    fun upsertRecordsLight(items: List<RecordTextInput>, now: Long = System.currentTimeMillis()): List<Long> {
+        if (items.isEmpty()) return emptyList()
+        val staleVectorKeys = ArrayList<Long>()
         synchronized(lock) {
             inTx {
                 for (item in items) {
-                    upsertSingleInternal(item, now)
+                    upsertSingleInternal(item, now, staleVectorKeys)
                 }
             }
         }
+        return staleVectorKeys
     }
 
-    fun upsertRecordLight(item: RecordTextInput, now: Long = System.currentTimeMillis()) {
+    fun upsertRecordLight(item: RecordTextInput, now: Long = System.currentTimeMillis()): List<Long> {
+        val staleVectorKeys = ArrayList<Long>()
         synchronized(lock) {
             inTx {
-                upsertSingleInternal(item, now)
+                upsertSingleInternal(item, now, staleVectorKeys)
             }
         }
+        return staleVectorKeys
     }
 
-    private fun upsertSingleInternal(item: RecordTextInput, now: Long) {
+    private fun upsertSingleInternal(
+        item: RecordTextInput,
+        now: Long,
+        staleVectorKeys: MutableList<Long>
+    ) {
         val hash = sha256("${item.title}\u0000${item.author}\u0000${item.bodyText}")
         val existingHash = querySingleText(
             "SELECT text_hash FROM record_index_state WHERE record_id = ?",
@@ -284,6 +363,20 @@ internal class SearchFtsStore(
         )
 
         if (existingHash != hash) {
+            if (existingHash != null) {
+                staleVectorKeys.add(VectorIndexStore.textKey(item.recordId))
+                connection.prepare("SELECT id FROM text_chunk_index_state WHERE record_id = ?").use { stmt ->
+                    stmt.bindLong(1, item.recordId)
+                    while (stmt.step()) {
+                        staleVectorKeys.add(VectorIndexStore.textChunkKey(stmt.getLong(0)))
+                    }
+                }
+                connection.prepare("DELETE FROM text_chunk_index_state WHERE record_id = ?").use { stmt ->
+                    stmt.bindLong(1, item.recordId)
+                    stmt.step()
+                }
+            }
+
             val titleTokens = SearchTokenizer.tokenizeForIndex(item.title)
             val authorTokens = SearchTokenizer.tokenizeForIndex(item.author)
             val bodyTokens = SearchTokenizer.tokenizeForIndex(item.bodyText)
@@ -361,6 +454,173 @@ internal class SearchFtsStore(
                 stmt.bindLong(2, now)
                 stmt.bindLong(3, recordId)
                 stmt.step()
+            }
+        }
+    }
+
+    fun ensureTextChunks(
+        recordId: Long,
+        chunks: List<TextChunk>,
+        now: Long = System.currentTimeMillis()
+    ): List<PendingTextChunk> = synchronized(lock) {
+        inTx {
+            val existing = loadTextChunksForRecordInternal(recordId)
+            if (existing.isNotEmpty()) {
+                return@inTx existing
+            }
+            connection.prepare(
+                """
+                INSERT INTO text_chunk_index_state(
+                    record_id, chunk_index, char_start, char_end, vec_status, updated_at
+                ) VALUES (?, ?, ?, ?, 0, ?)
+                """.trimIndent()
+            ).use { stmt ->
+                for (chunk in chunks) {
+                    stmt.reset()
+                    stmt.bindLong(1, recordId)
+                    stmt.bindLong(2, chunk.index.toLong())
+                    stmt.bindLong(3, chunk.charStart.toLong())
+                    stmt.bindLong(4, chunk.charEnd.toLong())
+                    stmt.bindLong(5, now)
+                    stmt.step()
+                }
+            }
+            loadTextChunksForRecordInternal(recordId)
+        }
+    }
+
+    private fun loadTextChunksForRecordInternal(recordId: Long): List<PendingTextChunk> {
+        val result = ArrayList<PendingTextChunk>()
+        connection.prepare(
+            """
+            SELECT id, record_id, chunk_index, char_start, char_end, vec_status
+            FROM text_chunk_index_state
+            WHERE record_id = ?
+            ORDER BY chunk_index ASC
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.bindLong(1, recordId)
+            while (stmt.step()) {
+                result.add(
+                    PendingTextChunk(
+                        chunkId = stmt.getLong(0),
+                        recordId = stmt.getLong(1),
+                        chunkIndex = stmt.getLong(2).toInt(),
+                        charStart = stmt.getLong(3).toInt(),
+                        charEnd = stmt.getLong(4).toInt(),
+                        vecStatus = stmt.getLong(5).toInt()
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    fun markTextChunkVectorStatus(
+        chunkId: Long,
+        vecStatus: Int,
+        now: Long = System.currentTimeMillis()
+    ) {
+        synchronized(lock) {
+            connection.prepare(
+                "UPDATE text_chunk_index_state SET vec_status = ?, updated_at = ? WHERE id = ?"
+            ).use { stmt ->
+                stmt.bindLong(1, vecStatus.toLong())
+                stmt.bindLong(2, now)
+                stmt.bindLong(3, chunkId)
+                stmt.step()
+            }
+        }
+    }
+
+    /**
+     * Recomputes `record_index_state.text_vec_status` from its chunks.
+     * Returns true iff all chunks are DONE (so any legacy single-record vector can be removed).
+     */
+    fun finalizeRecordTextVectorStatus(
+        recordId: Long,
+        now: Long = System.currentTimeMillis()
+    ): Boolean = synchronized(lock) {
+        var total = 0
+        var pending = 0
+        var failed = 0
+        connection.prepare(
+            "SELECT vec_status FROM text_chunk_index_state WHERE record_id = ?"
+        ).use { stmt ->
+            stmt.bindLong(1, recordId)
+            while (stmt.step()) {
+                total++
+                when (stmt.getLong(0).toInt()) {
+                    IndexStatus.PENDING -> pending++
+                    IndexStatus.FAILED -> failed++
+                }
+            }
+        }
+        val nextStatus = when {
+            total == 0 || failed > 0 -> IndexStatus.FAILED
+            pending > 0 -> IndexStatus.PENDING
+            else -> IndexStatus.DONE
+        }
+        connection.prepare(
+            "UPDATE record_index_state SET text_vec_status = ?, updated_at = ? WHERE record_id = ?"
+        ).use { stmt ->
+            stmt.bindLong(1, nextStatus.toLong())
+            stmt.bindLong(2, now)
+            stmt.bindLong(3, recordId)
+            stmt.step()
+        }
+        nextStatus == IndexStatus.DONE
+    }
+
+    fun isTextChunkMigrationDone(): Boolean = synchronized(lock) {
+        queryMeta(META_TEXT_CHUNK_MIGRATION) == META_DONE
+    }
+
+    fun markTextChunkMigrationDone() = synchronized(lock) {
+        setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+    }
+
+    fun nextLegacyDoneTextRecordIds(afterRecordId: Long, limit: Int): List<Long> = synchronized(lock) {
+        val result = ArrayList<Long>(limit)
+        connection.prepare(
+            """
+            SELECT r.record_id
+            FROM record_index_state r
+            WHERE r.text_vec_status = ${IndexStatus.DONE}
+              AND r.record_id > ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM text_chunk_index_state c WHERE c.record_id = r.record_id
+              )
+            ORDER BY r.record_id ASC
+            LIMIT ?
+            """.trimIndent()
+        ).use { stmt ->
+            stmt.bindLong(1, afterRecordId)
+            stmt.bindLong(2, limit.toLong())
+            while (stmt.step()) {
+                result.add(stmt.getLong(0))
+            }
+        }
+        result
+    }
+
+    fun resetRecordsToPendingForChunking(
+        recordIds: List<Long>,
+        now: Long = System.currentTimeMillis()
+    ) {
+        if (recordIds.isEmpty()) return
+        synchronized(lock) {
+            inTx {
+                connection.prepare(
+                    "UPDATE record_index_state SET text_vec_status = 0, updated_at = ? WHERE record_id = ?"
+                ).use { stmt ->
+                    for (id in recordIds) {
+                        stmt.reset()
+                        stmt.bindLong(1, now)
+                        stmt.bindLong(2, id)
+                        stmt.step()
+                    }
+                }
             }
         }
     }
@@ -708,6 +968,81 @@ internal class SearchFtsStore(
         }
     }
 
+    fun getMatchingTextVectorKeys(
+        filter: SearchFilter,
+        maxRecords: Int = 5000,
+        maxChunkKeys: Int = 25000
+    ): LongArray {
+        if (!filter.hasMetadataFilter) return LongArray(0)
+        val metaClause = buildMetadataClause(filter, alias = "s") ?: return LongArray(0)
+        return synchronized(lock) {
+            val keys = ArrayList<Long>()
+            connection.prepare(
+                """
+                SELECT c.id
+                FROM text_chunk_index_state c
+                JOIN record_index_state s ON c.record_id = s.record_id
+                WHERE c.vec_status = ${IndexStatus.DONE} AND ${metaClause.sql}
+                ORDER BY s.capture_time DESC, c.chunk_index ASC
+                LIMIT $maxChunkKeys
+                """.trimIndent()
+            ).use { stmt ->
+                metaClause.bindArgs(stmt, 1)
+                while (stmt.step()) {
+                    keys.add(VectorIndexStore.textChunkKey(stmt.getLong(0)))
+                }
+            }
+            connection.prepare(
+                """
+                SELECT s.record_id
+                FROM record_index_state s
+                WHERE s.text_vec_status = ${IndexStatus.DONE}
+                  AND ${metaClause.sql}
+                  AND NOT EXISTS (
+                      SELECT 1 FROM text_chunk_index_state c WHERE c.record_id = s.record_id
+                  )
+                ORDER BY s.capture_time DESC
+                LIMIT $maxRecords
+                """.trimIndent()
+            ).use { stmt ->
+                metaClause.bindArgs(stmt, 1)
+                while (stmt.step()) {
+                    keys.add(VectorIndexStore.textKey(stmt.getLong(0)))
+                }
+            }
+            keys.toLongArray()
+        }
+    }
+
+    fun getTextChunkInfoByIds(chunkIds: List<Long>): Map<Long, TextChunkInfo> {
+        if (chunkIds.isEmpty()) return emptyMap()
+        return synchronized(lock) {
+            val distinct = chunkIds.distinct()
+            val placeholders = distinct.joinToString(",") { "?" }
+            val result = LinkedHashMap<Long, TextChunkInfo>(distinct.size)
+            connection.prepare(
+                """
+                SELECT id, record_id, chunk_index, char_start, char_end
+                FROM text_chunk_index_state
+                WHERE id IN ($placeholders)
+                """.trimIndent()
+            ).use { stmt ->
+                distinct.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                while (stmt.step()) {
+                    val info = TextChunkInfo(
+                        chunkId = stmt.getLong(0),
+                        recordId = stmt.getLong(1),
+                        chunkIndex = stmt.getLong(2).toInt(),
+                        charStart = stmt.getLong(3).toInt(),
+                        charEnd = stmt.getLong(4).toInt()
+                    )
+                    result[info.chunkId] = info
+                }
+            }
+            result
+        }
+    }
+
     fun getMatchingRecordIds(filter: SearchFilter, limit: Int = 5000): List<Long> {
         if (!filter.hasMetadataFilter) return emptyList()
         val metaClause = buildMetadataClause(filter, alias = "s") ?: return emptyList()
@@ -824,6 +1159,7 @@ internal class SearchFtsStore(
     fun resetFailedToPending() = synchronized(lock) {
         inTx {
             connection.exec("UPDATE record_index_state SET text_vec_status = 0 WHERE text_vec_status = 2;")
+            connection.exec("UPDATE text_chunk_index_state SET vec_status = 0 WHERE vec_status = 2;")
             connection.exec("UPDATE image_index_state SET download_status = 0 WHERE download_status = 2;")
             connection.exec("UPDATE image_index_state SET ocr_status = 0 WHERE ocr_status = 2;")
             connection.exec("UPDATE image_index_state SET vec_status = 0 WHERE vec_status = 2;")
@@ -834,7 +1170,9 @@ internal class SearchFtsStore(
         inTx {
             connection.exec("DELETE FROM records_fts;")
             connection.exec("DELETE FROM record_index_state;")
+            connection.exec("DELETE FROM text_chunk_index_state;")
             connection.exec("DELETE FROM image_index_state;")
+            setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
         }
     }
 
@@ -937,11 +1275,12 @@ internal class SearchFtsStore(
             if (stmt.step()) stmt.getText(0) else null
         }
 
-    private inline fun inTx(block: () -> Unit) {
+    private inline fun <R> inTx(block: () -> R): R {
         connection.exec("BEGIN IMMEDIATE;")
         try {
-            block()
+            val result = block()
             connection.exec("COMMIT;")
+            return result
         } catch (t: Throwable) {
             runCatching { connection.exec("ROLLBACK;") }
             throw t
@@ -969,5 +1308,10 @@ internal class SearchFtsStore(
                 append(hex)
             }
         }
+    }
+
+    companion object {
+        private const val META_TEXT_CHUNK_MIGRATION = "text_chunk_migration_v1"
+        private const val META_DONE = "done"
     }
 }

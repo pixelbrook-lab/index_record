@@ -1,14 +1,22 @@
 package com.melonhu.indexrecord.search
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class SearchFtsStoreTest {
 
     private lateinit var store: SearchFtsStore
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Before
     fun setUp() {
@@ -205,5 +213,124 @@ class SearchFtsStoreTest {
         assertEquals(1, reset.pendingText)
         assertEquals(1, reset.pendingDownload)
         assertEquals(1, reset.pendingImageVec)
+    }
+
+    @Test
+    fun chunkLifecycleSupportsPartialRetryStaleCleanupAndFilteredLookup() {
+        store.upsertRecordLight(
+            RecordTextInput(
+                recordId = 10L,
+                title = "长文章",
+                author = "作者",
+                bodyText = "正文".repeat(600),
+                imageUrls = emptyList(),
+                captureTime = 1000L,
+                platform = "zhihu",
+                recordType = "article",
+                sourceApp = "com.zhihu.android"
+            )
+        )
+
+        val inputChunks = listOf(
+            TextChunk(0, 0, 500, "a"),
+            TextChunk(1, 420, 920, "b"),
+            TextChunk(2, 840, 1200, "c")
+        )
+        val chunks = store.ensureTextChunks(10L, inputChunks)
+        assertEquals(3, chunks.size)
+
+        // Two chunks succeed, one fails -> record marked FAILED while DONE chunks remain intact
+        store.markTextChunkVectorStatus(chunks[0].chunkId, IndexStatus.DONE)
+        store.markTextChunkVectorStatus(chunks[1].chunkId, IndexStatus.FAILED)
+        store.markTextChunkVectorStatus(chunks[2].chunkId, IndexStatus.DONE)
+        assertFalse(store.finalizeRecordTextVectorStatus(10L))
+        assertEquals(1, store.getIndexingCounts().failedText)
+
+        // Retry resets only the failed chunk
+        store.resetFailedToPending()
+        val afterReset = store.ensureTextChunks(10L, inputChunks)
+        assertEquals(IndexStatus.DONE, afterReset[0].vecStatus)
+        assertEquals(IndexStatus.PENDING, afterReset[1].vecStatus)
+        assertEquals(IndexStatus.DONE, afterReset[2].vecStatus)
+
+        store.markTextChunkVectorStatus(afterReset[1].chunkId, IndexStatus.DONE)
+        assertTrue(store.finalizeRecordTextVectorStatus(10L))
+        assertEquals(1, store.getIndexingCounts().doneText)
+
+        val filteredKeys = store.getMatchingTextVectorKeys(SearchFilter(platforms = setOf("zhihu")))
+        assertEquals(
+            setOf(
+                VectorIndexStore.textChunkKey(chunks[0].chunkId),
+                VectorIndexStore.textChunkKey(chunks[1].chunkId),
+                VectorIndexStore.textChunkKey(chunks[2].chunkId)
+            ),
+            filteredKeys.toSet()
+        )
+
+        // Updating text returns stale legacy + chunk keys and resets chunks
+        val staleKeys = store.upsertRecordLight(
+            RecordTextInput(
+                recordId = 10L,
+                title = "长文章（修订版）",
+                author = "作者",
+                bodyText = "新正文",
+                imageUrls = emptyList(),
+                captureTime = 1000L,
+                platform = "zhihu",
+                recordType = "article",
+                sourceApp = "com.zhihu.android"
+            )
+        )
+        assertTrue(VectorIndexStore.textKey(10L) in staleKeys)
+        chunks.forEach { assertTrue(VectorIndexStore.textChunkKey(it.chunkId) in staleKeys) }
+        assertEquals(1, store.getIndexingCounts().pendingText)
+        assertTrue(store.getTextChunkInfoByIds(chunks.map { it.chunkId }).isEmpty())
+    }
+
+    @Test
+    fun legacyDatabaseUpgradePreservesShortDoneKeysAndQueuesMigration() {
+        val dbFile = File(tempFolder.root, "legacy_search.db")
+        val driver = BundledSQLiteDriver()
+        val conn = driver.open(dbFile.absolutePath)
+        conn.prepare(
+            """
+            CREATE TABLE record_index_state (
+                record_id INTEGER PRIMARY KEY,
+                text_hash TEXT NOT NULL,
+                text_vec_status INTEGER NOT NULL DEFAULT 0,
+                capture_time INTEGER NOT NULL DEFAULT 0,
+                platform TEXT NOT NULL DEFAULT '',
+                record_type TEXT NOT NULL DEFAULT '',
+                source_app TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL
+            );
+            """.trimIndent()
+        ).use { it.step() }
+        conn.prepare(
+            """
+            INSERT INTO record_index_state(record_id, text_hash, text_vec_status, capture_time, platform, record_type, source_app, updated_at)
+            VALUES (1, 'h1', 1, 100, 'twitter', 'tweet', 'com.twitter.android', 100),
+                   (2, 'h2', 1, 200, 'zhihu', 'article', 'com.zhihu.android', 200);
+            """.trimIndent()
+        ).use { it.step() }
+        conn.close()
+
+        val migratedStore = SearchFtsStore(dbFile.absolutePath)
+        try {
+            assertFalse(migratedStore.isTextChunkMigrationDone())
+
+            val batch = migratedStore.nextLegacyDoneTextRecordIds(0L, 10)
+            assertEquals(listOf(1L, 2L), batch)
+
+            // Simulate record 2 being > 500 chars and reset to PENDING, while record 1 stays legacy DONE
+            migratedStore.resetRecordsToPendingForChunking(listOf(2L))
+            migratedStore.markTextChunkMigrationDone()
+            assertTrue(migratedStore.isTextChunkMigrationDone())
+
+            val shortKeys = migratedStore.getMatchingTextVectorKeys(SearchFilter(platforms = setOf("twitter")))
+            assertEquals(listOf(VectorIndexStore.textKey(1L)), shortKeys.toList())
+        } finally {
+            migratedStore.close()
+        }
     }
 }

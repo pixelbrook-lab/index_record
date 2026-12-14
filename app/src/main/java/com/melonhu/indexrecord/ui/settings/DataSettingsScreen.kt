@@ -41,10 +41,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.logic.BackupErrorReason
+import com.melonhu.indexrecord.viewmodel.BackupProgress
 import com.melonhu.indexrecord.viewmodel.DataBackupError
 import com.melonhu.indexrecord.viewmodel.DataBackupOperationState
 import com.melonhu.indexrecord.viewmodel.DataBackupViewModel
 import com.melonhu.indexrecord.viewmodel.ExportKind
+import com.melonhu.indexrecord.viewmodel.ImportStage
 
 private val ZIP_MIME_TYPES = arrayOf(
     "application/zip",
@@ -142,47 +144,19 @@ internal fun DataSettingsScreen(
         if (isBusy) {
             Spacer(modifier = Modifier.height(12.dp))
             when (val active = operationState) {
-                is DataBackupOperationState.Preparing -> {
-                    val progress = active.progress
-                    if (progress != null && progress.total > 0) {
-                        val fraction = (progress.processed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
-                        val percent = (fraction * 100).toInt()
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${progress.processed} / ${progress.total} ($percent%)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-                is DataBackupOperationState.Saving -> {
-                    if (active.totalBytes > 0L) {
-                        val fraction = (active.copiedBytes.toFloat() / active.totalBytes.toFloat()).coerceIn(0f, 1f)
-                        val percent = (fraction * 100).toInt()
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = stringResource(
-                                R.string.data_export_saving_progress,
-                                Formatter.formatShortFileSize(context, active.copiedBytes),
-                                Formatter.formatShortFileSize(context, active.totalBytes),
-                                percent
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
+                is DataBackupOperationState.Preparing -> CountProgressIndicator(active.progress)
+                is DataBackupOperationState.Saving -> ByteProgressIndicator(
+                    copiedBytes = active.copiedBytes,
+                    totalBytes = active.totalBytes,
+                    labelRes = R.string.data_export_saving_progress
+                )
+                is DataBackupOperationState.Importing -> when (active.stage) {
+                    ImportStage.COPYING -> ByteProgressIndicator(
+                        copiedBytes = active.copiedBytes,
+                        totalBytes = active.totalBytes,
+                        labelRes = R.string.data_import_reading_progress
+                    )
+                    ImportStage.IMPORTING -> CountProgressIndicator(active.progress)
                 }
                 else -> {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -488,6 +462,56 @@ internal fun DataSettingsScreen(
             )
         }
         else -> Unit
+    }
+}
+
+@Composable
+private fun CountProgressIndicator(progress: BackupProgress?) {
+    if (progress != null && progress.total > 0) {
+        val fraction = (progress.processed.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+        val percent = (fraction * 100).toInt()
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "${progress.processed} / ${progress.total} ($percent%)",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+private fun ByteProgressIndicator(
+    copiedBytes: Long,
+    totalBytes: Long,
+    labelRes: Int
+) {
+    val context = LocalContext.current
+    if (totalBytes > 0L) {
+        val fraction = (copiedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        val percent = (fraction * 100).toInt()
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = stringResource(
+                labelRes,
+                Formatter.formatShortFileSize(context, copiedBytes),
+                Formatter.formatShortFileSize(context, totalBytes),
+                percent
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else {
+        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
     }
 }
 

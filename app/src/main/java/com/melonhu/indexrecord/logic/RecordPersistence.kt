@@ -171,6 +171,16 @@ internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) 
             persistedBatch[record.id] = record.copy()
         }
     }
+
+    fun putRawBatch(records: List<UniversalRecord>) {
+        if (records.isEmpty()) return
+        box.put(records)
+        for (record in records) {
+            if (record.id > 0L) {
+                persistedBatch[record.id] = record.copy()
+            }
+        }
+    }
 }
 
 /** Hooks deliberately straddle generic merging: body policy first, metadata policy last, links after put. */
@@ -426,8 +436,10 @@ private object ZhihuPersistence : PlatformPersistence {
         }
         val answerIds = runCatching { ZhihuRelations.extractAnswerIdsFromQuestionExtra(record.extraMetadata) }.getOrDefault(emptyList())
         for (answer in repository.findIds(answerIds.map { "zhihu_answer_$it" })) {
-            if (answer.parentId.isBlank()) answer.parentId = record.platformId
-            repository.put(answer)
+            if (answer.parentId.isBlank()) {
+                answer.parentId = record.platformId
+                repository.put(answer)
+            }
         }
     }
 }

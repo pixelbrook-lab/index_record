@@ -34,6 +34,7 @@ release-assets/
 
 *.dylib
 /research/rednote/static_security
+/research/douban/crack
 /.idea/
 .project
 .classpath

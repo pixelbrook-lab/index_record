@@ -224,18 +224,28 @@ internal class HybridSearchEngine(
                         semanticError = modelManager.lastError ?: "语义向量模型未就绪"
                         return@async null
                     }
-                    val textHits = if (runTextSemantic) {
-                        if (filter.hasMetadataFilter) {
-                            val candidateIds = ftsStore.getMatchingRecordIds(filter)
-                            if (candidateIds.isNotEmpty()) {
-                                vectorStore.searchTextInKeys(queryVec, candidateIds.toLongArray(), routeLimit)
+                    val textAggregated = if (runTextSemantic) {
+                        val chunkLimit = routeLimit * TEXT_CHUNK_OVERSAMPLE
+                        val rawTextHits = if (filter.hasMetadataFilter) {
+                            val candidateKeys = ftsStore.getMatchingTextVectorKeys(filter)
+                            if (candidateKeys.isNotEmpty()) {
+                                vectorStore.searchTextInKeys(queryVec, candidateKeys, chunkLimit)
                                     .filter { it.similarity >= MIN_SEMANTIC_SIMILARITY }
                             } else emptyList()
                         } else {
-                            vectorStore.searchTextTopK(queryVec, routeLimit)
+                            vectorStore.searchTextTopK(queryVec, chunkLimit)
                                 .filter { it.similarity >= MIN_SEMANTIC_SIMILARITY }
                         }
-                    } else emptyList()
+                        if (rawTextHits.isNotEmpty()) {
+                            val chunkIds = rawTextHits.filter { it.isChunk }.map { it.id }
+                            val chunkInfoMap = ftsStore.getTextChunkInfoByIds(chunkIds)
+                            aggregateTextHits(rawTextHits, chunkInfoMap, routeLimit)
+                        } else {
+                            AggregatedTextHits(emptyList(), emptyMap())
+                        }
+                    } else {
+                        AggregatedTextHits(emptyList(), emptyMap())
+                    }
 
                     val resolvedImgHits = if (runImageVisual) {
                         val imgHits = if (filter.hasMetadataFilter) {
@@ -257,19 +267,20 @@ internal class HybridSearchEngine(
                         } else emptyList()
                     } else emptyList()
 
-                    textHits to resolvedImgHits
+                    Triple(textAggregated.hits, textAggregated.bestChunksByRecord, resolvedImgHits)
                 }
             }
 
             val textExact = textExactDeferred.await()
             val ocrExact = ocrExactDeferred.await()
-            val vectorPair = vectorDeferred.await()
+            val vectorTriple = vectorDeferred.await()
+            val bestChunksByRecord = vectorTriple?.second.orEmpty()
 
             val fused = RrfFusion.fuse(
                 textExactRecordIds = textExact.map { it.recordId },
                 ocrExactHits = ocrExact,
-                textSemanticHits = vectorPair?.first.orEmpty(),
-                imageVisualHits = vectorPair?.second.orEmpty()
+                textSemanticHits = vectorTriple?.first.orEmpty(),
+                imageVisualHits = vectorTriple?.third.orEmpty()
             ).take(effectiveLimit)
 
             if (fused.isEmpty()) {
@@ -277,7 +288,7 @@ internal class HybridSearchEngine(
                     query = trimmed,
                     highlightTerms = terms,
                     results = emptyList(),
-                    usedVectorSearch = vectorPair != null,
+                    usedVectorSearch = vectorTriple != null,
                     errorMessage = semanticError
                 )
             }
@@ -300,7 +311,8 @@ internal class HybridSearchEngine(
                 } else null
 
                 val textSemanticSnippet = if (isTextSemanticMatched) {
-                    extractTextSnippet(bodyPlain, terms)
+                    val searchableBody = buildSearchableBody(record).ifBlank { bodyPlain }
+                    extractSemanticSnippet(searchableBody, terms, bestChunksByRecord[record.id])
                 } else null
 
                 val ocrItems = if (isOcrMatched) {
@@ -332,9 +344,32 @@ internal class HybridSearchEngine(
                 query = trimmed,
                 highlightTerms = terms,
                 results = items,
-                usedVectorSearch = vectorPair != null
+                usedVectorSearch = vectorTriple != null
             )
         }
+    }
+
+    private fun extractSemanticSnippet(
+        text: String,
+        terms: List<String>,
+        matchedChunk: TextChunkInfo?
+    ): String {
+        if (matchedChunk != null && text.isNotEmpty()) {
+            val start = matchedChunk.charStart.coerceIn(0, text.length)
+            val end = matchedChunk.charEnd.coerceIn(start, text.length)
+            val chunkSlice = text.substring(start, end)
+            if (chunkSlice.isNotBlank()) {
+                val hasTerm = terms.any { chunkSlice.contains(it, ignoreCase = true) }
+                if (hasTerm) {
+                    return extractTextSnippet(chunkSlice, terms)
+                }
+                val compact = chunkSlice.replace('\n', ' ').replace(Regex("\\s+"), " ").trim()
+                val prefix = if (start > 0) "…" else ""
+                val suffix = if (end < text.length || compact.length > SEMANTIC_SNIPPET_MAX_CHARS) "…" else ""
+                return prefix + compact.take(SEMANTIC_SNIPPET_MAX_CHARS) + suffix
+            }
+        }
+        return extractTextSnippet(text, terms)
     }
 
     private fun extractTextSnippet(text: String, terms: List<String>): String {
@@ -353,11 +388,58 @@ internal class HybridSearchEngine(
         return compact.take(120) + "…"
     }
 
+    internal data class AggregatedTextHits(
+        val hits: List<VectorHit>,
+        val bestChunksByRecord: Map<Long, TextChunkInfo>
+    )
+
     companion object {
         const val MODEL_NOT_DOWNLOADED_ERROR = "__MODEL_NOT_DOWNLOADED__"
         private const val ROUTE_TOP_K = 40
+        private const val TEXT_CHUNK_OVERSAMPLE = 4
         private const val DEFAULT_RESULT_LIMIT = 60
+        private const val SEMANTIC_SNIPPET_MAX_CHARS = 140
         private const val MIN_SEMANTIC_SIMILARITY = 0.20f
         private const val MIN_VISUAL_SIMILARITY = 0.18f
+
+        internal fun aggregateTextHits(
+            rawHits: List<TextVectorHit>,
+            chunkInfoMap: Map<Long, TextChunkInfo>,
+            limit: Int
+        ): AggregatedTextHits {
+            if (rawHits.isEmpty() || limit <= 0) {
+                return AggregatedTextHits(emptyList(), emptyMap())
+            }
+            val bestByRecord = LinkedHashMap<Long, Pair<Float, TextChunkInfo?>>()
+            for (hit in rawHits) {
+                val recordId: Long
+                val chunkInfo: TextChunkInfo?
+                if (hit.isChunk) {
+                    val info = chunkInfoMap[hit.id] ?: continue
+                    recordId = info.recordId
+                    chunkInfo = info
+                } else {
+                    recordId = hit.id
+                    chunkInfo = null
+                }
+                val existing = bestByRecord[recordId]
+                if (existing == null || hit.similarity > existing.first) {
+                    bestByRecord[recordId] = hit.similarity to chunkInfo
+                }
+            }
+            val sorted = bestByRecord.entries
+                .sortedByDescending { it.value.first }
+                .take(limit)
+            val hits = ArrayList<VectorHit>(sorted.size)
+            val chunks = LinkedHashMap<Long, TextChunkInfo>(sorted.size)
+            for ((recordId, pair) in sorted) {
+                hits.add(VectorHit(id = recordId, similarity = pair.first))
+                val info = pair.second
+                if (info != null) {
+                    chunks[recordId] = info
+                }
+            }
+            return AggregatedTextHits(hits = hits, bestChunksByRecord = chunks)
+        }
     }
 }

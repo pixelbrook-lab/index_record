@@ -11,6 +11,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -353,5 +355,90 @@ class DatabaseBackupTest {
         val cleared = manager.clearDatabase()
         assertEquals(DatabaseClearResult(2L, 1L, 1L), cleared)
         assertEquals(DatabaseOverview(0L, 0L, 0L), manager.overview())
+    }
+
+    @Test
+    fun importZipFileAndMultiChunkImportReportProgressAndStayIdempotent() {
+        val source = MemoryBackupStorage()
+        val count = 620
+        for (i in 1..count) {
+            val r = sampleRecord(id = i.toLong(), platformId = "zhihu_answer_$i", content = "正文$i", captureTime = 1000L + i)
+            source.records[r.platformId] = r
+            source.history.append(recordSnapshot("raw:$i:5:zhihu:zhihu_answer_$i:0", r))
+            source.insertRawData(RawData(id = i.toLong(), url = "https://api.example/$i", json = """{"i":$i}""", hostApp = "com.zhihu.android", timestamp = 2000L + i))
+        }
+
+        val archiveFile = File(Files.createTempDirectory("backup_test").toFile(), "multi_chunk.zip")
+        try {
+            val exportProgress = mutableListOf<Pair<Int, Int>>()
+            archiveFile.outputStream().use { out ->
+                val exported = DatabaseBackupManager(source).exportZip(
+                    outputStream = out,
+                    includeRawData = true,
+                    appVersionName = "0.10.0",
+                    appVersionCode = 10
+                ) { processed, total ->
+                    exportProgress += processed to total
+                }
+                assertEquals(count.toLong(), exported.recordCount)
+                assertEquals(count.toLong(), exported.snapshotCount)
+                assertEquals(count.toLong(), exported.rawDataCount)
+            }
+            val expectedTotal = count * 3
+            assertEquals(0 to expectedTotal, exportProgress.first())
+            assertEquals(expectedTotal to expectedTotal, exportProgress.last())
+
+            val target = MemoryBackupStorage()
+            val importProgress = mutableListOf<Pair<Int, Int>>()
+            val imported = DatabaseBackupManager(target).importZipFile(archiveFile) { processed, total ->
+                importProgress += processed to total
+            }
+            assertEquals(DatabaseImportResult(count, 0, 0, count, 0, count, 0), imported)
+            assertEquals(count, target.records.size)
+            assertEquals(count, target.snapshots.size)
+            assertEquals(count, target.rawRows.size)
+            assertEquals(0 to expectedTotal, importProgress.first())
+            assertEquals(expectedTotal to expectedTotal, importProgress.last())
+            assertTrue(importProgress.zipWithNext().all { (a, b) -> b.first >= a.first })
+
+            val secondImport = DatabaseBackupManager(target).importZipFile(archiveFile)
+            assertEquals(DatabaseImportResult(0, 0, count, 0, count, 0, count), secondImport)
+        } finally {
+            archiveFile.delete()
+        }
+    }
+
+    @Test
+    fun importZipFileRejectsInvalidArchiveAndInvalidSnapshotContentFormat() {
+        val dir = Files.createTempDirectory("backup_invalid").toFile()
+        val badFile = File(dir, "not_a_zip.zip").apply { writeText("not a zip") }
+        val corruptSnapZip = File(dir, "corrupt_snap.zip")
+        try {
+            val invalid = assertThrows(BackupException::class.java) {
+                DatabaseBackupManager(MemoryBackupStorage()).importZipFile(badFile)
+            }
+            assertEquals(BackupErrorReason.INVALID_ARCHIVE, invalid.reason)
+
+            val manifest = """{"format":"index_record_backup","version":1,"exportedAt":1,"appVersionName":"0.7.0","appVersionCode":1,"recordsCount":0,"snapshotsCount":1,"rawDataCount":0}"""
+            val badSnap = """{"version":1,"key":"k1","platform":"zhihu","identityId":"zhihu_answer_1","captureTime":1,"legacy":false,"recordJson":"{\"version\":1,\"contentFormat\":\"unknown\"}"}"""
+            ZipOutputStream(corruptSnapZip.outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("snapshots.jsonl"))
+                zip.write((badSnap + "\n").toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("manifest.json"))
+                zip.write(manifest.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            val target = MemoryBackupStorage()
+            val corrupt = assertThrows(BackupException::class.java) {
+                DatabaseBackupManager(target).importZipFile(corruptSnapZip)
+            }
+            assertEquals(BackupErrorReason.CORRUPT_DATA, corrupt.reason)
+            assertTrue(target.snapshots.isEmpty())
+        } finally {
+            badFile.delete()
+            corruptSnapZip.delete()
+            dir.deleteRecursively()
+        }
     }
 }

@@ -98,6 +98,7 @@ import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticBackendDisplay
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.filterPlatformLabel
@@ -939,7 +940,7 @@ private fun IndexingProgressSheetContent(
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingTextCount > 0 -> stringResource(R.string.search_pipeline_paused)
                 state.isModelInitializing && state.pendingTextCount > 0 -> stringResource(R.string.search_index_stage_loading_model)
-                state.isTextRunning -> semanticRunningSubtitle(state.activeBackend)
+                state.isTextRunning -> runningBackendSubtitle(state.activeBackend)
                 state.isSemanticWaitingForPolicy && state.pendingTextCount > 0 ->
                     semanticWaitingSubtitle(state.autoIndexMode)
                 state.pendingTextCount == 0 -> stringResource(R.string.search_pipeline_done)
@@ -987,7 +988,7 @@ private fun IndexingProgressSheetContent(
             statusSubtitle = when {
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingImageVecCount > 0 -> stringResource(R.string.search_pipeline_paused)
-                state.isImageVecRunning -> semanticRunningSubtitle(state.activeBackend)
+                state.isImageVecRunning -> runningBackendSubtitle(state.activeBackend)
                 state.isSemanticWaitingForPolicy && state.pendingImageVecCount > 0 ->
                     semanticWaitingSubtitle(state.autoIndexMode)
                 state.isWaitingForTextBeforeImageVec -> stringResource(R.string.search_pipeline_waiting_text)
@@ -1057,12 +1058,14 @@ private fun IndexingProgressSheetContent(
 }
 
 @Composable
-private fun semanticRunningSubtitle(activeBackend: String): String =
-    if (activeBackend.isNotBlank() && activeBackend != "UNINITIALIZED") {
-        stringResource(R.string.search_pipeline_running_backend, activeBackend)
+private fun runningBackendSubtitle(activeBackend: String): String {
+    val backend = SemanticBackendDisplay.normalizeResolvedBackend(activeBackend)
+    return if (backend != null) {
+        stringResource(R.string.search_pipeline_running_backend, backend)
     } else {
-        stringResource(R.string.search_pipeline_running_gpu)
+        stringResource(R.string.search_pipeline_running)
     }
+}
 
 @Composable
 private fun semanticWaitingSubtitle(mode: SemanticAutoIndexMode): String = when (mode) {

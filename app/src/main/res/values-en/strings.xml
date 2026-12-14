@@ -83,7 +83,7 @@
         name="search_pipeline_image_download"
     >Image Download &amp; OCR</string>
     <string name="search_pipeline_image_semantic">Image Semantic</string>
-    <string name="search_pipeline_running_gpu">Running on GPU…</string>
+    <string name="search_pipeline_running">Running inference…</string>
     <string
         name="search_pipeline_downloading_ocr"
     >Downloading &amp; running OCR…</string>
@@ -232,7 +232,7 @@
     <string name="settings_section_search">Search</string>
     <string
         name="settings_section_search_desc"
-    >Auto-index, image cache, filter memory, and result limit</string>
+    >Search indexing and image search cache</string>
     <string name="settings_search_auto_index">Auto-index</string>
     <string name="settings_search_auto_index_off">Off</string>
     <string name="settings_search_auto_index_on">On</string>
@@ -247,7 +247,8 @@
     <string name="settings_search_image_auto_index_wifi_only">Wi-Fi only</string>
     <string name="settings_search_image_auto_index_screen_off_wifi">Screen off &amp; Wi-Fi</string>
     <string name="settings_search_backend">Inference backend</string>
-    <string name="settings_search_backend_auto">Auto (GPU)</string>
+    <string name="settings_search_backend_auto">Auto</string>
+    <string name="settings_search_backend_auto_with_backend">Auto (%1$s)</string>
     <string name="settings_search_backend_cpu_only">CPU only</string>
     <string
         name="settings_search_image_cache_limit"
@@ -494,7 +495,7 @@
     <string name="data_export_title">Export database</string>
     <string
         name="data_export_desc"
-    >Export records and snapshots to a backup archive (.zip)</string>
+    >Export as a zip file for archiving</string>
     <string name="data_exporting">Exporting backup…</string>
     <string name="data_export_saving_file">Writing to selected file…</string>
     <string name="data_export_saving_progress">Writing: %1$s / %2$s (%3$d%%)</string>
@@ -502,15 +503,42 @@
     <string name="data_export_ready_message">Generated %1$s (%2$s). Choose where to save it.</string>
     <string name="data_export_choose_location">Choose location</string>
     <string name="data_export_discard">Discard</string>
+    <string name="data_export_markdown_title">Export as Markdown</string>
+    <string
+        name="data_export_markdown_desc"
+    >Generate an md file with YAML front matter for each item and package into a zip</string>
+    <string name="data_exporting_markdown">Packing Markdown archive…</string>
+    <string
+        name="data_export_markdown_success_title"
+    >Markdown export complete</string>
+    <string
+        name="data_export_markdown_success_message"
+    >Exported %1$d Markdown files (%2$d total, %3$d failed).</string>
+    <string name="data_export_delta_title">Export incremental backup</string>
+    <string
+        name="data_export_delta_desc"
+    >Only pack additions and changes since the last export; restore the latest full backup first</string>
+    <string name="data_exporting_archive">Exporting incremental backup…</string>
+    <string
+        name="data_export_delta_success_title"
+    >Incremental backup complete</string>
+    <string
+        name="data_export_delta_success_message"
+    >Records: %1$d, snapshots: %2$d (%3$d unchanged skipped).\nImport the latest full backup first before restoring this file.</string>
+    <string name="data_auto_backup_title">Auto-backup on launch</string>
+    <string
+        name="data_auto_backup_desc"
+    >Auto-save an incremental backup to app storage every 24h on launch</string>
     <string name="data_import_title">Import database</string>
     <string
         name="data_import_desc"
-    >Incrementally merge records and snapshots from a backup without overwriting local data</string>
+    >Import from a backup zip file</string>
     <string name="data_importing">Importing and merging…</string>
+    <string name="data_import_reading_progress">Reading: %1$s / %2$s (%3$d%%)</string>
     <string name="data_include_raw_title">Include pending raw payloads</string>
     <string
         name="data_include_raw_desc"
-    >Also export unparsed or retained raw HTTP payloads; backups may be significantly larger.</string>
+    >Export unparsed raw network responses</string>
     <string name="data_export_success_title">Export complete</string>
     <string
         name="data_export_success_message"

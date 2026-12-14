@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melonhu.indexrecord.BuildConfig
@@ -24,6 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -55,6 +58,11 @@ internal data class StagedExport(
     val payload: StagedExportPayload
 )
 
+internal enum class ImportStage {
+    COPYING,
+    IMPORTING
+}
+
 internal sealed interface DataBackupOperationState {
     object Idle : DataBackupOperationState
     data class Preparing(val kind: ExportKind, val progress: BackupProgress? = null) : DataBackupOperationState
@@ -64,7 +72,12 @@ internal sealed interface DataBackupOperationState {
         val copiedBytes: Long = 0L,
         val totalBytes: Long = 0L
     ) : DataBackupOperationState
-    object Importing : DataBackupOperationState
+    data class Importing(
+        val stage: ImportStage = ImportStage.COPYING,
+        val progress: BackupProgress? = null,
+        val copiedBytes: Long = 0L,
+        val totalBytes: Long = 0L
+    ) : DataBackupOperationState
     object Clearing : DataBackupOperationState
     data class ExportSuccess(val result: DatabaseExportResult) : DataBackupOperationState
     data class ImportSuccess(val result: DatabaseImportResult) : DataBackupOperationState
@@ -169,12 +182,14 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
                         val output = resolver.openOutputStream(uri)
                             ?: throw IOException("Unable to open target file")
                         output.use { dest ->
-                            copyFileWithProgress(staged.file, dest, staged.sizeBytes) { copied, total ->
-                                _operationState.value = DataBackupOperationState.Saving(
-                                    kind = staged.kind,
-                                    copiedBytes = copied,
-                                    totalBytes = total
-                                )
+                            staged.file.inputStream().use { src ->
+                                copyStreamWithProgress(src, dest, staged.sizeBytes) { copied, total ->
+                                    _operationState.value = DataBackupOperationState.Saving(
+                                        kind = staged.kind,
+                                        copiedBytes = copied,
+                                        totalBytes = total
+                                    )
+                                }
                             }
                         }
                         if (staged.payload is StagedExportPayload.Archive) {
@@ -258,9 +273,9 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    private fun copyFileWithProgress(
-        source: File,
-        dest: java.io.OutputStream,
+    private fun copyStreamWithProgress(
+        source: InputStream,
+        dest: OutputStream,
         totalBytes: Long,
         onProgress: (Long, Long) -> Unit
     ) {
@@ -268,22 +283,32 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         var copied = 0L
         var lastEmitAt = 0L
         var lastEmitBytes = -1L
-        source.inputStream().use { input ->
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                dest.write(buffer, 0, read)
-                copied += read
-                val now = System.currentTimeMillis()
-                if (copied >= totalBytes || copied - lastEmitBytes >= COPY_PROGRESS_STEP || now - lastEmitAt >= 120L) {
-                    lastEmitAt = now
-                    lastEmitBytes = copied
-                    onProgress(copied, totalBytes)
-                }
+        while (true) {
+            val read = source.read(buffer)
+            if (read < 0) break
+            dest.write(buffer, 0, read)
+            copied += read
+            val now = System.currentTimeMillis()
+            val isEnd = totalBytes > 0L && copied >= totalBytes
+            if (isEnd || copied - lastEmitBytes >= COPY_PROGRESS_STEP || now - lastEmitAt >= 120L) {
+                lastEmitAt = now
+                lastEmitBytes = copied
+                onProgress(copied, totalBytes)
             }
-            dest.flush()
         }
-        onProgress(copied, maxOf(totalBytes, copied))
+        dest.flush()
+        onProgress(copied, if (totalBytes > 0L) maxOf(totalBytes, copied) else copied)
+    }
+
+    private fun queryFileSize(uri: Uri): Long {
+        val resolver = getApplication<Application>().contentResolver
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use 0L
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index).coerceAtLeast(0L) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
     }
 
     private fun stagingDir(): File =
@@ -328,15 +353,40 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
 
     fun importFromUri(uri: Uri) {
         if (_operationState.value.isBusy) return
-        _operationState.value = DataBackupOperationState.Importing
+        val totalBytes = queryFileSize(uri)
+        _operationState.value = DataBackupOperationState.Importing(
+            stage = ImportStage.COPYING,
+            copiedBytes = 0L,
+            totalBytes = totalBytes
+        )
+        val reporter = throttledProgress {
+            DataBackupOperationState.Importing(stage = ImportStage.IMPORTING, progress = it)
+        }
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = getApplication<Application>().contentResolver
-                    manager.importZip {
-                        resolver.openInputStream(uri)
+                val dir = stagingDir()
+                cleanupDirectory(dir)
+                val tempFile = File(dir, "import_${System.nanoTime()}.zip")
+                try {
+                    runCatching {
+                        val resolver = getApplication<Application>().contentResolver
+                        val input = resolver.openInputStream(uri)
                             ?: throw IOException("Unable to open selected file")
+                        input.use { src ->
+                            tempFile.outputStream().use { dest ->
+                                copyStreamWithProgress(src, dest, totalBytes) { copied, total ->
+                                    _operationState.value = DataBackupOperationState.Importing(
+                                        stage = ImportStage.COPYING,
+                                        copiedBytes = copied,
+                                        totalBytes = total
+                                    )
+                                }
+                            }
+                        }
+                        manager.importZipFile(tempFile, onProgress = reporter)
                     }
+                } finally {
+                    runCatching { tempFile.delete() }
                 }
             }
             outcome.fold(
