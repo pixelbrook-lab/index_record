@@ -151,6 +151,15 @@
     <string name="settings_theme_color_mint_green">薄荷綠</string>
     <string name="settings_theme_color_cyan">天青色</string>
     <string name="settings_theme_color_ice_blue">冰藍色</string>
+    <string name="settings_app_icon">桌面圖示</string>
+    <string name="settings_app_icon_christmas_sphynx">聖誕斯芬克斯</string>
+    <string name="settings_app_icon_classic">經典修女服</string>
+    <string name="settings_app_icon_nt22r_dress">晚宴禮服</string>
+    <string name="settings_app_icon_komoe_pajamas">兔耳睡衣</string>
+    <string name="settings_app_icon_new_year_kimono">紫藍和服</string>
+    <string name="settings_app_icon_ot09_cheerleader">大霸星祭</string>
+    <string name="settings_app_icon_hint">切換後系統桌面通常會在 1–3 秒內自動重新整理，部分啟動器可能需要返回桌面後生效。</string>
+    <string name="settings_app_icon_applied">桌面圖示已更新，返回桌面後生效</string>
     <string name="settings_language">語言</string>
     <string name="settings_language_system">跟隨系統</string>
     <string name="settings_language_zh_cn">简体中文</string>

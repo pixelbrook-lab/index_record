@@ -13,6 +13,8 @@ import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.ui.theme.ThemeColor
 import com.melonhu.indexrecord.ui.theme.ThemeMode
+import com.melonhu.indexrecord.settings.AppIconManager
+import com.melonhu.indexrecord.settings.AppIconOption
 import com.melonhu.indexrecord.settings.AppLanguage
 import com.melonhu.indexrecord.settings.LocaleHelper
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
@@ -59,6 +61,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _themeColor = MutableStateFlow(loadThemeColor())
     val themeColor: StateFlow<ThemeColor> = _themeColor.asStateFlow()
+
+    private val _appIcon = MutableStateFlow(AppIconManager.currentIcon(application))
+    val appIcon: StateFlow<AppIconOption> = _appIcon.asStateFlow()
 
     private val _tweetRecordMode = MutableStateFlow(RecordSettings.tweetRecordMode)
     val tweetRecordMode: StateFlow<TweetRecordMode> = _tweetRecordMode.asStateFlow()
@@ -181,6 +186,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setThemeColor(color: ThemeColor) {
         prefs.edit().putString("theme_color", color.name).apply()
         _themeColor.value = color
+    }
+
+    fun setAppIcon(option: AppIconOption): Boolean {
+        val changed = AppIconManager.applyIcon(getApplication(), option)
+        _appIcon.value = AppIconManager.currentIcon(getApplication())
+        return changed
     }
 
     private fun loadThemeColor(): ThemeColor {
