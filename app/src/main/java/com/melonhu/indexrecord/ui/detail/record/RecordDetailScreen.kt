@@ -91,7 +91,7 @@ fun RecordDetailScreen(
                     if (detailRecord.platform == "zhihu" && detailRecord.recordType == "answer") {
                         val host = LocalContext.current as? android.app.Activity
                         IconButton(onClick = { if (host != null) AnswerShareActivity.launch(host, detailRecord) }) {
-                            Icon(Icons.Default.Share, contentDescription = "分享全文 PDF")
+                            Icon(Icons.Default.Share, contentDescription = "分享全文")
                         }
                     }
                     RecordHistoryAction(record)

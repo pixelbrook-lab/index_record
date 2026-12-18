@@ -64,4 +64,39 @@ class AnswerClipTest {
         assertEquals(1,clip.photos.size)
         assertTrue(runCatching{AnswerClip.bodyFromRecord(rec.copy(recordType="comment"))}.isFailure)
     }
+
+    @Test fun standaloneWebEscapesRawMarkupAndEmbedsPicturesInOrder(){
+        val image=kotlin.io.path.createTempFile("clip", ".image").toFile()
+        try{
+            val bytes=ByteArray(8801){ (it % 73).toByte() }
+            image.writeBytes(bytes)
+            val photo="https://pic1.zhimg.com/example"
+            val clip=AnswerClip("问答 <title>", "作者 & 甲", "https://www.zhihu.com/answer/1", listOf(
+                AnswerClip.Paragraph(listOf(AnswerClip.Run("开头<script>evil()</script>")),AnswerClip.Kind.TEXT),
+                AnswerClip.Photo(photo,"插图"),
+                AnswerClip.Paragraph(listOf(AnswerClip.Run("最后一段",true)),AnswerClip.Kind.TEXT)))
+            val out=java.io.ByteArrayOutputStream()
+            val counts=AnswerWeb.write(clip,mapOf(photo to image),out,{"image/png"},{_,_->null},{})
+            val html=out.toString("UTF-8")
+            assertTrue(html.contains("&lt;script&gt;"))
+            assertFalse(html.contains("<script>"))
+            assertFalse(html.contains("zhimg.com"))
+            assertFalse(html.contains("page-break"))
+            assertTrue(html.indexOf("开头")<html.indexOf("data:image/"))
+            assertTrue(html.indexOf("data:image/")<html.indexOf("最后一段"))
+            assertArrayEquals(bytes,java.util.Base64.getDecoder().decode(html.substringAfter("base64,").substringBefore('"')))
+            assertEquals(0,counts.missing)
+        }finally{image.delete()}
+    }
+
+    @Test fun missingPhotosAreVisibleAndMathHasAnOfflineFallback(){
+        val doc=AnswerClip("题目", "", "", listOf(AnswerClip.Photo("lost",""),
+            AnswerClip.Paragraph(listOf(AnswerClip.Run("a+b",math=true)),AnswerClip.Kind.EQUATION)))
+        val out=java.io.ByteArrayOutputStream()
+        val result=AnswerWeb.write(doc,emptyMap(),out,{null},{_,_->null},{})
+        assertEquals(1,result.missing)
+        assertEquals(1,result.mathFallbacks)
+        assertTrue(out.toString("UTF-8").contains("配图未能加载"))
+        assertTrue(out.toString("UTF-8").contains("a+b"))
+    }
 }

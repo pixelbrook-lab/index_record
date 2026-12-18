@@ -2,6 +2,14 @@ package com.melonhu.indexrecord.share
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import io.ratex.RaTeXEngine
+import io.ratex.RaTeXFontLoader
+import io.ratex.RaTeXRenderer
+import java.io.ByteArrayOutputStream
+import kotlin.math.ceil
 import android.text.TextUtils
 import android.util.Base64
 import android.util.Base64OutputStream
@@ -26,7 +34,7 @@ internal object AnswerFiles {
             .callTimeout(10,TimeUnit.SECONDS).retryOnConnectionFailure(false).build()
     }
 
-    data class Ready(val file:File, val clip:AnswerClip, val pdf:AnswerPdf.Result, val images:Map<String,File>)
+    data class Ready(val file:File, val clip:AnswerClip, val counts:AnswerWeb.Counts, val images:Map<String,File>)
 
     fun prune(context: Context) {
         val before=System.currentTimeMillis()-24*60*60*1000L
@@ -88,12 +96,14 @@ internal object AnswerFiles {
                         }}.awaitAll()
                     }
                 }
-                progress("按手机屏幕宽度排版…")
-                val file=File(root,clip.fileName)
-                val result=file.outputStream().buffered().use { stream->
-                    AnswerPdf(context).render(clip,images,stream){active.ensureActive()}
+                progress("生成连续网页…")
+                val file=File(root,clip.fileName.removeSuffix(".pdf")+".html")
+                val counts=file.outputStream().buffered().use { stream ->
+                    AnswerWeb.write(clip,images,stream,::mime,{ formula,block->equation(context,formula,block) }){
+                        active.ensureActive()
+                    }
                 }
-                Ready(file,clip,result,images)
+                Ready(file,clip,counts,images)
             } catch(t:Throwable) {
                 root.deleteRecursively()
                 photoRoot.deleteRecursively()
@@ -101,62 +111,78 @@ internal object AnswerFiles {
             }
         }
 
-    fun alternate(doc:Ready,fmt:String):File{
-        require(fmt=="html"||fmt=="md")
+    private fun mime(file:File):String? {
+        val meta=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        BitmapFactory.decodeFile(file.path,meta)
+        return meta.outMimeType
+    }
+
+    private fun equation(context:Context,formula:String,block:Boolean):AnswerWeb.FormulaImage? = runCatching {
+        require(formula.length in 1..4000)
+        RaTeXFontLoader.ensureLoaded(context)
+        val parsed=RaTeXEngine.parseBlocking(formula,block,Color.rgb(30,40,52))
+        val renderer=RaTeXRenderer(parsed,if(block)56f else 48f){name->RaTeXFontLoader.getTypeface(name)}
+        val width=ceil(renderer.widthPx).toInt()+10
+        val height=ceil(renderer.totalHeightPx).toInt()+8
+        require(width in 11..3500 && height in 9..1300 && width*height<2_500_000)
+        val bitmap=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888)
+        try{
+            val canvas=Canvas(bitmap)
+            canvas.drawColor(Color.WHITE)
+            canvas.translate(5f,4f)
+            renderer.draw(canvas)
+            val bytes=ByteArrayOutputStream()
+            check(bitmap.compress(Bitmap.CompressFormat.PNG,100,bytes))
+            AnswerWeb.FormulaImage(bytes.toByteArray(),(width/3).coerceAtLeast(2))
+        }finally{bitmap.recycle()}
+    }.getOrNull()
+
+    suspend fun alternate(context:Context,doc:Ready,fmt:String):File=withContext(Dispatchers.IO){
+        require(fmt=="pdf"||fmt=="md")
         val file=File(doc.file.parentFile,doc.file.nameWithoutExtension+"."+fmt)
-        if(file.isFile)return file
+        if(file.isFile)return@withContext file
         val tmp=File(file.parentFile,".$fmt.tmp")
+        val active=currentCoroutineContext()
         tmp.outputStream().buffered().use { out->
-            fun emit(text:String){out.write(text.toByteArray())}
-            fun esc(text:String)=TextUtils.htmlEncode(text)
-            val html=fmt=="html"
-            val item=doc.clip
-            if(html) emit("""<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline'"><title>${esc(item.title)}</title><style>body{max-width:680px;margin:0 auto;padding:6vw;color:#1f2d40;font:17px/1.85 system-ui,sans-serif;overflow-wrap:anywhere}h1,h2{line-height:1.42}p,pre,blockquote{white-space:pre-wrap}blockquote,pre{margin:1em 0;padding:12px 15px;background:#eef4fa;border-left:3px solid #285a94}small{color:#315787}img{display:block;max-width:100%;margin:14px auto}</style><body><small>知乎回答 · 小茵摘录</small><h1>${esc(item.title)}</h1><b>${esc(item.author)}</b>""")
-            else emit("# ${item.title}\n\n${item.author}\n\n")
-            for(part in item.blocks){
-                when(part){
-                    is AnswerClip.Paragraph -> {
-                        val tag=when(part.kind){
-                            AnswerClip.Kind.HEADING->"h2"
-                            AnswerClip.Kind.CODE->"pre"
-                            AnswerClip.Kind.QUOTE->"blockquote"
-                            else->"p"
-                        }
-                        val start=when(tag){"h2"->"## ";"pre"->"```\n";"blockquote"->"> ";else->""}
-                        emit(if(html)"<$tag>" else start)
-                        for(r in part.runs){
-                            val content=esc(r.value)
-                            emit(when {
-                                r.bold && html->"<strong>$content</strong>"
-                                r.bold->"**$content**"
-                                r.math && !html->"\$"+r.value+"\$"
-                                else->content
+            if(fmt=="pdf"){
+                AnswerPdf(context).render(doc.clip,doc.images,out){active.ensureActive()}
+            }else{
+                fun emit(text:String){out.write(text.toByteArray())}
+                val item=doc.clip
+                emit("# "+TextUtils.htmlEncode(item.title)+"\n\n"+TextUtils.htmlEncode(item.author)+"\n\n")
+                for(part in item.blocks){
+                    active.ensureActive()
+                    when(part){
+                        is AnswerClip.Paragraph->{
+                            val code=part.kind==AnswerClip.Kind.CODE
+                            emit(when(part.kind){
+                                AnswerClip.Kind.HEADING->"## "
+                                AnswerClip.Kind.CODE->"```\n"
+                                AnswerClip.Kind.QUOTE->"> "
+                                else->""
                             })
+                            for(r in part.runs){
+                                val text=if(code)r.value else TextUtils.htmlEncode(r.value)
+                                emit(when{r.math->"\$"+r.value+"\$";r.bold->"**$text**";else->text})
+                            }
+                            if(code)emit("\n```")
+                            emit("\n\n")
                         }
-                        emit(if(html)"</$tag>" else if(tag=="pre")"\n```\n\n" else "\n\n")
+                        is AnswerClip.Photo->{
+                            val raw=doc.images[part.url]
+                            if(raw!=null){
+                                emit("![配图](data:"+mime(raw)+";base64,")
+                                Base64OutputStream(out,Base64.NO_CLOSE or Base64.NO_WRAP).use{enc->raw.inputStream().use{it.copyTo(enc)}}
+                                emit(")\n\n")
+                            }else emit("〔配图未能加载〕\n\n")
+                        }
+                        AnswerClip.Rule->emit("\n---\n")
                     }
-                    is AnswerClip.Photo->{
-                        val raw=doc.images[part.url]
-                        if(html && raw!=null){
-                            val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                            BitmapFactory.decodeFile(raw.path,options)
-                            emit("<img alt=\"${esc(part.caption)}\" src=\"data:${options.outMimeType};base64,")
-                            Base64OutputStream(out,Base64.NO_CLOSE or Base64.NO_WRAP).use{stream->raw.inputStream().use{it.copyTo(stream)}}
-                            emit("\">")
-                        }else if(!html && raw!=null){
-                            val data=Base64.encodeToString(raw.readBytes(),Base64.NO_WRAP)
-                            val mime=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                            BitmapFactory.decodeFile(raw.path,mime)
-                            emit("![配图](data:${mime.outMimeType};base64,$data)\n\n")
-                        }else emit("〔配图未能加载〕\n\n")
-                    }
-                    AnswerClip.Rule->emit(if(html)"<hr>" else "\n---\n")
                 }
+                if(item.source.isNotBlank())emit("原文　"+item.source+"\n")
             }
-            if(item.source.isNotBlank())emit(if(html)"<p><small>原文　${esc(item.source)}</small></p>" else "\n原文　${item.source}\n")
-            if(html)emit("</body></html>")
         }
         check(tmp.renameTo(file))
-        return file
+        file
     }
 }

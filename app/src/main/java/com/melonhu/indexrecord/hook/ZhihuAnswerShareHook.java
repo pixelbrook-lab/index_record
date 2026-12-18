@@ -82,9 +82,9 @@ public final class ZhihuAnswerShareHook {
             FrameLayout frame=(FrameLayout)root;
             float d=a.getResources().getDisplayMetrics().density;
             TextView chip=new TextView(dialog.getContext());
-            chip.setText("分享全文 PDF");
+            chip.setText("分享全文");
             chip.setTag(MARK);
-            chip.setContentDescription("小茵 · 分享全文 PDF");
+            chip.setContentDescription("小茵 · 分享全文");
             chip.setGravity(Gravity.CENTER);
             chip.setTextSize(13);
             chip.setTypeface(Typeface.DEFAULT_BOLD);
@@ -146,7 +146,7 @@ public final class ZhihuAnswerShareHook {
     }
 
     private static void fail(TextView button,String msg) {
-        button.setEnabled(true);button.setText("分享全文 PDF");
+        button.setEnabled(true);button.setText("分享全文");
         Toast.makeText(button.getContext(),msg,Toast.LENGTH_LONG).show();
     }
 

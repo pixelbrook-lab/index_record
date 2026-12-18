@@ -3,21 +3,20 @@ package com.melonhu.indexrecord.share
 import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
-import android.graphics.Bitmap
-import android.graphics.pdf.PdfRenderer
 import android.os.Bundle
-import android.os.ParcelFileDescriptor
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import androidx.compose.ui.viewinterop.AndroidView
+import java.io.ByteArrayInputStream
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -27,9 +26,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,13 +42,13 @@ class AnswerShareActivity:ComponentActivity(){
     private var failure by mutableStateOf(false)
     private var busy by mutableStateOf(false)
     private var generation:Job?=null
-    private val saveFile=registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")){uri->
+    private val saveFile=registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")){uri->
         val source=result?.file
         if(source!=null && uri!=null)lifecycleScope.launch {
             val ok=withContext(Dispatchers.IO){runCatching{
                 checkNotNull(contentResolver.openOutputStream(uri)).use{dest->source.inputStream().use{it.copyTo(dest)}}
             }.isSuccess}
-            tip(if(ok)"PDF 已保存" else "保存失败，请换一个目录")
+            tip(if(ok)"离线网页已保存" else "保存失败，请换一个目录")
         }
     }
 
@@ -100,7 +96,7 @@ class AnswerShareActivity:ComponentActivity(){
         busy=true
         lifecycleScope.launch{
             try{
-                val file=if(fmt=="pdf")ready.file else withContext(Dispatchers.IO){AnswerFiles.alternate(ready,fmt)}
+                val file=if(fmt=="html")ready.file else AnswerFiles.alternate(applicationContext,ready,fmt)
                 val uri=FileProvider.getUriForFile(this@AnswerShareActivity,"$packageName.fileprovider",file)
                 val type=when(fmt){"pdf"->"application/pdf";"html"->"text/html";else->"text/markdown"}
                 val send=Intent(Intent.ACTION_SEND).apply{
@@ -127,15 +123,15 @@ class AnswerShareActivity:ComponentActivity(){
                 verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick=::finish){Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回知乎",tint=ink)}
                 Column(Modifier.weight(1f)){
-                    Text("小茵 · 全文预览",fontSize=17.sp,color=ink,fontWeight=FontWeight.SemiBold)
-                    Text(if(data==null)"仅在手机上排版" else "PDF  ·  ${data.pdf.pages} 页  ·  ${Formatter.formatShortFileSize(this@AnswerShareActivity,data.file.length())}",
+                    Text("小茵 · 网页预览",fontSize=17.sp,color=ink,fontWeight=FontWeight.SemiBold)
+                    Text(if(data==null)"仅在手机上排版" else "离线 HTML  ·  ${Formatter.formatShortFileSize(this@AnswerShareActivity,data.file.length())}",
                         fontSize=12.sp,color=Color(0xff586980))
                 }
                 Box{
                     IconButton(enabled=data!=null&&!busy,onClick={more=true}){Icon(Icons.Default.MoreVert,"更多格式",tint=ink)}
                     DropdownMenu(expanded=more,onDismissRequest={more=false}){
-                        DropdownMenuItem(text={Text("保存 PDF 到手机")},onClick={more=false;data?.let{saveFile.launch(it.file.name)}})
-                        DropdownMenuItem(text={Text("分享单文件 HTML")},onClick={more=false;share("html")})
+                        DropdownMenuItem(text={Text("保存网页到手机")},onClick={more=false;data?.let{saveFile.launch(it.file.name)}})
+                        DropdownMenuItem(text={Text("分享 PDF 文件")},onClick={more=false;share("pdf")})
                         DropdownMenuItem(text={Text("分享 Markdown 文件")},onClick={more=false;share("md")})
                         if(data?.clip?.photos?.isNotEmpty()==true)
                             DropdownMenuItem(text={Text("重新加载配图")},onClick={more=false;generate(true)})
@@ -153,30 +149,26 @@ class AnswerShareActivity:ComponentActivity(){
                         TextButton(onClick={generate(false)}){Text("仅排正文")}
                 }
             }else{
-                if(data.pdf.missing>0 || data.pdf.mathFallbacks>0){
+                if(data.counts.missing>0 || data.counts.mathFallbacks>0){
                     val warnings=listOfNotNull(
-                        if(data.pdf.missing>0)"${data.pdf.missing} 张配图未加载" else null,
-                        if(data.pdf.mathFallbacks>0)"${data.pdf.mathFallbacks} 处公式保留原文" else null
+                        if(data.counts.missing>0)"${data.counts.missing} 张配图未加载" else null,
+                        if(data.counts.mathFallbacks>0)"${data.counts.mathFallbacks} 处公式保留原文" else null
                     )
                     Text(warnings.joinToString(" · "),Modifier.fillMaxWidth().background(Color(0xfffff3d7)).padding(12.dp,7.dp),
                         fontSize=13.sp,color=Color(0xff805400))
                 }
-                val scroll=rememberLazyListState()
-                LazyColumn(modifier=Modifier.weight(1f).fillMaxWidth(),state=scroll,
-                    contentPadding=PaddingValues(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-                    items(data.pdf.pages,key={it}){i->PdfPage(data.file,i)}
-                }
+                key(data.file.path) { WebArticle(data.file,Modifier.weight(1f).fillMaxWidth()) }
                 Column(Modifier.background(Color.White).fillMaxWidth().padding(16.dp,10.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                         Column(Modifier.weight(1f)){
                             Text(data.clip.title, maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp,fontWeight=FontWeight.Medium,color=ink)
-                            Text("${data.clip.characters} 字 · ${data.clip.photos.size-data.pdf.missing} 张图 · 不含评论",
+                            Text("${data.clip.characters} 字 · ${data.clip.photos.size-data.counts.missing} 张图 · 不含评论",
                                 fontSize=12.sp,color=Color(0xff586980))
                         }
-                        Button(onClick={share("pdf")},enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=blue)){
+                        Button(onClick={share("html")},enabled=!busy,colors=ButtonDefaults.buttonColors(containerColor=blue)){
                             Icon(Icons.Default.Share,null,Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text(if(busy)"准备中…" else "分享 PDF")
+                            Text(if(busy)"准备中…" else "分享网页")
                         }
                     }
                 }
@@ -184,26 +176,41 @@ class AnswerShareActivity:ComponentActivity(){
         }
     }
 
-    @Composable private fun PdfPage(file:File,page:Int){
-        val bitmap by produceState<Bitmap?>(null,file,page){
-            value=withContext(Dispatchers.IO){
-                runCatching {
-                    PdfRenderer(ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)).use{renderer->
-                        renderer.openPage(page).use { sheet->
-                            val bmp=Bitmap.createBitmap(858,1496,Bitmap.Config.ARGB_8888)
-                            bmp.eraseColor(android.graphics.Color.WHITE)
-                            sheet.render(bmp,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            bmp
+    /** Preview exactly the bytes shared with the recipient, with no scripting or network requests. */
+    @Composable private fun WebArticle(file:File,modifier:Modifier){
+        AndroidView(
+            modifier=modifier,
+            factory={ctx->
+                WebView(ctx).apply {
+                    val local="https://appassets.androidplatform.net/answer/index.html"
+                    settings.javaScriptEnabled=false
+                    settings.allowFileAccess=false
+                    settings.allowContentAccess=false
+                    settings.domStorageEnabled=false
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls=true
+                    settings.displayZoomControls=false
+                    settings.cacheMode=android.webkit.WebSettings.LOAD_NO_CACHE
+                    webViewClient=object:WebViewClient(){
+                        override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse{
+                            if(request.isForMainFrame && request.url.toString()==local){
+                                return WebResourceResponse("text/html","utf-8",200,"OK",
+                                    mapOf("Cache-Control" to "no-store"),file.inputStream().buffered())
+                            }
+                            return WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(byteArrayOf()))
+                        }
+                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
+                            if(request.hasGesture() && request.url.scheme=="https" && request.url.host=="www.zhihu.com"){
+                                runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,request.url).setPackage("com.zhihu.android"))}
+                            }
+                            return true
                         }
                     }
-                }.getOrNull()
-            }
-        }
-        Box(Modifier.fillMaxWidth().aspectRatio(390f/680f).background(Color.White),contentAlignment=Alignment.Center){
-            val image=bitmap
-            if(image!=null)Image(image.asImageBitmap(),"第 ${page+1} 页",Modifier.fillMaxSize(),contentScale=ContentScale.FillWidth)
-            else Text("第 ${page+1} 页",color=Color.Gray)
-        }
+                    loadUrl(local)
+                }
+            },
+            onRelease={web->web.stopLoading();web.destroy()}
+        )
     }
 
     companion object {

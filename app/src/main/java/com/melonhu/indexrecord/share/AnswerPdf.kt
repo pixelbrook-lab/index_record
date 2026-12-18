@@ -203,8 +203,10 @@ internal class AnswerPdf(private val context: Context) {
             val idealWidth = min(width.toFloat(),bitmap.width.toFloat())
             val ratio = bitmap.height.toFloat()/bitmap.width
             val fullHeight=idealWidth*ratio
-            val scale=if(fullHeight<=maxHeight*1.22f)min(idealWidth/bitmap.width,(maxHeight-4)/bitmap.height)
+            val baseScale=if(fullHeight<=maxHeight*1.22f)min(idealWidth/bitmap.width,(maxHeight-4)/bitmap.height)
                 else idealWidth/bitmap.width
+            val fit=(bottom-y-1)/bitmap.height
+            val scale=if(fullHeight<=maxHeight*1.22f && fit>=baseScale*.76f)min(baseScale,fit) else baseScale
             val dw=bitmap.width*scale
             val dx=left+(width-dw)/2
             if(fullHeight<=maxHeight*1.22f)room(bitmap.height*scale)
