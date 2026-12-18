@@ -32,6 +32,9 @@ public class ZhihuHook implements PlatformHook {
             );
             return;
         }
+        if (HOST_APP.equals(context.getProcessName())) {
+            ZhihuAnswerShareHook.install(context);
+        }
         context.onApplicationAttach(attachedContext -> {
             HookCaptureClient client = context.getCaptureClient();
             if (client != null) {

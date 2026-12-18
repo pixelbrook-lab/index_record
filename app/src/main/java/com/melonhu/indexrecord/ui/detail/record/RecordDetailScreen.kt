@@ -19,6 +19,12 @@ import androidx.compose.material3.Scaffold
 
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalContext
+import com.melonhu.indexrecord.share.AnswerShareActivity
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 
@@ -82,6 +88,12 @@ fun RecordDetailScreen(
                 title = recordDetailTitle(detailRecord),
                 onBack = onBack,
                 actions = {
+                    if (detailRecord.platform == "zhihu" && detailRecord.recordType == "answer") {
+                        val host = LocalContext.current as? android.app.Activity
+                        IconButton(onClick = { if (host != null) AnswerShareActivity.launch(host, detailRecord) }) {
+                            Icon(Icons.Default.Share, contentDescription = "分享全文 PDF")
+                        }
+                    }
                     RecordHistoryAction(record)
                     SourceLinkAction(sourceLink, detailRecord.platform)
                 }
