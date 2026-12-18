@@ -1,0 +1,1001 @@
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import hashlib
+import json
+import os
+import queue
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, TypeVar
+
+from app.services.content_render import (
+    KNOWN_CONTENT_FORMATS,
+    extract_image_urls,
+    extract_plain_text,
+    is_primary_record,
+    is_s1_emoticon_url,
+    url_match_candidates,
+)
+
+T = TypeVar("T")
+
+KNOWN_RECORD_WIRE_KEYS = frozenset(
+    {
+        "version",
+        "id",
+        "platform",
+        "recordType",
+        "record_type",
+        "sourceApp",
+        "source_app",
+        "platformId",
+        "platform_id",
+        "title",
+        "content",
+        "authorId",
+        "author_id",
+        "authorName",
+        "author_name",
+        "authorAvatar",
+        "author_avatar",
+        "sourceUrl",
+        "source_url",
+        "parentId",
+        "parent_id",
+        "publishTime",
+        "publish_time",
+        "captureTime",
+        "capture_time",
+        "extraMetadata",
+        "extra_metadata",
+        "contentFormat",
+        "content_format",
+    }
+)
+
+KNOWN_SNAPSHOT_WIRE_KEYS = frozenset(
+    {
+        "version",
+        "id",
+        "key",
+        "platform",
+        "identityId",
+        "identity_id",
+        "captureTime",
+        "capture_time",
+        "legacy",
+        "recordJson",
+        "record_json",
+    }
+)
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _sha256_str(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _configure_conn(conn: sqlite3.Connection) -> sqlite3.Connection:
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    conn.execute("PRAGMA temp_store=MEMORY;")
+    return conn
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    platform TEXT NOT NULL,
+    platform_id TEXT NOT NULL,
+    record_type TEXT NOT NULL DEFAULT '',
+    source_app TEXT,
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    content_format TEXT NOT NULL DEFAULT 'plain_text',
+    author_id TEXT NOT NULL DEFAULT '',
+    author_name TEXT NOT NULL DEFAULT '',
+    author_avatar TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    parent_id TEXT NOT NULL DEFAULT '',
+    publish_time INTEGER NOT NULL DEFAULT 0,
+    capture_time INTEGER NOT NULL DEFAULT 0,
+    extra_metadata TEXT NOT NULL DEFAULT '{}',
+    extra_fields_json TEXT NOT NULL DEFAULT '{}',
+    plain_text TEXT NOT NULL DEFAULT '',
+    image_count INTEGER NOT NULL DEFAULT 0,
+    is_primary INTEGER NOT NULL DEFAULT 1,
+    is_starred INTEGER NOT NULL DEFAULT 0,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    client_record_id INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(platform, platform_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_records_capture_time ON records(capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_publish_time ON records(publish_time DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_records_platform_capture ON records(platform, capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_parent ON records(platform, parent_id);
+CREATE INDEX IF NOT EXISTS idx_records_primary_capture ON records(is_primary, capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_starred ON records(is_starred, capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_author_capture ON records(author_name, capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_images_capture ON records(image_count DESC, capture_time DESC);
+
+CREATE TABLE IF NOT EXISTS snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    snap_key TEXT NOT NULL UNIQUE,
+    platform TEXT NOT NULL,
+    identity_id TEXT NOT NULL,
+    capture_time INTEGER NOT NULL DEFAULT 0,
+    legacy INTEGER NOT NULL DEFAULT 0,
+    record_json TEXT NOT NULL,
+    extra_fields_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_snapshots_identity ON snapshots(platform, identity_id, capture_time DESC);
+
+CREATE TABLE IF NOT EXISTS media_map (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    url TEXT NOT NULL UNIQUE,
+    url_hash TEXT NOT NULL,
+    sha256 TEXT NOT NULL DEFAULT '',
+    ext TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    thumb_ready INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    ocr_status TEXT NOT NULL DEFAULT 'PENDING',
+    ocr_text TEXT NOT NULL DEFAULT '',
+    vision_status TEXT NOT NULL DEFAULT 'PENDING',
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    next_retry_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_status ON media_map(status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_media_ocr_status ON media_map(ocr_status);
+CREATE INDEX IF NOT EXISTS idx_media_vision_status ON media_map(vision_status);
+CREATE INDEX IF NOT EXISTS idx_media_sha256 ON media_map(sha256);
+
+CREATE TABLE IF NOT EXISTS record_media (
+    record_id INTEGER NOT NULL,
+    media_id INTEGER NOT NULL,
+    position INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(record_id, media_id),
+    FOREIGN KEY(record_id) REFERENCES records(id) ON DELETE CASCADE,
+    FOREIGN KEY(media_id) REFERENCES media_map(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_record_media_media ON record_media(media_id);
+
+CREATE TABLE IF NOT EXISTS vector_status (
+    record_id INTEGER PRIMARY KEY,
+    text_fingerprint TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'PENDING',
+    chunk_count INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY(record_id) REFERENCES records(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_vector_status_state ON vector_status(status);
+
+CREATE TABLE IF NOT EXISTS sync_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_name TEXT NOT NULL DEFAULT '',
+    protocol_version INTEGER NOT NULL DEFAULT 1,
+    records_received INTEGER NOT NULL DEFAULT 0,
+    records_inserted INTEGER NOT NULL DEFAULT 0,
+    records_merged INTEGER NOT NULL DEFAULT 0,
+    snapshots_inserted INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    token_prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL,
+    last_used_at INTEGER NOT NULL DEFAULT 0,
+    revoked_at INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def _normalize_record_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    platform = str(raw.get("platform") or "").strip()
+    platform_id = str(raw.get("platformId") if raw.get("platformId") is not None else raw.get("platform_id") or "").strip()
+    if not platform or not platform_id:
+        raise ValueError("记录缺少必需字段 platform 或 platformId")
+
+    record_type = str(raw.get("recordType") if raw.get("recordType") is not None else raw.get("record_type") or "").strip()
+    source_app = raw.get("sourceApp") if "sourceApp" in raw else raw.get("source_app")
+    if source_app is not None:
+        source_app = str(source_app)
+    title = str(raw.get("title") or "")
+    content = str(raw.get("content") or "")
+    author_id = str(raw.get("authorId") if raw.get("authorId") is not None else raw.get("author_id") or "")
+    author_name = str(raw.get("authorName") if raw.get("authorName") is not None else raw.get("author_name") or "")
+    author_avatar = str(raw.get("authorAvatar") if raw.get("authorAvatar") is not None else raw.get("author_avatar") or "")
+    source_url = str(raw.get("sourceUrl") if raw.get("sourceUrl") is not None else raw.get("source_url") or "")
+    parent_id = str(raw.get("parentId") if raw.get("parentId") is not None else raw.get("parent_id") or "")
+    publish_time = int(raw.get("publishTime") if raw.get("publishTime") is not None else raw.get("publish_time") or 0)
+    capture_time = int(raw.get("captureTime") if raw.get("captureTime") is not None else raw.get("capture_time") or _now_ms())
+    extra_metadata = raw.get("extraMetadata") if "extraMetadata" in raw else raw.get("extra_metadata")
+    if isinstance(extra_metadata, (dict, list)):
+        extra_metadata_str = json.dumps(extra_metadata, ensure_ascii=False)
+    else:
+        extra_metadata_str = str(extra_metadata or "{}")
+
+    content_format = str(
+        raw.get("contentFormat") if raw.get("contentFormat") is not None else raw.get("content_format") or "plain_text"
+    ).strip()
+    if content_format not in KNOWN_CONTENT_FORMATS:
+        # Preserve original wire value inside extra_fields while keeping rendering safe
+        unknown_fmt = content_format
+        content_format = "plain_text"
+    else:
+        unknown_fmt = None
+
+    extra_fields = {k: v for k, v in raw.items() if k not in KNOWN_RECORD_WIRE_KEYS}
+    if unknown_fmt:
+        extra_fields["_original_content_format"] = unknown_fmt
+
+    plain_text = extract_plain_text(content, content_format)
+    image_urls = extract_image_urls(content, content_format, extra_metadata_str)
+
+    return {
+        "client_record_id": int(raw.get("id") or 0),
+        "platform": platform,
+        "platform_id": platform_id,
+        "record_type": record_type,
+        "source_app": source_app,
+        "title": title,
+        "content": content,
+        "content_format": content_format,
+        "author_id": author_id,
+        "author_name": author_name,
+        "author_avatar": author_avatar,
+        "source_url": source_url,
+        "parent_id": parent_id,
+        "publish_time": publish_time,
+        "capture_time": capture_time,
+        "extra_metadata": extra_metadata_str,
+        "extra_fields_json": json.dumps(extra_fields, ensure_ascii=False),
+        "plain_text": plain_text,
+        "image_urls": image_urls,
+        "is_primary": 1 if is_primary_record(platform, record_type) else 0,
+    }
+
+
+def _normalize_snapshot_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    snap_key = str(raw.get("key") or raw.get("snap_key") or "").strip()
+    platform = str(raw.get("platform") or "").strip()
+    identity_id = str(raw.get("identityId") if raw.get("identityId") is not None else raw.get("identity_id") or "").strip()
+    record_json = raw.get("recordJson") if "recordJson" in raw else raw.get("record_json")
+    if isinstance(record_json, dict):
+        record_json = json.dumps(record_json, ensure_ascii=False)
+    record_json = str(record_json or "")
+    if not snap_key or not platform or not identity_id or not record_json:
+        raise ValueError("快照缺少必需字段 key/platform/identityId/recordJson")
+    capture_time = int(raw.get("captureTime") if raw.get("captureTime") is not None else raw.get("capture_time") or 0)
+    legacy = 1 if bool(raw.get("legacy", False)) else 0
+    extra_fields = {k: v for k, v in raw.items() if k not in KNOWN_SNAPSHOT_WIRE_KEYS}
+    return {
+        "snap_key": snap_key,
+        "platform": platform,
+        "identity_id": identity_id,
+        "capture_time": capture_time,
+        "legacy": legacy,
+        "record_json": record_json,
+        "extra_fields_json": json.dumps(extra_fields, ensure_ascii=False),
+    }
+
+
+def _merge_json_dicts(older_json: str, newer_json: str) -> str:
+    try:
+        older = json.loads(older_json) if older_json else {}
+    except Exception:
+        older = {}
+    try:
+        newer = json.loads(newer_json) if newer_json else {}
+    except Exception:
+        newer = {}
+    if not isinstance(older, dict) or not isinstance(newer, dict):
+        return newer_json or older_json or "{}"
+    merged = dict(older)
+    for k, v in newer.items():
+        if v is not None and v != "":
+            merged[k] = v
+        elif k not in merged:
+            merged[k] = v
+    return json.dumps(merged, ensure_ascii=False)
+
+
+class ArchiveDB:
+    """
+    Authoritative SQLite store using WAL + Single-Writer Queue so concurrent sync pushes,
+    background OCR/media/vector workers, and web reads never contend for write locks.
+    """
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path.resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._write_queue: queue.Queue[tuple[Callable[[sqlite3.Connection], Any], concurrent.futures.Future] | None] = (
+            queue.Queue()
+        )
+        self._closed = False
+        self._local = threading.local()
+        self._read_conns: list[sqlite3.Connection] = []
+        self._read_conns_lock = threading.Lock()
+        self._platform_stats_lock = threading.Lock()
+        self._platform_stats_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._writer_ready = threading.Event()
+        self._writer_init_error: BaseException | None = None
+        self._writer_thread = threading.Thread(target=self._writer_loop, name="archive-sqlite-writer", daemon=True)
+        self._writer_thread.start()
+        self._writer_ready.wait()
+        if self._writer_init_error is not None:
+            raise self._writer_init_error
+
+    def _writer_loop(self) -> None:
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = _configure_conn(sqlite3.connect(str(self.db_path), check_same_thread=True))
+            conn.executescript(SCHEMA_SQL)
+            conn.commit()
+        except BaseException as exc:
+            self._writer_init_error = exc
+            self._writer_ready.set()
+            return
+        self._writer_ready.set()
+
+        try:
+            while True:
+                item = self._write_queue.get()
+                if item is None:
+                    break
+                fn, fut = item
+                if fut.cancelled():
+                    continue
+                try:
+                    result = fn(conn)
+                    conn.commit()
+                    fut.set_result(result)
+                except BaseException as exc:
+                    try:
+                        conn.rollback()
+                    except Exception:
+                        pass
+                    fut.set_exception(exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE);")
+                except Exception:
+                    pass
+                conn.close()
+
+    def _get_read_conn(self) -> sqlite3.Connection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None:
+            # Each thread gets its own dedicated read connection, while check_same_thread=False
+            # lets shutdown close() cleanly release all thread-local connections without leaking handles.
+            conn = _configure_conn(sqlite3.connect(str(self.db_path), check_same_thread=False))
+            self._local.conn = conn
+            with self._read_conns_lock:
+                self._read_conns.append(conn)
+        return conn
+
+    def _reset_read_conn(self) -> sqlite3.Connection:
+        old = getattr(self._local, "conn", None)
+        if old is not None:
+            with self._read_conns_lock:
+                try:
+                    self._read_conns.remove(old)
+                except ValueError:
+                    pass
+            try:
+                old.close()
+            except Exception:
+                pass
+            self._local.conn = None
+        return self._get_read_conn()
+
+    def read(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        conn = self._get_read_conn()
+        try:
+            return fn(conn)
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if "disk i/o" in msg or "malformed" in msg or "unable to open" in msg or "readonly" in msg:
+                # Auto-heal stale mmap/-shm handles (e.g. after external WAL checkpoint or ZFS snapshot)
+                fresh = self._reset_read_conn()
+                return fn(fresh)
+            raise
+
+    def write(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        if self._closed:
+            raise RuntimeError("ArchiveDB already closed")
+        fut: concurrent.futures.Future[T] = concurrent.futures.Future()
+        self._write_queue.put((fn, fut))
+        return fut.result()
+
+    async def write_async(self, fn: Callable[[sqlite3.Connection], T]) -> T:
+        if self._closed:
+            raise RuntimeError("ArchiveDB already closed")
+        fut: concurrent.futures.Future[T] = concurrent.futures.Future()
+        self._write_queue.put((fn, fut))
+        return await asyncio.wrap_future(fut)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._write_queue.put(None)
+        self._writer_thread.join(timeout=10.0)
+        with self._read_conns_lock:
+            for conn in self._read_conns:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._read_conns.clear()
+
+    def upsert_batch(
+        self,
+        records: list[dict[str, Any]],
+        snapshots: list[dict[str, Any]],
+        *,
+        device_name: str = "",
+        protocol_version: int = 1,
+        fsync_wal: bool = True,
+    ) -> dict[str, Any]:
+        """
+        Two-phase ACK authoritative ingestion:
+        - Idempotent on (platform, platform_id) and snap_key
+        - Returns acked keys strictly AFTER transaction commit & fsync
+        """
+        norm_records: list[dict[str, Any]] = []
+        rejected_records: list[dict[str, Any]] = []
+        for idx, r in enumerate(records):
+            try:
+                norm_records.append(_normalize_record_payload(r))
+            except Exception as exc:
+                rejected_records.append({"index": idx, "error": str(exc)})
+
+        norm_snapshots: list[dict[str, Any]] = []
+        rejected_snapshots: list[dict[str, Any]] = []
+        for idx, s in enumerate(snapshots):
+            try:
+                norm_snapshots.append(_normalize_snapshot_payload(s))
+            except Exception as exc:
+                rejected_snapshots.append({"index": idx, "error": str(exc)})
+
+        def _tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            now = _now_ms()
+            inserted = 0
+            merged = 0
+            unchanged = 0
+            acked_record_keys: list[str] = []
+            touched_records: list[dict[str, Any]] = []
+            new_media_ids: list[int] = []
+
+            for rec in norm_records:
+                row = conn.execute(
+                    "SELECT * FROM records WHERE platform = ? AND platform_id = ?",
+                    (rec["platform"], rec["platform_id"]),
+                ).fetchone()
+
+                if row is None:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO records (
+                            platform, platform_id, record_type, source_app, title, content,
+                            content_format, author_id, author_name, author_avatar, source_url,
+                            parent_id, publish_time, capture_time, extra_metadata, extra_fields_json,
+                            plain_text, image_count, is_primary, is_starred, tags_json,
+                            client_record_id, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, '[]', ?, ?, ?)
+                        """,
+                        (
+                            rec["platform"],
+                            rec["platform_id"],
+                            rec["record_type"],
+                            rec["source_app"],
+                            rec["title"],
+                            rec["content"],
+                            rec["content_format"],
+                            rec["author_id"],
+                            rec["author_name"],
+                            rec["author_avatar"],
+                            rec["source_url"],
+                            rec["parent_id"],
+                            rec["publish_time"],
+                            rec["capture_time"],
+                            rec["extra_metadata"],
+                            rec["extra_fields_json"],
+                            rec["plain_text"],
+                            len(rec["image_urls"]),
+                            rec["is_primary"],
+                            rec["client_record_id"],
+                            now,
+                            now,
+                        ),
+                    )
+                    record_id = int(cur.lastrowid)
+                    inserted += 1
+                    changed_content = True
+                    final_row = dict(rec)
+                    final_row["id"] = record_id
+                    final_row["is_starred"] = 0
+                    final_row["tags_json"] = "[]"
+                else:
+                    record_id = int(row["id"])
+                    incoming_newer = rec["capture_time"] > row["capture_time"] or (
+                        rec["capture_time"] == row["capture_time"] and rec["publish_time"] >= row["publish_time"]
+                    )
+                    primary_src = rec if incoming_newer else dict(row)
+                    fallback_src = dict(row) if incoming_newer else rec
+
+                    def _pick(key: str) -> str:
+                        val = primary_src.get(key) or ""
+                        if val:
+                            return str(val)
+                        return str(fallback_src.get(key) or "")
+
+                    chosen_content = primary_src.get("content") or ""
+                    chosen_format = primary_src.get("content_format") or "plain_text"
+                    if not chosen_content and (fallback_src.get("content") or ""):
+                        chosen_content = str(fallback_src.get("content") or "")
+                        chosen_format = str(fallback_src.get("content_format") or "plain_text")
+
+                    merged_extra_meta = _merge_json_dicts(
+                        str(fallback_src.get("extra_metadata") or "{}"),
+                        str(primary_src.get("extra_metadata") or "{}"),
+                    )
+                    merged_extra_fields = _merge_json_dicts(
+                        str(fallback_src.get("extra_fields_json") or "{}"),
+                        str(primary_src.get("extra_fields_json") or "{}"),
+                    )
+                    merged_plain = extract_plain_text(chosen_content, chosen_format)
+                    merged_images = extract_image_urls(chosen_content, chosen_format, merged_extra_meta)
+                    merged_record_type = _pick("record_type")
+                    merged_title = _pick("title")
+                    merged_author_id = _pick("author_id")
+                    merged_author_name = _pick("author_name")
+                    merged_author_avatar = _pick("author_avatar")
+                    merged_source_url = _pick("source_url")
+                    merged_parent_id = _pick("parent_id")
+                    merged_source_app = primary_src.get("source_app") or fallback_src.get("source_app")
+                    merged_publish = max(int(row["publish_time"]), int(rec["publish_time"]))
+                    merged_capture = max(int(row["capture_time"]), int(rec["capture_time"]))
+                    merged_primary = 1 if is_primary_record(rec["platform"], merged_record_type) else 0
+
+                    changed_searchable = (
+                        merged_record_type != row["record_type"]
+                        or merged_title != row["title"]
+                        or chosen_content != row["content"]
+                        or chosen_format != row["content_format"]
+                        or merged_author_id != row["author_id"]
+                        or merged_author_name != row["author_name"]
+                        or merged_author_avatar != row["author_avatar"]
+                        or merged_source_url != row["source_url"]
+                        or merged_extra_meta != row["extra_metadata"]
+                        or merged_extra_fields != row["extra_fields_json"]
+                        or merged_parent_id != row["parent_id"]
+                        or merged_publish != row["publish_time"]
+                    )
+                    changed_capture_only = (not changed_searchable) and (merged_capture != row["capture_time"])
+                    changed_content = changed_searchable
+                    if changed_searchable:
+                        conn.execute(
+                            """
+                            UPDATE records SET
+                                record_type = ?, source_app = ?, title = ?, content = ?,
+                                content_format = ?, author_id = ?, author_name = ?, author_avatar = ?,
+                                source_url = ?, parent_id = ?, publish_time = ?, capture_time = ?,
+                                extra_metadata = ?, extra_fields_json = ?, plain_text = ?,
+                                image_count = ?, is_primary = ?, client_record_id = ?, updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                merged_record_type,
+                                merged_source_app,
+                                merged_title,
+                                chosen_content,
+                                chosen_format,
+                                merged_author_id,
+                                merged_author_name,
+                                merged_author_avatar,
+                                merged_source_url,
+                                merged_parent_id,
+                                merged_publish,
+                                merged_capture,
+                                merged_extra_meta,
+                                merged_extra_fields,
+                                merged_plain,
+                                len(merged_images),
+                                merged_primary,
+                                rec["client_record_id"] or int(row["client_record_id"]),
+                                now,
+                                record_id,
+                            ),
+                        )
+                        merged += 1
+                    elif changed_capture_only:
+                        # Capture time alone changed (re-viewing an unchanged post): avoid FTS/vector/media churn
+                        conn.execute(
+                            "UPDATE records SET capture_time = ?, client_record_id = ?, updated_at = ? WHERE id = ?",
+                            (merged_capture, rec["client_record_id"] or int(row["client_record_id"]), now, record_id),
+                        )
+                        unchanged += 1
+                    else:
+                        unchanged += 1
+
+                    final_row = {
+                        "id": record_id,
+                        "platform": rec["platform"],
+                        "platform_id": rec["platform_id"],
+                        "record_type": merged_record_type,
+                        "title": merged_title,
+                        "content": chosen_content,
+                        "content_format": chosen_format,
+                        "author_name": merged_author_name,
+                        "plain_text": merged_plain,
+                        "capture_time": merged_capture,
+                        "publish_time": merged_publish,
+                        "is_primary": merged_primary,
+                        "is_starred": int(row["is_starred"]),
+                        "image_count": len(merged_images),
+                        "tags_json": str(row["tags_json"]),
+                        "image_urls": merged_images,
+                    }
+
+                # Link extracted images idempotently only on new insert or actual content/metadata change
+                if changed_content:
+                    current_media_ids: list[int] = []
+                    for pos, img_url in enumerate(final_row["image_urls"]):
+                        candidates = url_match_candidates(img_url)
+                        ph = ",".join("?" for _ in candidates)
+                        m_row = conn.execute(
+                            f"""
+                            SELECT id, status, ocr_status, vision_status
+                            FROM media_map
+                            WHERE url IN ({ph})
+                            ORDER BY CASE WHEN status = 'DONE' THEN 0 ELSE 1 END, id ASC
+                            LIMIT 1
+                            """,
+                            tuple(candidates),
+                        ).fetchone()
+                        is_smiley = is_s1_emoticon_url(img_url)
+                        if m_row is None:
+                            init_ocr = "SKIPPED" if is_smiley else "PENDING"
+                            init_vis = "SKIPPED" if is_smiley else "PENDING"
+                            m_cur = conn.execute(
+                                """
+                                INSERT INTO media_map (url, url_hash, ocr_status, vision_status, created_at, updated_at)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                """,
+                                (img_url, _sha256_str(img_url), init_ocr, init_vis, now, now),
+                            )
+                            media_id = int(m_cur.lastrowid)
+                            new_media_ids.append(media_id)
+                        else:
+                            media_id = int(m_row["id"])
+                            if (
+                                not is_smiley
+                                and str(m_row["status"] or "") == "DONE"
+                                and (
+                                    str(m_row["ocr_status"] or "") == "SKIPPED"
+                                    or str(m_row["vision_status"] or "") == "SKIPPED"
+                                )
+                            ):
+                                next_ocr = "PENDING" if str(m_row["ocr_status"] or "") == "SKIPPED" else str(m_row["ocr_status"])
+                                next_vis = "PENDING" if str(m_row["vision_status"] or "") == "SKIPPED" else str(m_row["vision_status"])
+                                conn.execute(
+                                    "UPDATE media_map SET ocr_status = ?, vision_status = ?, updated_at = ? WHERE id = ?",
+                                    (next_ocr, next_vis, now, media_id),
+                                )
+                        current_media_ids.append(media_id)
+                        conn.execute(
+                            """
+                            INSERT INTO record_media (record_id, media_id, position) VALUES (?, ?, ?)
+                            ON CONFLICT(record_id, media_id) DO UPDATE SET position = excluded.position
+                            """,
+                            (record_id, media_id, pos),
+                        )
+                    if current_media_ids:
+                        placeholders = ",".join("?" for _ in current_media_ids)
+                        conn.execute(
+                            f"DELETE FROM record_media WHERE record_id = ? AND media_id NOT IN ({placeholders})",
+                            [record_id, *current_media_ids],
+                        )
+                    else:
+                        conn.execute("DELETE FROM record_media WHERE record_id = ?", (record_id,))
+
+                    conn.execute(
+                        """
+                        INSERT INTO vector_status (record_id, text_fingerprint, status, chunk_count, last_error, updated_at)
+                        VALUES (?, '', 'PENDING', 0, '', ?)
+                        ON CONFLICT(record_id) DO UPDATE SET status = 'PENDING', last_error = '', updated_at = excluded.updated_at
+                        """,
+                        (record_id, now),
+                    )
+                    touched_records.append(final_row)
+
+                acked_record_keys.append(f"{rec['platform']}:{rec['platform_id']}")
+
+            snapshots_inserted = 0
+            snapshots_skipped = 0
+            acked_snapshot_keys: list[str] = []
+            for snap in norm_snapshots:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO snapshots (
+                        snap_key, platform, identity_id, capture_time, legacy, record_json, extra_fields_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        snap["snap_key"],
+                        snap["platform"],
+                        snap["identity_id"],
+                        snap["capture_time"],
+                        snap["legacy"],
+                        snap["record_json"],
+                        snap["extra_fields_json"],
+                        now,
+                    ),
+                )
+                if cur.rowcount > 0:
+                    snapshots_inserted += 1
+                else:
+                    snapshots_skipped += 1
+                acked_snapshot_keys.append(snap["snap_key"])
+
+            if norm_records or norm_snapshots:
+                conn.execute(
+                    """
+                    INSERT INTO sync_audit (
+                        device_name, protocol_version, records_received, records_inserted,
+                        records_merged, snapshots_inserted, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        device_name[:120],
+                        int(protocol_version),
+                        len(norm_records),
+                        inserted,
+                        merged,
+                        snapshots_inserted,
+                        now,
+                    ),
+                )
+
+            return {
+                "records_inserted": inserted,
+                "records_merged": merged,
+                "records_unchanged": unchanged,
+                "records_rejected": rejected_records,
+                "snapshots_inserted": snapshots_inserted,
+                "snapshots_skipped": snapshots_skipped,
+                "snapshots_rejected": rejected_snapshots,
+                "acked_record_keys": acked_record_keys,
+                "acked_snapshot_keys": acked_snapshot_keys,
+                "touched_records": touched_records,
+                "new_media_ids": new_media_ids,
+                "server_time": now,
+            }
+
+        result = self.write(_tx)
+        if fsync_wal:
+            self._fsync_db_files()
+        return result
+
+    def _fsync_db_files(self) -> None:
+        for suffix in ("", "-wal"):
+            target = Path(f"{self.db_path}{suffix}")
+            if target.is_file():
+                try:
+                    fd = os.open(str(target), os.O_RDONLY)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    # On Windows O_RDONLY fsync may raise EBADF/EACCES; SQLite commit already flushed WAL
+                    pass
+
+    def verify_identities(self, identities: list[tuple[str, str]]) -> dict[str, Any]:
+        """Confirm a sample of (platform, platform_id) rows are durably present and readable in archive.sqlite."""
+        def _q(conn: sqlite3.Connection) -> dict[str, Any]:
+            found: list[str] = []
+            missing: list[str] = []
+            for platform, platform_id in identities:
+                row = conn.execute(
+                    "SELECT id, capture_time, length(content) AS clen FROM records WHERE platform = ? AND platform_id = ?",
+                    (platform, platform_id),
+                ).fetchone()
+                key = f"{platform}:{platform_id}"
+                if row is not None:
+                    found.append(key)
+                else:
+                    missing.append(key)
+            return {"found": found, "missing": missing, "all_present": len(missing) == 0}
+
+        return self.read(_q)
+
+    def backup_online(self, backup_dir: Path, retain_count: int = 7) -> Path:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
+        target = backup_dir / f"archive_{stamp}.sqlite"
+        tmp = backup_dir / f".archive_{stamp}.sqlite.tmp"
+
+        def _do_backup(src_conn: sqlite3.Connection) -> None:
+            # Always start from a clean temp file in case self.read retries on transient error
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            dst = sqlite3.connect(str(tmp))
+            try:
+                # Incremental paged copy avoids holding a long read snapshot blocking WAL checkpoints
+                src_conn.backup(dst, pages=256, sleep=0.05)
+                dst.commit()
+            finally:
+                dst.close()
+
+        try:
+            self.read(_do_backup)
+            os.replace(tmp, target)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
+
+        backups = sorted(
+            backup_dir.glob("archive_*.sqlite"),
+            key=lambda p: (p == target, p.stat().st_mtime, p.name),
+            reverse=True,
+        )
+        for stale in backups[max(1, retain_count) :]:
+            if stale == target:
+                continue
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return target
+
+    def get_counts_and_stats(self, *, include_platform_breakdown: bool = True) -> dict[str, Any]:
+        def _q(conn: sqlite3.Connection) -> dict[str, Any]:
+            rec_count = int(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0])
+            snap_count = int(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0])
+            m = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    COALESCE(SUM(CASE WHEN status = 'DONE' THEN 1 ELSE 0 END), 0) AS done,
+                    COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pending,
+                    COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failed,
+                    COALESCE(SUM(CASE WHEN status = 'GONE' THEN 1 ELSE 0 END), 0) AS gone,
+                    COALESCE(SUM(CASE WHEN status = 'DONE' THEN byte_size ELSE 0 END), 0) AS done_bytes,
+                    COALESCE(SUM(CASE WHEN ocr_status = 'DONE' THEN 1 ELSE 0 END), 0) AS ocr_done,
+                    COALESCE(SUM(CASE
+                        WHEN status = 'DONE' AND ocr_status = 'PENDING' AND sha256 != ''
+                         AND EXISTS (SELECT 1 FROM record_media rm WHERE rm.media_id = media_map.id)
+                        THEN 1 ELSE 0 END), 0) AS ocr_pending,
+                    COALESCE(SUM(CASE WHEN ocr_status = 'FAILED' THEN 1 ELSE 0 END), 0) AS ocr_failed,
+                    COALESCE(SUM(CASE WHEN vision_status = 'DONE' THEN 1 ELSE 0 END), 0) AS vis_done,
+                    COALESCE(SUM(CASE
+                        WHEN status = 'DONE' AND vision_status = 'PENDING' AND sha256 != ''
+                         AND EXISTS (SELECT 1 FROM record_media rm WHERE rm.media_id = media_map.id)
+                        THEN 1 ELSE 0 END), 0) AS vis_pending
+                FROM media_map
+                """
+            ).fetchone()
+            media_total = int(m["total"])
+            media_done = int(m["done"])
+            media_pending = int(m["pending"])
+            media_failed = int(m["failed"])
+            media_gone = int(m["gone"])
+            media_bytes = int(m["done_bytes"])
+            ocr_done = int(m["ocr_done"])
+            ocr_pending = int(m["ocr_pending"])
+            ocr_failed = int(m["ocr_failed"])
+            vis_done = int(m["vis_done"])
+            vis_pending = int(m["vis_pending"])
+
+            v = conn.execute(
+                """
+                SELECT
+                    COALESCE(SUM(CASE WHEN status = 'DONE' THEN 1 ELSE 0 END), 0) AS done,
+                    COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pending,
+                    COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failed
+                FROM vector_status
+                """
+            ).fetchone()
+            vec_done = int(v["done"])
+            vec_pending = int(v["pending"])
+            vec_failed = int(v["failed"])
+
+            by_platform: list[dict[str, Any]] = []
+            if include_platform_breakdown:
+                now_mono = time.monotonic()
+                with self._platform_stats_lock:
+                    cached = self._platform_stats_cache
+                if cached is not None and (now_mono - cached[0]) < 60.0:
+                    by_platform = [dict(x) for x in cached[1]]
+                else:
+                    by_platform = [
+                        {
+                            "platform": r["platform"],
+                            "count": int(r["cnt"]),
+                            "primary_count": int(r["primary_cnt"]),
+                            "text_bytes": int(r["text_bytes"]),
+                        }
+                        for r in conn.execute(
+                            """
+                            SELECT platform,
+                                   COUNT(*) AS cnt,
+                                   SUM(CASE WHEN is_primary = 1 THEN 1 ELSE 0 END) AS primary_cnt,
+                                   COALESCE(SUM(LENGTH(CAST(content AS BLOB)) + LENGTH(CAST(title AS BLOB))), 0) AS text_bytes
+                            FROM records
+                            GROUP BY platform
+                            ORDER BY cnt DESC
+                            """
+                        ).fetchall()
+                    ]
+                    with self._platform_stats_lock:
+                        self._platform_stats_cache = (now_mono, [dict(x) for x in by_platform])
+            last_sync = conn.execute(
+                "SELECT device_name, protocol_version, records_received, records_inserted, records_merged, snapshots_inserted, created_at FROM sync_audit ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            return {
+                "records": rec_count,
+                "snapshots": snap_count,
+                "media": {
+                    "total": media_total,
+                    "done": media_done,
+                    "pending": media_pending,
+                    "failed": media_failed,
+                    "gone": media_gone,
+                    "bytes": media_bytes,
+                },
+                "ocr": {"done": ocr_done, "pending": ocr_pending, "failed": ocr_failed},
+                "vision": {"done": vis_done, "pending": vis_pending},
+                "vectors": {"done": vec_done, "pending": vec_pending, "failed": vec_failed},
+                "by_platform": by_platform,
+                "last_sync": dict(last_sync) if last_sync else None,
+            }
+
+        return self.read(_q)

@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from app import __version__
+from app.api.admin_routes import router as admin_router
+from app.api.auth_routes import router as auth_router
+from app.api.deps import AppContainer
+from app.api.media_routes import router as media_router
+from app.api.records_routes import router as records_router
+from app.api.search_routes import router as search_router
+from app.api.sync_routes import router as sync_router
+from app.config import DataPaths, SettingsManager, configure_logging, resolve_data_dir
+from app.db.archive_db import ArchiveDB
+from app.db.fts_db import SearchFtsDB
+from app.search.embedder import EmbeddingClient
+from app.search.hybrid_search import HybridSearchService
+from app.search.vector_store import VectorStoreManager
+from app.security import LoginRateLimiter
+from app.workers.manager import WorkerManager
+
+STRICT_CSP = (
+    "default-src 'self'; "
+    "img-src 'self' data: blob:; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'"
+)
+
+
+class SecurityHardeningMiddleware(BaseHTTPMiddleware):
+    """Enforces Fetch Metadata CSRF isolation and strict security response headers."""
+
+    async def dispatch(self, request: Request, call_next):
+        # Fetch Metadata + Origin CSRF protection on browser state-changing API calls without Bearer token
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            has_bearer = request.headers.get("authorization", "").lower().startswith("bearer ")
+            if not has_bearer:
+                sec_site = request.headers.get("sec-fetch-site", "").strip().lower()
+                if sec_site and sec_site not in ("same-origin", "none"):
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "拒绝跨站写请求 (Fetch Metadata CSRF 拦截)"},
+                        headers={"Vary": "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Origin"},
+                    )
+                origin = request.headers.get("origin", "").strip()
+                if origin and origin.lower() != "null":
+                    host = request.headers.get("host", "").strip().lower()
+                    origin_netloc = urlsplit(origin).netloc.lower()
+                    if host and origin_netloc and origin_netloc != host:
+                        return JSONResponse(
+                            status_code=403,
+                            content={"detail": "拒绝跨源写请求 (Origin CSRF 拦截)"},
+                            headers={"Vary": "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site, Origin"},
+                        )
+
+        response: Response = await call_next(request)
+        response.headers.setdefault("Content-Security-Policy", STRICT_CSP)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
+        response.headers.setdefault("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site")
+        return response
+
+
+def create_app(
+    *,
+    data_dir: Path | None = None,
+    start_workers: bool = True,
+    static_dir: Path | None = None,
+    embedder: EmbeddingClient | None = None,
+) -> FastAPI:
+    paths = DataPaths(data_dir or resolve_data_dir())
+    paths.ensure_dirs()
+    configure_logging(paths)
+    settings_manager = SettingsManager(paths)
+    archive_db = ArchiveDB(paths.archive_db)
+    fts_db = SearchFtsDB(paths.fts_db)
+    vector_store = VectorStoreManager(paths.vectors_dir)
+    emb_client = embedder or EmbeddingClient()
+    search_service = HybridSearchService(archive_db, fts_db, vector_store, emb_client)
+    worker_manager = WorkerManager(paths, settings_manager, archive_db, fts_db, vector_store, emb_client)
+    init_settings = settings_manager.get()
+    rate_limiter = LoginRateLimiter(
+        max_failures=init_settings.auth.max_login_failures,
+        base_lockout_seconds=init_settings.auth.base_lockout_seconds,
+    )
+    container = AppContainer(
+        paths=paths,
+        settings_manager=settings_manager,
+        archive_db=archive_db,
+        fts_db=fts_db,
+        vector_store=vector_store,
+        embedder=emb_client,
+        search_service=search_service,
+        worker_manager=worker_manager,
+        rate_limiter=rate_limiter,
+    )
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        if start_workers:
+            await container.worker_manager.start()
+        try:
+            yield
+        finally:
+            await container.worker_manager.stop()
+            container.fts_db.close()
+            container.archive_db.close()
+
+    app = FastAPI(
+        title="Index Record NAS Companion",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    app.state.container = container
+    app.add_middleware(SecurityHardeningMiddleware)
+
+    @app.get("/healthz")
+    def healthz():
+        return {"ok": True, "version": __version__}
+
+    app.include_router(auth_router)
+    app.include_router(sync_router)
+    app.include_router(records_router)
+    app.include_router(search_router)
+    app.include_router(media_router)
+    app.include_router(admin_router)
+
+    resolved_static = (static_dir or (Path(__file__).resolve().parent / "static")).resolve()
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        if not resolved_static.is_dir():
+            return JSONResponse(
+                status_code=200,
+                content={"service": "index-record-nas", "version": __version__, "frontend": "not_built"},
+            )
+        clean = full_path.lstrip("/")
+        if clean:
+            candidate = (resolved_static / clean).resolve()
+            if candidate.is_relative_to(resolved_static) and candidate.is_file():
+                return FileResponse(str(candidate))
+        index_html = resolved_static / "index.html"
+        if index_html.is_file():
+            return FileResponse(str(index_html), media_type="text/html; charset=utf-8")
+        return JSONResponse(status_code=404, content={"detail": "Frontend bundle missing"})
+
+    return app
+
+
+def app_factory() -> FastAPI:
+    """ASGI factory entrypoint for `uvicorn app.main:app_factory --factory`."""
+    return create_app()
+

@@ -1,0 +1,4 @@
+FROM ollama/ollama:latest
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends libvulkan1 mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*

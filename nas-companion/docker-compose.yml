@@ -1,0 +1,42 @@
+services:
+  index-record-nas:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # 默认启用 RapidOCR 识图；如需容器内置 ONNX Embedding（不依赖外部 Ollama），将 INSTALL_ONNX 设为 1
+        INSTALL_OCR: "${INSTALL_OCR:-1}"
+        INSTALL_ONNX: "${INSTALL_ONNX:-0}"
+        # 可选：国内构建加速 PyPI 源（如 https://pypi.tuna.tsinghua.edu.cn/simple），留空走默认源
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-}"
+    container_name: index-record-nas
+    restart: unless-stopped
+    ports:
+      - "${HOST_BIND:-0.0.0.0}:${HOST_PORT:-8787}:8787"
+    volumes:
+      - "${DATA_DIR:-/vol1/docker/index-record/data}:/data"
+    environment:
+      TZ: "${TZ:-Asia/Shanghai}"
+      INDEX_RECORD_DATA_DIR: "/data"
+      FASTEMBED_CACHE_PATH: "/data/models"
+      HF_HOME: "/data/models"
+      HF_ENDPOINT: "${HF_ENDPOINT:-}"
+      OMP_NUM_THREADS: "${OMP_NUM_THREADS:-2}"
+      OPENBLAS_NUM_THREADS: "${OPENBLAS_NUM_THREADS:-2}"
+      OCR_INTRA_THREADS: "${OCR_INTRA_THREADS:-2}"
+      # 容器以 root 启动修正挂载卷 /data 属主后自动通过 gosu 降权运行 uvicorn
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-1000}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: "${MEM_LIMIT:-4g}"
+    cpus: "${CPU_LIMIT:-4.0}"
+    # gosu 仅执行 root -> PUID:PGID 降权（非提权/非 setuid），与 no-new-privileges:true 完全兼容
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s

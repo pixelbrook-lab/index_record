@@ -1,0 +1,3 @@
+# 可选本地推理与 OCR 扩展（Dockerfile 支持通过构建参数 INSTALL_OCR / INSTALL_ONNX 启用）
+rapidocr-onnxruntime>=1.3.24,<2.0.0
+fastembed>=0.3.6,<1.0.0

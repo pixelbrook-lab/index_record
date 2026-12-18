@@ -1,0 +1,36 @@
+# 可选 GPU 伴生栈：为 Intel Arc 独显 / Intel 核显开启 Vulkan GPU 加速 Ollama 向量服务
+# 用法：docker compose -f docker-compose.yml -f docker-compose.gpu-intel.yml up -d --build
+# 然后在容器内拉取模型：docker exec index-record-ollama ollama pull bge-m3
+# 在 Web 控制中心将向量模型指向 http://index-record-ollama:11434，模型填 bge-m3 即可。
+services:
+  index-record-ollama:
+    build:
+      context: .
+      dockerfile: Dockerfile.ollama-vulkan
+    container_name: index-record-ollama
+    restart: unless-stopped
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${RENDER_GID:-105}"
+      - "${VIDEO_GID:-44}"
+    volumes:
+      # 使用 Docker 原生命名卷持久化模型权重，避免部分 NAS ZFS/ACL 目录触发 Ollama manifest 写入 EXDEV
+      - index_record_ollama_models:/root/.ollama
+    environment:
+      OLLAMA_VULKAN: "1"
+      OLLAMA_KEEP_ALIVE: "${OLLAMA_KEEP_ALIVE:-10m}"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_NUM_PARALLEL: "2"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      TZ: "${TZ:-Asia/Shanghai}"
+    mem_limit: "${OLLAMA_MEM_LIMIT:-4g}"
+    cpus: "${OLLAMA_CPU_LIMIT:-4.0}"
+
+  index-record-nas:
+    depends_on:
+      - index-record-ollama
+
+volumes:
+  index_record_ollama_models:
+    name: index_record_ollama_models
