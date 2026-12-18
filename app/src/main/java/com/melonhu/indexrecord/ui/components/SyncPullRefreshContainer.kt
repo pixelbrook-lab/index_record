@@ -51,6 +51,7 @@ fun SyncPullRefreshContainer(
     observedItemsLoaded: Boolean = true,
     isAtTop: Boolean = true,
     onScrollToTop: (() -> Unit)? = null,
+    onDismissPending: (() -> Unit)? = null,
     overlayContent: @Composable BoxScope.() -> Unit = {},
     content: @Composable () -> Unit
 ) {
@@ -185,7 +186,8 @@ fun SyncPullRefreshContainer(
                     syncProgress = syncProgress,
                     rawPendingCount = rawPendingCount,
                     sessionLoadedCount = sessionLoadedCount,
-                    syncSessionActive = showSync
+                    syncSessionActive = showSync,
+                    onDismissPending = onDismissPending
                 )
             }
 

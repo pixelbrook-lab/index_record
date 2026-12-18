@@ -157,6 +157,7 @@
     <string
         name="sync_retry_pending"
     >Pending retry: %1$d raw items retained</string>
+    <string name="sync_retry_dismiss">Dismiss and ignore these items</string>
     <string
         name="sync_completed"
     >Sync complete: %1$d items loaded in this round</string>
@@ -548,6 +549,13 @@
         name="data_error_corrupt_data"
     >Backup data validation failed; no changes were applied.</string>
     <string name="data_error_io">File operation failed: %1$s</string>
+    <string name="data_clear_failed_title">Clear failed raw data</string>
+    <string name="data_clear_failed_desc">%1$d items. Saved records and history snapshots will not be affected.</string>
+    <string name="data_clear_failed_empty">No failed raw data</string>
+    <string name="data_clear_failed_confirm_title">Clear failed raw data?</string>
+    <string name="data_clear_failed_confirm_message">Delete %1$d unparsed or failed raw items? Saved records and history snapshots will not be affected.</string>
+    <string name="data_clear_failed_success_title">Cleared</string>
+    <string name="data_clear_failed_success_message">Deleted %1$d failed raw items.</string>
     <string name="data_clear_title">Clear all data</string>
     <string
         name="data_clear_desc"

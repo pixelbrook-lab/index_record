@@ -45,7 +45,7 @@ class StatsViewModel(application: Application) : AndroidViewModel(application) {
     private val syncCoordinator = HomeSyncCoordinator(
         application = application,
         scope = viewModelScope,
-        drainPending = DataProcessor::processPendingData
+        drainPending = { retryRetained -> DataProcessor.processPendingData(retryRetained) }
     )
     private val zone = ZoneId.systemDefault()
 

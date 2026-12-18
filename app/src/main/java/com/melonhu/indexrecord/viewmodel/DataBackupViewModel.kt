@@ -9,6 +9,7 @@ import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.logic.AutoBackupRunner
 import com.melonhu.indexrecord.logic.BackupErrorReason
 import com.melonhu.indexrecord.logic.BackupException
+import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.logic.DatabaseBackupManager
 import com.melonhu.indexrecord.logic.DatabaseClearResult
 import com.melonhu.indexrecord.logic.DatabaseExportResult
@@ -82,6 +83,7 @@ internal sealed interface DataBackupOperationState {
     data class ExportSuccess(val result: DatabaseExportResult) : DataBackupOperationState
     data class ImportSuccess(val result: DatabaseImportResult) : DataBackupOperationState
     data class ClearSuccess(val result: DatabaseClearResult) : DataBackupOperationState
+    data class FailedRawCleared(val count: Long) : DataBackupOperationState
     data class MarkdownExported(val result: MarkdownZipExportResult) : DataBackupOperationState
     data class ArchiveExported(val result: ArchiveExportResult) : DataBackupOperationState
     data class Error(val error: DataBackupError) : DataBackupErrorStateMarker, DataBackupOperationState
@@ -392,6 +394,25 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
             outcome.fold(
                 onSuccess = { result ->
                     _operationState.value = DataBackupOperationState.ImportSuccess(result)
+                    refreshOverview()
+                },
+                onFailure = { error ->
+                    _operationState.value = DataBackupOperationState.Error(mapError(error))
+                }
+            )
+        }
+    }
+
+    fun clearFailedRawData() {
+        if (_operationState.value.isBusy) return
+        _operationState.value = DataBackupOperationState.Clearing
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching { DataProcessor.clearFailedRawData() }
+            }
+            outcome.fold(
+                onSuccess = { count ->
+                    _operationState.value = DataBackupOperationState.FailedRawCleared(count)
                     refreshOverview()
                 },
                 onFailure = { error ->

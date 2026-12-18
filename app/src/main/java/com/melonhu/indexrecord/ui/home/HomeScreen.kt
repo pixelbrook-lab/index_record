@@ -39,6 +39,7 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
             listState = homeListState,
             rawPendingCount = rawPendingCount,
             syncProgress = syncProgress,
+            onDismissPending = viewModel::dismissPendingRawData,
             onItemClick = { navigation.push(it) }
         )
     }

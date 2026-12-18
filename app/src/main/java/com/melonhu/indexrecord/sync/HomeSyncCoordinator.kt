@@ -20,13 +20,14 @@ import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.data.model.RawData_
 
 /** Owns host wake-up and the bounded foreground drain; tied to the caller's lifecycle scope. */
 class HomeSyncCoordinator(
     private val application: Application,
     private val scope: CoroutineScope,
     store: BoxStore = ObjectBox.store,
-    private val drainPending: suspend () -> Unit = {}
+    private val drainPending: suspend (retryRetained: Boolean) -> Unit = {}
 ) {
     private val rawBox = store.boxFor(RawData::class.java)
     private val refreshMutex = Mutex()
@@ -70,38 +71,74 @@ class HomeSyncCoordinator(
         }
     }
 
+    private fun activePendingCount(): Long {
+        val query = rawBox.query(RawData_.isParsed.equal(false)).build()
+        return try {
+            query.count()
+        } finally {
+            query.close()
+        }
+    }
+
+    private fun latestActiveRawId(): Long {
+        val query = rawBox.query(RawData_.isParsed.equal(false)).orderDesc(RawData_.id).build()
+        return try {
+            query.findFirst()?.id ?: 0L
+        } finally {
+            query.close()
+        }
+    }
+
     suspend fun refresh(): Boolean {
         if (!refreshMutex.tryLock()) return false
         _isRefreshing.value = true
+        var lastMaxId = 0L
         try {
             withContext(Dispatchers.IO) {
                 sendSyncBroadcast()
+                // Retry previously retained active items at most once per refresh.
+                drainPending(true)
                 val start = SystemClock.elapsedRealtime()
-                var hasReceivedAny = rawBox.count() > 0
-                var lastPending = -1L
+                var lastPending = activePendingCount()
+                lastMaxId = latestActiveRawId()
+                var hasReceivedNew = false
                 var stableStart = start
                 while (SystemClock.elapsedRealtime() - start < 15_000L) {
-                    drainPending()
-                    val pending = rawBox.count()
+                    delay(150)
+                    var pending = activePendingCount()
+                    val maxId = latestActiveRawId()
                     val now = SystemClock.elapsedRealtime()
-                    if (pending > 0) hasReceivedAny = true
+                    if (maxId > lastMaxId) {
+                        hasReceivedNew = true
+                        drainPending(false)
+                        pending = activePendingCount()
+                        lastMaxId = latestActiveRawId()
+                        lastPending = pending
+                        stableStart = SystemClock.elapsedRealtime()
+                        continue
+                    }
                     if (pending != lastPending) {
                         lastPending = pending
                         stableStart = now
                     }
-                    if (!hasReceivedAny) {
-                        if (now - start >= 1_500L && pending == 0L) break
-                    } else if (pending == 0L && now - stableStart >= 800L) break
-                    delay(150)
+                    if (!hasReceivedNew) {
+                        if (now - start >= 1_500L) break
+                    } else if (pending == 0L && now - stableStart >= 800L) {
+                        break
+                    } else if (now - stableStart >= 1_500L) {
+                        break
+                    }
                 }
-                drainPending()
+                if (latestActiveRawId() > lastMaxId) {
+                    drainPending(false)
+                }
             }
             return true
         } finally {
             _isRefreshing.value = false
             refreshMutex.unlock()
             scope.launch(Dispatchers.IO) {
-                if (rawBox.count() > 0) drainPending()
+                if (latestActiveRawId() > lastMaxId) drainPending(false)
             }
         }
     }

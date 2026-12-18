@@ -12,6 +12,7 @@ data class RawData(
     var json: String = "",
     var hostApp: String = "",
     var timestamp: Long = System.currentTimeMillis(),
+    // false = active pending/retryable raw data; true = dismissed by user (never auto-retried or shown again).
     var isParsed: Boolean = false
 )
 
