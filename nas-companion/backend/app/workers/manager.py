@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from app.config import DataPaths, SettingsManager
+from app.config import DataPaths, SettingsManager, atomic_write_text
 from app.db.archive_db import ArchiveDB
 from app.db.fts_db import SearchFtsDB
 from app.search.embedder import EmbeddingClient
@@ -47,6 +47,49 @@ def _dir_size_bytes(directory: Path) -> int:
     return total
 
 
+class ThumbnailUsage:
+    """Never walk thousands of cold NAS files on the status or health request path."""
+
+    def __init__(self, paths: DataPaths) -> None:
+        self._directory = paths.media_thumb_dir
+        self._cache = paths.db_dir / "thumbnail-usage.cache"
+        self._lock = threading.Lock()
+        self._running = False
+        self._next_refresh = 0.0
+        self._bytes: int | None = None
+        try:
+            self._bytes = max(0, int(self._cache.read_text(encoding="ascii")))
+        except (OSError, ValueError):
+            pass
+
+    def read(self) -> tuple[int, bool]:
+        with self._lock:
+            if not self._running and time.monotonic() >= self._next_refresh:
+                self._running = True
+                try:
+                    threading.Thread(target=self._refresh, name="thumbnail-usage", daemon=True).start()
+                except RuntimeError:
+                    self._running = False
+                    self._next_refresh = time.monotonic() + 60
+            return self._bytes or 0, self._running or self._bytes is None
+
+    def _refresh(self) -> None:
+        result = None
+        try:
+            result = _dir_size_bytes(self._directory)
+            if result != self._bytes:
+                atomic_write_text(self._cache, str(result))
+        except OSError as exc:
+            logger.warning("Could not refresh thumbnail usage: %s", exc)
+        finally:
+            with self._lock:
+                if result is not None:
+                    self._bytes = result
+                # Start the TTL *after* the walk, even if it took several minutes.
+                self._next_refresh = time.monotonic() + (900 if result is not None else 60)
+                self._running = False
+
+
 class WorkerManager:
     """Coordinates media, OCR, vector, and daily backup workers with semaphore caps & live health telemetry."""
 
@@ -63,6 +106,7 @@ class WorkerManager:
         ocr_worker: OcrWorker | None = None,
     ):
         self.paths = paths
+        self._thumbnail_usage = ThumbnailUsage(paths)
         self.settings_manager = settings_manager
         self.archive_db = archive_db
         self.fts_db = fts_db
@@ -400,7 +444,7 @@ class WorkerManager:
         fts_bytes = self.paths.fts_db.stat().st_size if self.paths.fts_db.is_file() else 0
         vectors_bytes = _dir_size_bytes(self.paths.vectors_dir)
         media_orig_bytes = int(counts["media"].get("bytes") or 0)
-        media_thumb_bytes = _dir_size_bytes(self.paths.media_thumb_dir)
+        media_thumb_bytes, pending_thumb_size = self._thumbnail_usage.read()
         backups = sorted(self.paths.backup_dir.glob("archive_*.sqlite"), key=lambda p: p.stat().st_mtime, reverse=True)
         backups_bytes = sum(b.stat().st_size for b in backups)
         logs_bytes = _dir_size_bytes(self.paths.logs_dir)
@@ -488,6 +532,7 @@ class WorkerManager:
             },
             "circuit_breakers": breakers,
             "storage": {
+                "thumbnail_size_pending": pending_thumb_size,
                 "total_data_bytes": archive_bytes + fts_bytes + vectors_bytes + media_orig_bytes + media_thumb_bytes + backups_bytes + logs_bytes,
                 "breakdown": {
                     "archive_db": archive_bytes,
@@ -523,7 +568,7 @@ class WorkerManager:
         fts_bytes = self.paths.fts_db.stat().st_size if self.paths.fts_db.is_file() else 0
         vectors_bytes = _dir_size_bytes(self.paths.vectors_dir)
         media_orig_bytes = int(counts["media"].get("bytes") or 0)
-        media_thumb_bytes = _dir_size_bytes(self.paths.media_thumb_dir)
+        media_thumb_bytes, pending_thumb_size = self._thumbnail_usage.read()
         total_data_bytes = archive_bytes + fts_bytes + vectors_bytes + media_orig_bytes + media_thumb_bytes
 
         shadow = vec_info["shadow_rebuild"]
@@ -585,6 +630,7 @@ class WorkerManager:
             },
             "storage": {
                 "totalDataBytes": total_data_bytes,
+                "thumbnailSizePending": pending_thumb_size,
                 "diskTotalBytes": disk.total,
                 "diskFreeBytes": disk.free,
                 "diskFreePct": disk_free_pct,
