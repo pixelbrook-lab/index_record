@@ -81,6 +81,18 @@ class XConversationTimelineTest {
     }
 
     @Test
+    fun versionedConversationTimelineFiltersAdditionalModules() {
+        val records = parse("""
+            {"entryId":"tweet-100","content":{"content":{"tweet_results":{"result":${tweet("100")}}}}},
+            {"entryId":"tweetdetailrelatedtweets-200","content":{"items":[
+              {"item":{"content":{"tweet_results":{"result":${tweet("200")}}}}}
+            ]}},
+            {"entryId":"other-recommendations","content":{"tweet_results":{"result":${tweet("300")}}}}
+        """, operation = "ConversationTimelineV2")
+        assertEquals(listOf("twitter_tweet_100"), records.map { it.platformId })
+    }
+
+    @Test
     fun homeTimelineStillParsesAllFeedEntries() {
         val records = parse("""
             {"entryId":"tweet-100","content":{"tweet_results":{"result":${tweet("100")}}}},

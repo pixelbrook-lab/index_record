@@ -9,6 +9,7 @@ import com.melonhu.indexrecord.parser.x.XUtils.safeJsonObject
 import com.melonhu.indexrecord.parser.x.XUtils.safeString
 
 object XTimelineParser {
+    private val CONVERSATION_OPERATION = Regex("""^ConversationTimeline(?:V\d+)?$""")
 
     /**
      * 解析任意包含 Twitter/X 推文流或推文详情的 JSON 数据
@@ -24,7 +25,9 @@ object XTimelineParser {
 
         val recordsMap = LinkedHashMap<String, UniversalRecord>()
 
-        val conversationOnly = raw.url.substringBefore('?').endsWith("/ConversationTimeline")
+        val conversationOnly = CONVERSATION_OPERATION.matches(
+            raw.url.substringBefore('?').substringAfterLast('/')
+        )
         collectTweetResults(rootObj, raw, recordsMap, conversationOnly)
 
         return recordsMap.values.toList()
