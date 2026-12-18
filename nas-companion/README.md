@@ -1,6 +1,10 @@
-# 小茵记录（Index Record）NAS 伴生容器
+# 小茵记录 NAS 伴生容器
 
-将小茵记录 Android 端的历史归档、原图防盗链缓存、RapidOCR 识图与语义/视觉向量索引卸载至飞牛 NAS（或其他 Linux Docker 宿主机），并提供三栏私人数字图书馆「小茵阅览室」Web 前端与手机端远程四路混合检索接口。
+小茵阅览室把手机同步过来的记录、历史快照和原图保存在自己的 NAS 上。浏览器可以查找和导出归档，手机也可以直接搜索 NAS。服务端用 FastAPI 提供接口，React 前端和后端打包在同一个镜像里。标准部署只需一个容器，另有可选的 Intel GPU 配置用于运行 Ollama。
+
+**[下载 NAS 1.2.0](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0)** · [Android 模块](https://github.com/pixelbrook-lab/index_record/releases/latest) · [首次部署](#首次部署) · [完整备份和恢复演练](#完整备份和恢复演练)
+
+手机端的知乎单篇回答分享直接在本机生成文件，不依赖本服务。下表中的「离线摘录」从 NAS 已归档的内容导出，两者可以独立使用。
 
 ## 1.2.0 新增功能
 
@@ -14,59 +18,69 @@
 | 详情 → 离线摘录 | 导出单篇 HTML 或 Markdown，可选整串讨论。HTML 可以内嵌已归档原图，大小上限 96 MiB，图片保留原文件信息。分享前请确认内容和元数据。 |
 | 数据管理 | 检查媒体和数据库、按域名查看失败图片、重试所选项目、补入文件、分析空间、建立指纹、备份并恢复至独立目录。 |
 
-升级后第一次启动会在后台建立 `/data/db/library.sqlite`。计算期间仍可使用原有检索。更新记录后通常几秒内刷新。手动启动「数据管理 → 备份与校验 → 建立图片指纹」可从已有缩略图提取感知哈希；新图增加后可再次增量运行。不启用视觉模型时仍可使用文件精确匹配和已建立的指纹。
+升级后第一次启动会在后台建立 `/data/db/library.sqlite`。计算期间仍可使用原有检索。更新记录后通常几秒内刷新。手动启动「数据管理 → 备份与校验 → 建立图片指纹」可从已有缩略图提取感知哈希。新图增加后可再次增量运行。不启用视觉模型时仍可使用文件精确匹配和已建立的指纹。
 
-## 核心特性
+## 检索和原图存储
 
-- **四路混合检索**：SQLite FTS5 全文精确 + RapidOCR 识图 + 文本语义向量（Ollama / OpenAI 兼容 / FastEmbed ONNX）+ SigLIP2 INT8 多模态以文搜图，RRF 融合排序；窄平台/作者/标签筛选走 USearch `search_subset` 精确余弦子集打分，杜绝小平台漏召回。
-- **低内存与高稳定运行**：SigLIP2 INT8 双塔互斥推理与空闲 180 秒自动卸载 + `malloc_trim` 回收、RapidOCR 周期引擎回收、流式零停机影子向量重建、USearch 批量延迟刷盘（避免高频全盘写放大）、畸形 URL 与全链路 SSRF 防护。
-- **全平台原图归档与手机旁路直传复活**：内置各平台防盗链头、`http/https` 双向去重、小红书 HEIF 自动转 JPEG、超 40MP 长图等比降采样、S1 官方表情包离线解析，以及 `/api/v1/media/exists` & `/api/v1/media/upload` 供手机端零 Cookie 旁路直传原图复活历史失效图。
-- **三栏私人数字图书馆 Web 阅览室**：支持时间流、高级筛选、原图图廊与可缩放拖动灯箱（支持回跳原帖）、评论树与评论图灯箱、快照差异对比、标签管理、Backup Zip 导入导出、分页 Markdown 导出及每日 SQLite 分页在线热备。
+- **检索**　SQLite FTS5 检索正文和 RapidOCR 识别的文字。启用模型后，还可以按语义检索文本、用文字搜图。服务端用 RRF 合并各路排名。平台、作者或标签筛选出的候选较少时，USearch 直接在这些候选中计算余弦相似度。
+- **索引**　文本向量可选 Ollama、OpenAI 兼容接口或本地 FastEmbed。SigLIP2 INT8 的文本和图像编码器串行推理，空闲 180 秒后卸载。OCR 引擎定期回收，向量索引分批写盘。重建文本索引时先在新文件里构建，切换前保留旧索引供查询。
+- **图片**　服务端按平台设置请求头，匹配同一图片的 HTTP 和 HTTPS 地址，按文件哈希去重。支持 HEIF / HEIC 转 JPEG，超过 4000 万像素时等比缩小。S1 表情从容器内置资源读取。
+- **手机直传**　有些附件需要登录才能下载。开启手机直传后，模块会将宿主已加载的图片与 `/api/v1/media/exists` 的结果比对，再通过 `/api/v1/media/upload` 上传缺少的文件。直传不带宿主 Cookie，未关联帖子的图片暂不进入 OCR 和视觉索引。
 
-## 快速部署（飞牛 NAS Docker Compose）
+## 首次部署
 
-1. 将本目录（`nas-companion/`）拷贝至飞牛 NAS，例如 `/vol1/docker/index-record/app/`。
-2. 复制环境变量模板：
-   ```bash
-   cp .env.example .env
-   ```
-   按需调整 `.env` 中的 `DATA_DIR`（默认 `/vol1/docker/index-record/data`）、`HOST_PORT`（默认 `8787`）、`PUID`/`PGID`（默认 `1000:1000`）以及 `INSTALL_ONNX=1`（如需启用内置 SigLIP2 INT8 以文搜图或本地 ONNX 向量）。
-3. 启动单容器服务：
-   ```bash
-   docker compose up -d --build
-   ```
-   > **挂载卷权限说明（飞牛 NAS 零手工 `chown`）**：首次执行 `docker compose up -d` 时，飞牛 NAS 自动创建的 `DATA_DIR` 属主通常为 `root:root (755)`。容器内置 `docker-entrypoint.sh` 会在目录已归属正确时仅扫描顶层两级快速启动（万级图卷 6 秒内就绪），随后通过 `gosu` 降权启动 `uvicorn`（与 `no-new-privileges:true` 完全兼容）。
-4. 浏览器打开 `http://<NAS局域网IP>:8787` 完成首次管理员口令设置（Argon2id 哈希落盘）。
+以下命令在包含 `docker-compose.yml` 的目录执行，适用于飞牛 fnOS 和其他 Linux Docker 主机。从仓库部署时进入 `nas-companion/`，使用部署包时进入解压后的项目目录。已有实例请保留原 `.env`。
 
-### 可选：启用 Intel Arc 独显 / 核显 Vulkan GPU 加速向量模型
+```bash
+cp .env.example .env
+```
 
-若 NAS 配备 Intel Arc 独显（如 A380）或 Intel 核显，可使用附带的 GPU 伴生栈启动独立 Ollama（Vulkan 后端，免 ReBAR 依赖，闲置 10 分钟自动释放显存）：
+启动前先检查 `.env`。尤其要确认 `DATA_DIR` 是小茵专用目录，启动脚本可能会调整这个目录及其中文件的属主。
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `DATA_DIR` | `/vol1/docker/index-record/data` | 宿主机持久化目录，挂载到容器内的 `/data` |
+| `HOST_BIND`、`HOST_PORT` | `0.0.0.0`、`8787` | 监听地址和端口。默认监听所有 IPv4 接口，请限制可访问的网络 |
+| `PUID`、`PGID` | `1000`、`1000` | 服务进程使用的用户和组，需有数据目录读写权限 |
+| `INSTALL_OCR` | `1` | 构建时安装 RapidOCR |
+| `INSTALL_ONNX` | `0` | 需要本地 FastEmbed 或 SigLIP2 时设为 `1`，更改后重新构建 |
+
+```bash
+docker compose up -d --build
+docker compose ps
+```
+
+默认配置下，启动脚本先检查挂载卷权限，再通过 `gosu` 切换到指定用户运行 Uvicorn。确认服务就绪后，打开 `http://<NAS 局域网地址>:8787` 设置管理员口令。若修改了 `HOST_PORT`，请使用实际端口。
+
+### 可选的 Intel GPU 加速
+
+宿主机需能访问 `/dev/dri`。检查 `RENDER_GID` 和 `VIDEO_GID` 与宿主机设备权限是否匹配。下列命令会额外启动使用 Vulkan 的 Ollama 容器，并下载 `bge-m3`。
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.gpu-intel.yml up -d --build
 docker exec index-record-ollama ollama pull bge-m3
 ```
 
-然后在 Web 控制中心的 **模型与索引配置** 中选择 `Ollama`，端点填写 `http://index-record-ollama:11434`，模型填写 `bge-m3`，点击测试连接并保存即可。
+在「控制中心 → 模型与索引配置」选择 Ollama，端点填 `http://index-record-ollama:11434`，模型填 `bge-m3`。测试连接后保存。后续更新这套部署时仍需指定两个 Compose 文件。模型存放在单独的 Docker 卷 `index_record_ollama_models` 中。
 
-### 可选：配合 Lucky / Nginx 反向代理外网 HTTPS 访问
+### 可选的 HTTPS 反向代理
 
-建议将 `.env` 中 `HOST_BIND` 设为 `127.0.0.1`，仅由同机 Lucky / Nginx 反代到 `http://127.0.0.1:<HOST_PORT>`，并在 Web 控制中心开启信任反向代理头（`trust_proxy_headers`），实现零新增公网端口与外网 HTTPS 加密访问。
+如果 Lucky 或 Nginx 直接运行在同一宿主机上，可以将 `HOST_BIND` 设为 `127.0.0.1`，由代理转发到 `http://127.0.0.1:<HOST_PORT>`。此时其他设备需要通过反向代理访问，局域网也无法直连宿主机的该端口。只有服务入口限制为可信代理，且代理会正确处理转发头时，才开启 `trust_proxy_headers`。
 
-## 手机端配对与日常使用
+## 手机配对与同步
 
-1. 在 Web 端进入 **控制中心 → 同步配对与安全**，签发一个新的手机同步 Bearer Token。
-2. 在弹窗中填入局域网直连地址与（可选）外网 HTTPS 域名，复制一键配对链接（`indexrecord-nas://pair?...`）或扫描离线二维码。
-3. 在手机小茵记录 App 进入 **设置 → NAS 伴生协同**，点击一键粘贴配对串或手工填写地址与 Token，测试连接通过即可开启增量同步、远程四路混合检索及可选的「手机端旁路直传原图」。
-4. 如需导入手机既有历史记录，在 Web 端 **控制中心 → 同步配对与安全** 直接拖拽导入小茵记录导出的 Backup Zip（完全兼容 `BackupArchiveFormat` v1，幂等去重）。
+1. 打开「控制中心 → 同步配对与安全」，签发手机同步令牌。
+2. 填写手机能访问的局域网地址，可选填外网 HTTPS 地址。复制配对链接或使用二维码。链接和二维码都含令牌，请妥善保管。
+3. 在手机「设置 → NAS 伴生协同」粘贴配对链接，或手动填写地址与令牌。测试连接后，按需启用增量同步、远程检索和手机原图直传。
+4. 需要导入现有手机备份时，可在网页的「同步配对与安全」中导入小茵导出的 ZIP（`BackupArchiveFormat` v1）。
 
-### 从 1.0.x 升级到 1.2.0
+## 从 1.0.x 升级到 1.2.0
 
 请先备份挂载目录中的数据库和配置，保留原有数据卷、反向代理和端口设置。更新服务端后再更新 Android 模块。启动时会按归档库校正有图标记和采集时间，无需重算向量。重新浏览未改正文的帖子也会更新搜索时间。
 
 1.0.2 起，手机状态页和网页控制中心共用一次后台缩略图空间统计。扫描时继续显示上次统计值，首次扫描尚未完成时总量暂不含缩略图。缓存文件为 `/data/db/thumbnail-usage.cache`。扫描结束后至少间隔 15 分钟，后续查看页面时才会再次统计。
 
-Android 0.12.1 启动、恢复网络或接通电源后按自动同步开关、Wi-Fi 和充电条件检查本地记录与快照。未确认的项目继续留在手机，设置页会显示待传数量、异常及原图失败原因。自动补传要求应用进程能够运行，系统回收进程后会在下次启动时继续。
+从小茵 0.12.1 起，手机端会在应用启动、恢复网络或接通电源后，按自动同步开关、Wi-Fi 和充电条件检查本地记录与快照。未确认的项目继续留在手机，设置页会显示待传数量、异常及原图失败原因。自动补传要求应用进程能够运行，系统回收进程后会在下次启动时继续。
 
 清理会分批读取 NAS 上的内容摘要，每批最多 200 项。记录核对平台、标识、类型、标题、正文、格式和采集时间，快照核对标识、时间、来源及原始 JSON。缺失、版本不符或核验失败均取消本次清理。旧版客户端仍可使用原同步接口，建议升级后再清理。
 
@@ -75,32 +89,37 @@ Android 0.12.1 启动、恢复网络或接通电源后按自动同步开关、Wi
 完整备份与原有每日数据库热备、手机兼容 ZIP 是三种不同的功能。完整备份由管理员在网页手动创建，包含数据库、星标、标签、智能文件夹、快照、OCR 结果、容器配置和已归档原图及缩略图。已失效且从未下载成功的图片没有文件可备份。
 
 1. 默认位置为 `/data/library-backups`。建议使用另一块磁盘或受保护的共享目录。可在 Compose 覆盖文件中给 `index-record-nas` 服务额外挂载 `/你的备份目录:/vault`，添加环境变量 `INDEX_RECORD_BACKUP_DIR: /vault`。宿主目录需要容器 PUID/PGID 的读写权限。备份含私有配置、认证信息和原件，切勿放进网站静态目录或公开共享。
-2. 创建后点击「校验备份」。每个备份集有独立的主库、配置和文件清单；`objects/` 按哈希复用图片。外部搬迁应保留整个备份根目录，不能只复制某个 `sets/` 子目录。现有备份不会自动过期或清理。
-3. 在「恢复预览」确认后，程序读取备份并在 `restored/<独立编号>/` 中生成完整数据目录，重新建立 FTS 和 OCR 检索。检查失败时不会覆盖现用目录。模型文件和向量索引不计入备份；切换部署后按原配置重新加载模型、重建向量。外部 Ollama 服务需单独维护。网页会话不会恢复。
+2. 创建后点击「校验备份」。每个备份集有独立的主库、配置和文件清单。`objects/` 按哈希复用图片。外部搬迁应保留整个备份根目录，不能只复制某个 `sets/` 子目录。现有备份不会自动过期或清理。
+3. 在「恢复预览」确认后，程序读取备份并在 `restored/<独立编号>/` 中生成完整数据目录，重新建立 FTS 和 OCR 检索。检查失败时不会覆盖现用目录。模型文件和向量索引不计入备份。切换部署后按原配置重新加载模型、重建向量。外部 Ollama 服务需单独维护。网页会话不会恢复。
 4. 要启用恢复副本，请先验证内容并备份当前数据，停用归档服务，将恢复目录完整复制到新的独立宿主路径，核对目录属主后再调整 `DATA_DIR` 并沿用原 Compose 参数启动。请保留旧卷以便回退。禁止把恢复副本嵌套挂载为它自己的备份目录。
 5. 一致性检查会核对主库、FTS 元数据、每份已成功归档的原图哈希和缩略图是否存在。问题清单展示前 100 条。已标记成功但磁盘异常的图片只接受与原哈希一致的文件。全盘校验和首次备份可能耗时较长，建议空闲时运行。
 
-## 数据目录结构
+## 数据目录
 
-所有持久化数据全部收敛在挂载卷 `/data` 内，升级或重建容器零丢失：
+默认的持久化目录是 `/data`。升级前核对宿主机挂载路径，并把备份放到独立位置。若另设了 `INDEX_RECORD_BACKUP_DIR`，还需要单独保留该目录。
 
-- `config/settings.json`：模型、并发、代理与口令哈希配置（自动维护 `.bak` 副本防损坏覆写）
-- `db/archive.sqlite`：唯一权威归档库（WAL 模式 + 单写者队列）
-- `db/archive_backups/`：每日 SQLite 分页在线热备（滚动保留 7 份）
-- `db/search_fts.sqlite`：纯派生 FTS5 精确与 OCR 检索库（可随时一键重建）
-- `vectors/`：按不可变模型指纹命名的 USearch 向量索引与影子重建指针
-- `media/orig/` & `media/thumb/`：SHA-256 内容寻址去重原图库与 WebP 缩略图库
-- `logs/server.log`：轮转日志（10 MB × 5 份上限）
+| 路径 | 内容 |
+| --- | --- |
+| `config/settings.json` | 模型、并发、代理和口令哈希配置，保留 `.bak` 副本 |
+| `db/archive.sqlite` | 记录、历史快照和媒体关联的主库，使用 SQLite WAL 和单写入队列 |
+| `db/archive_backups/` | 每日在线备份的主库，默认保留最近 7 份 |
+| `db/search_fts.sqlite`、`db/library.sqlite` | 正文与 OCR 全文索引、讨论关系和资料库检索数据 |
+| `vectors/` | 按模型指纹区分的 USearch 索引和重建指针 |
+| `models/` | 容器内的模型缓存 |
+| `media/orig/`、`media/thumb/` | 按 SHA-256 去重的归档图片和 WebP 缩略图 |
+| `library-backups/` | 完整备份集、共享文件对象和恢复演练目录 |
+| `logs/server.log` | 运行日志，单个文件 10 MiB，另保留 5 份轮转日志 |
 
-## 本地开发与自动化测试
+## 本地开发与测试
+
+在本目录执行下列命令。后端需要 Python 3.11 或以上版本，建议使用虚拟环境。前端执行 `npm run build` 时先做 TypeScript 类型检查，再把构建产物写入 `backend/app/static/`。
 
 ```bash
-# 后端自动化测试
 cd backend
-python -m pytest -v
+python -m pip install -r requirements.txt pytest pytest-asyncio
+python -m pytest -q
 
-# 前端检查与构建（构建产物输出至 backend/app/static/）
 cd ../frontend
-npm install
-npx tsc --noEmit && npm run build
+npm ci
+npm run build
 ```

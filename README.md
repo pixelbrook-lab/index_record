@@ -1,165 +1,159 @@
 <div align="center">
-  <img alt="小茵记录图标" src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" height="128">
-  <h1>小茵记录 · 定制增强版 &amp; NAS 伴生阅览室</h1>
-  <p>基于 <code>zimya/index_record</code> 深度演进的 Android LSPosed 社交内容自动存档、端云协同与 NAS 私人数字图书馆套件</p>
-
+  <img alt="小茵记录" src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" height="108">
+  <h1>小茵记录 · Index Record</h1>
   <p>
-    <a href="https://github.com/pixelbrook-lab/index_record/releases">
-      <img alt="GitHub Release" src="https://img.shields.io/github/v/release/pixelbrook-lab/index_record?sort=semver">
-    </a>
-    <a href="https://github.com/pixelbrook-lab/index_record/releases">
-      <img alt="GitHub Downloads" src="https://img.shields.io/github/downloads/pixelbrook-lab/index_record/total">
-    </a>
-    <a href="https://github.com/pixelbrook-lab/index_record/blob/feat/custom-enhancements/LICENSE">
-      <img alt="License" src="https://img.shields.io/github/license/pixelbrook-lab/index_record">
-    </a>
-    <img alt="Platform" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
-    <img alt="LSPosed" src="https://img.shields.io/badge/LSPosed-API%20102-green">
-    <img alt="Docker" src="https://img.shields.io/badge/NAS%20Companion-Docker%20Compose-2496ED">
+    <a href="https://github.com/pixelbrook-lab/index_record/releases/latest"><img alt="Android 版本" src="https://img.shields.io/github/v/release/pixelbrook-lab/index_record?label=Android"></a>
+    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0"><img alt="NAS 1.2.0" src="https://img.shields.io/badge/NAS-1.2.0-2496ED"></a>
+    <a href="https://github.com/pixelbrook-lab/index_record/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/pixelbrook-lab/index_record/total"></a>
+    <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/github/license/pixelbrook-lab/index_record"></a>
+    <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
+    <img alt="LibXposed API 102" src="https://img.shields.io/badge/LibXposed-API%20102-green">
   </p>
 </div>
 
-## 项目定位
+小茵记录是一个基于 LSPosed 的 Android 归档工具。模块在手机上保存所选应用已经加载的帖子、回答和评论，客户端提供离线阅读、全文检索和图片文字识别。知乎回答还可以单篇导出为 HTML、PDF 或 Markdown。
 
-本项目是开源项目 [zimya/index_record](https://github.com/zimya/index_record) 的个人定制增强 Fork，现已演进为 **「Android 端自动捕获 + NAS 伴生容器离线归档与算力卸载」** 的完整双端方案：
+本分支基于 [zimya/index_record](https://github.com/zimya/index_record)，增加了小红书和 Stage1st 适配、知乎回答分享、息屏索引和 HyperOS 离线队列补传。另附一套可选的 [NAS 服务](nas-companion/README.md)，用 Docker Compose 部署，提供原图归档、远程检索和 Web 阅览室。手机端可以独立使用。
 
-- **Android 客户端**（本仓库根目录）：基于现代 Xposed（LibXposed API 102）无感捕获社交平台内容并持久化到本地，支持离线阅读、端侧检索以及与自建 NAS 的双路由自动同步。
-- **NAS 伴生容器与 Web 阅览室**（[`nas-companion/`](nas-companion/)）：面向飞牛 fnOS 及任意 Linux Docker 宿主机的独立后端 + Web 前端服务，将数万级历史归档、原图防盗链缓存、RapidOCR 识图、GPU/ONNX 语义与以文搜图算力全部卸载至 NAS，显著释放手机空间与耗电。
+**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.2.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
 
-> **反馈边界说明**：本仓库新增的平台支持、NAS 伴生容器、旁路原图直传、自定义图标及同步/索引加固均由本 Fork 独立维护。遇到任何问题请直接在本仓库提交 Issue，请勿前往上游仓库反馈 Fork 专属问题。
+## 安装 Android 模块
 
----
+1. Android 客户端和模块共用一个 APK，要求 Android 8.0 或以上版本。64 位 ARM 设备选 `arm64-v8a`，不确定架构时选 `universal`。从其他发行版迁移前请先备份，签名不同的 APK 无法直接覆盖安装。
+2. 安装后，在支持 LibXposed API 102 的框架中启用「小茵记录」，例如 LSPosed Next 或 JingMatrix Vector。只勾选需要记录的应用。
+3. 完全退出并重新打开勾选的应用。浏览内容后，打开小茵查看收录结果。更新模块后也需要重启对应应用。
 
-## 本 Fork 最新核心功能
+## 知乎回答分享
 
-### 1. NAS 伴生协同容器 & 「小茵阅览室」Web 数字图书馆（`nas-companion/`）
-- **[NAS 1.2.0 独立部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0)** · [安装、升级与恢复说明](nas-companion/README.md)。新增讨论归并与分页定位、收录日历、历史版本检索、以图搜图、智能文件夹、资源链接、收录统计、单篇离线摘录、缺图修复、空间分析、完整备份与恢复演练。沿用 Android 0.12.1 的同步协议。
-- **断点补传和逐条核验**（Android 0.12.1 + NAS 1.0.1）：启动应用、恢复网络或接通电源时按同步策略核对本地记录与快照，拒收项留在手机。清理前通过 `/api/v1/sync/verify-content` 分批比对记录正文、版本和快照摘要，在本地事务中复查后再释放空间。旧容器仍可同步，升级后才能使用新版清理。
-- **三栏私人数字图书馆 Web 阅览室**：
-  - 时间流多维筛选（平台 / 类型 / 作者 / 日期 / 星标 / 私密标签 / 仅主帖 / 仅含图）、评论树嵌套渲染与评论配图灯箱、历史快照 Diff 差异对比；
-  - 独立原图图廊视图与支持滚轮缩放、拖拽平移和一键「回跳原帖」的高清灯箱；
-  - 控制中心支持一键配对链接/离线二维码签发、后台队列实时监控与启停/重试、模型连通性测试、每日 SQLite 分页在线热备、Backup Zip 双向迁移与 Markdown 批量导出。
-- **四路混合检索 & GPU / INT8 多模态引擎**：
-  - 完整对齐端侧的 **SQLite FTS5 全文精确 + RapidOCR 识图 + 文本语义向量 + SigLIP2 多模态以文搜图** RRF 融合排序；
-  - 支持接入外部 **Ollama**（附带 [`docker-compose.gpu-intel.yml`](nas-companion/docker-compose.gpu-intel.yml) 支持 Intel Arc 独显 / 核显 Vulkan GPU 加速运行 `bge-m3`）、OpenAI 兼容接口或内置 FastEmbed ONNX；
-  - 内置 **SigLIP2 INT8** 视觉双塔以文搜图，采用双塔推理互斥锁 + 空闲 180 秒自动卸载 + `malloc_trim` 内存回收，搭配 RapidOCR 周期引擎回收与流式零停机影子重建，在 4 GiB 内存上限容器下长期低内存稳跑；
-  - 针对微博 / NGA / 小红书等窄过滤子集引入 USearch 精确余弦子集打分（`search_subset`），彻底消除小平台语义搜索与以文搜图被主流平台挤出导致的漏召回。
-- **端云双路由自动切换 & 手机端实时状态看板**：
-  - 自动探测家庭局域网直连与外网严格 TLS HTTPS 反代（支持 singleflight 并发探活合并、切网自动失效缓存与重试，并通过 `NasTransportSecurityInterceptor` 网络层硬阻断公网明文 HTTP 与 30x 降级重定向）；
-  - 手机端支持透明接入 NAS 远程四路混合检索（离线时自动无缝降级手机本地 FTS5）、冷热记录双向评论合并回源，以及在「设置 → NAS 伴生协同」内直接查看 NAS 入库进度、原图/OCR/向量队列与磁盘余量。
+从小茵 0.12.2 起，知乎官方客户端的「分享回答」面板里多了一个 **分享全文** 按钮。先展开要分享的回答，点「分享全文」进入小茵预览，确认正文和配图后点 **分享网页**，再从系统分享面板选择微信或其他应用。已收录的知乎回答也可以从小茵详情页右上角的分享按钮导出。
 
-### 2. 全平台通用「手机端旁路直传原图」开关
-- 针对需要登录态或强防盗链保护（如 S1 附件等）导致 NAS 服务端无法匿名拉取的原图，可在「设置 → NAS 伴生协同」开启通用原图旁路直传（支持仅 Wi-Fi 与断网恢复 `NetworkCallback` 自动补传）；
-- 宿主内通过 **OkHttp3 + `RealCall` 兜底 + `HttpURLConnection` + R8 混淆免疫 Glide 动态发现 + Fresco `NetworkFetchProducer`** 多通道捕获已加载原图，经最小体积、图片头尺寸与杂图域名过滤后，**零 Cookie、零账号信息**直接中继上传至 NAS（`/api/v1/media/exists` 批量去重 + `/api/v1/media/upload` 落盘复活）；
-- 未关联正式记录的预传图默认标记 `SKIPPED`，仅在正式帖子同步关联后激活 OCR 与视觉索引，避免宿主 App 界面杂图污染图库与检索。
+默认导出为单个 `.html` 文件。正文随屏幕宽度换行，支持深色模式，长回答可以从头滑到尾。文件只包含这篇回答，保留能识别到的标题、作者和原文链接，去掉评论、推荐和操作栏。收件人用支持 HTML 的阅读器即可离线打开，不需要安装小茵或登录知乎。
 
-### 3. 新增小红书 & Stage1st（S1 Next Goose）完整支持与解析加固
-- **小红书**：自动捕获并解析图文笔记、视频笔记及一/二级评论，原比例大图展示、评论树关联与一键拉起原笔记；NAS 端内置 HEIF/HEIC 自动转码 JPEG。
-- **Stage1st（S1 Next Goose）**：适配 `me.ykrank.s1next` 捕获主帖与楼层引用树，NAS 端内置 S1 官方表情包（含老版 `face/*.gif` 到 `face2017` 自动映射），离线零外网还原。
-- **解析与同步稳定性加固**：修复知乎 HTML v1 回答 `parentId` 断链与空时间戳问题、贴吧永久删帖与知乎空响应坏包死循环、超 40MP 长图/超清图自动等比降采样归档、`http/https` 双向图床去重匹配、B 站带类型前缀索引评论关联、配置与同步账本防损坏覆写保护等。
+- **配图**　导出时从知乎图床下载配图，按原文位置嵌入 HTML。预览页标出缺图数量，可以重新加载，也可以在下载时点「仅排正文」。
+- **格式**　预览页右上角的菜单里可以保存网页到手机，或改发 PDF、Markdown。PDF 按页排版，Markdown 方便继续编辑。
+- **微信**　在 Android 10 及以上版本中，小茵默认把文件写入系统下载目录。即使取消发送，`Download/小茵分享/` 里也可能留有副本。不想在下载目录留副本时，可选「临时分享 HTML（不保存）」。部分系统的应用分身选择器可能无法转交临时文件。
 
-### 4. HyperOS / MIUI 离线与冻结宿主队列 Root 兜底同步
-- 内置 `RootQueueDrainer`：在强后台管控 ROM 拦截冷态关联启动或宿主被墓碑冻结时，授予 Root 权限即可经 `su --mount-master` 按 200 条/批安全流式回收积压队列，遵循 `.sync.lock` 互斥锁并自动恢复 SELinux 上下文；无 Root 授权时静默跳过零侵入。
+在小米 17 Pro、知乎 11.19.0、微信 8.0.81 上，已通过文件传输助手接收 HTML 附件，并在微信内打开、滑动到文末。这项测试只覆盖 Android 版微信主应用的附件预览，未测试微信分身和 iOS。
 
-### 5. 息屏自动建索引 / 亮屏秒停
-- 搜索设置支持「仅息屏时」「息屏且充电时」「息屏且 Wi-Fi」三种端侧建索引触发策略，亮屏瞬间立即中止推理释放资源。
+<details>
+<summary>正文提取、图片限制和文件传递</summary>
 
-### 6. 定制分支图标与 6 套可切换桌面皮肤
-- 默认图标升级为《创约》第 1 卷平安夜造型（圣诞帽、安全别针修女服与头顶三花猫斯芬克斯）；
-- 在「设置 → 外观设置 → 桌面图标」内置 6 套原著服装主题图标（圣诞斯芬克斯、经典修女服、新约 22R 晚宴礼服、旧约 1 卷兔耳睡衣、紫蓝新年和服、旧约 9 卷大霸星祭啦啦队），支持即时切换。
+点击「分享全文」后，[ZhihuAnswerShareHook](app/src/main/java/com/melonhu/indexrecord/hook/ZhihuAnswerShareHook.java) 从当前可见的 WebView 提取已展开的回答，无需请求知乎的回答接口或连接 NAS。知乎页面结构变动可能影响按钮识别或正文提取。
 
----
+[AnswerClip](app/src/main/java/com/melonhu/indexrecord/share/AnswerClip.kt) 将网页和已收录记录解析为段落、引用、代码、公式和图片。[AnswerFiles](app/src/main/java/com/melonhu/indexrecord/share/AnswerFiles.kt) 单独请求 `zhimg.com` 及其子域下的图片，不携带知乎登录 Cookie。每篇最多请求 60 个不同的图片地址，单张上限 10 MiB，合计下载上限 48 MiB。
 
-## 仓库目录结构
+[AnswerWeb](app/src/main/java/com/melonhu/indexrecord/share/AnswerWeb.kt) 把样式、配图和渲染成功的公式写进同一个 HTML 文件。公式渲染失败时保留原文。预览页禁用 JavaScript，打开文件无需访问图片服务器。
 
-```text
-.
-├── app/                   # Android 客户端与 LSPosed 模块源码（Kotlin / Java / Jetpack Compose）
-├── nas-companion/         # 飞牛 NAS / Docker 伴生容器（FastAPI 后端 + React Web 阅览室）
-│   ├── backend/           # 归档库、FTS5、USearch 向量、RapidOCR、防盗链媒体代理与 API
-│   ├── frontend/          # 「小茵阅览室」Web 前端（React + Vite + TypeScript）
-│   ├── docker-compose.yml # 单容器标准部署编排
-│   ├── docker-compose.gpu-intel.yml # 可选：Intel Arc / 核显 Vulkan GPU 加速 Ollama 栈
-│   ├── Dockerfile         # 多阶段生产镜像（前端编译 + Python 运行时 + gosu 自动权限修正）
-│   └── README.md          # NAS 部署、GPU 加速、反代与配对详细说明
-└── README.md              # 本说明文档
-```
+[SharedDocument](app/src/main/java/com/melonhu/indexrecord/share/SharedDocument.kt) 在 Android 10 及以上版本中将普通分享文件写入 `MediaStore.Downloads`，核对 SHA-256 后通过 `ACTION_SEND` 传递 `content://` 地址，并授予接收应用临时读取权限。HTML 和 Markdown 保留扩展名，按文件附件发送。临时分享和旧版 Android 使用 `FileProvider`。
 
----
+</details>
 
-## 支持平台一览
+## 手机端归档与检索
 
-| 平台 | 已支持内容类型 | 备注 |
-|---|---|---|
-| **小红书** | 图文笔记、视频笔记、一/二级评论 | **本 Fork 新增** |
-| **Stage1st (S1 Next Goose)** | 主帖、楼层回复、楼层引用树、内置表情包 | **本 Fork 新增** |
-| **知乎 / 知乎++** | 问题、回答（含盐选专栏与完整问答父子关联）、文章、想法 | 同步上游 + 本 Fork 加固 |
-| **豆瓣** | 条目、书评、影评/乐评长评、短评、广播、动态、日记、小组话题 | 同步上游 |
-| **百度贴吧 / Tieba Lite** | 主帖、楼层、楼中楼 | 同步上游 + 删帖死循环修复 |
-| **微博** | 博文、回复、超话 | 同步上游 |
-| **哔哩哔哩（国内 / 国际版）** | 图文动态、视频详情、评论 | 同步上游 + 双向图床去重 |
-| **网易云音乐** | 歌曲、歌单、专辑、播客详情与评论回复 | 同步上游 |
-| **酷安** | 动态、图文、点评、问答 | 同步上游 |
-| **虎扑** | 帖子、回复 | 同步上游 |
-| **小黑盒** | 帖子、长文、回复 | 同步上游 |
-| **NGA 玩家社区** | 帖子、回复 | 同步上游 |
-| **X (Twitter)** | 推文、回复线程 | 同步上游 |
-| **Reddit** | 帖子、回复（支持 READ / PUSH 模式） | 同步上游 |
-| **Threads** | 帖子、回复 | 同步上游 |
-| **Bluesky** | 帖子、回复 | 同步上游 |
+各平台的 Hook 筛选网络响应，将命中的数据写入宿主应用的本地队列。小茵接收数据后，由 [DataProcessor](app/src/main/java/com/melonhu/indexrecord/logic/DataProcessor.kt) 调用各平台解析器，将记录和历史快照写入 ObjectBox。收录范围取决于客户端实际加载的内容，未展开的回复可能只有摘要或没有记录。
 
----
+**本地搜索**支持全文、图片 OCR 和向量检索。文字索引可以设为「仅息屏时」或「息屏且充电时」，图片下载与 OCR 可以设为「息屏且 Wi-Fi」。亮屏后，按息屏条件启动的任务会暂停。
 
-## 快速开始
+**HyperOS / MIUI** 上，如果小茵长期收不到记录，先检查自启动、关联启动和后台省电限制。系统阻止应用互相唤醒时，小茵可在获得 Root 授权后通过 [RootQueueDrainer](app/src/main/java/com/melonhu/indexrecord/sync/RootQueueDrainer.kt) 读取积压记录。它与宿主共用队列锁，每批最多处理 200 条，写入成功后才清理对应的队列文件。未授权时跳过这一步。
 
-### 一、Android 客户端安装
+「设置 → 外观 → 桌面图标」提供圣诞猫帽、经典修女服、晚宴礼服、兔耳睡衣、紫蓝和服和大霸星祭六个图标。
 
-1. 前往本仓库 [Releases](https://github.com/pixelbrook-lab/index_record/releases) 下载或从源码构建最新安装包（64 位设备优先 `arm64-v8a`，其余可选 `universal`）。
-2. 在现代 Xposed 管理器（LSPosed / LSPosed Next / JingMatrix Vector）中激活 **小茵记录**，勾选目标应用作用域并重启目标应用。
-3. **HyperOS / MIUI 建议**：在系统权限中开启自启动/关联启动并设省电策略为「无限制」；覆盖升级后如遇冷态拉起被拦截，可授予 Root 权限启用离线兜底，或通过 ADB 放行 `cmd appops set --user 0 com.melonhu.indexrecord 10008 allow` 与 `10053 allow`。
+## 支持的平台
 
-### 二、NAS 伴生容器一键部署（可选）
+下表列的是归档范围。各平台的客户端版本和页面类型会影响实际收录结果。
 
-完整步骤见 [`nas-companion/README.md`](nas-companion/README.md)：
+| 平台 | 收录内容 |
+| --- | --- |
+| 知乎、知乎++ | 问题、回答、评论、文章、想法。知乎官方客户端另支持单篇回答分享 |
+| 小红书 | 图文笔记、视频笔记、一级评论和回复。详情页按原比例显示配图，可跳回原笔记 |
+| Stage1st（S1 Next Goose） | 主帖、楼层、回复和引用关系，适配 `me.ykrank.s1next` |
+| 豆瓣 | 条目、书影音长短评、广播、动态、日记、小组话题 |
+| 百度贴吧、Tieba Lite | 主帖、楼层、楼中楼 |
+| 微博 | 博文、回复、超话 |
+| 哔哩哔哩（国内版、国际版） | 图文动态、视频详情、评论 |
+| 网易云音乐 | 歌曲、歌单、专辑、播客详情和评论回复 |
+| 酷安 | 动态、图文、点评、问答 |
+| 虎扑 | 帖子、回复 |
+| 小黑盒 | 帖子、长文、回复 |
+| NGA 玩家社区 | 帖子、回复 |
+| X（Twitter） | 推文、回复串 |
+| Reddit | 帖子、回复，支持 READ 和 PUSH 两种模式 |
+| Threads | 帖子、回复 |
+| Bluesky | 帖子、回复 |
+
+## NAS 同步与小茵阅览室
+
+[nas-companion](nas-companion/) 包含 FastAPI 后端和 React 前端，可部署在飞牛 fnOS 或其他运行 Docker 的 Linux 主机上。Android 模块和 NAS 服务分别发布。
+
+### 手机与 NAS 如何同步
+
+配对后，手机按设置增量上传记录和快照。可以同时填写局域网地址和外网 HTTPS 地址。切换网络时客户端重新探测可用地址，拒绝公网明文 HTTP 和降级重定向。打开远程搜索后，小茵优先查 NAS，服务不可用时可查手机上仍保留的记录。
+
+- **断点补传**　应用启动、网络恢复或接通电源时，客户端按 Wi-Fi 和充电条件检查待传项目。未确认的记录留在手机。「设置 → NAS 伴生协同」显示同步进度、原图和索引队列、磁盘余量。
+- **原图直传**　NAS 无法下载需要登录的附件时，可以开启「手机端旁路直传原图至 NAS」。模块从宿主已加载的图片中筛选原图，先批量查询 NAS 是否已有文件，再上传缺少的图片。直传不附带宿主的登录 Cookie。尚未关联帖子的图片暂不参与 OCR 和视觉索引。
+- **清理手机存储**　客户端先调用 `/api/v1/sync/verify-content`，分批核对正文、版本和快照摘要，再在本地事务中复查。NAS 缺少记录、版本不符或核验失败都会中止清理。此功能需要 Android 0.12.1 和 NAS 1.0.1 或更高版本。
+
+### Web 阅览室
+
+| 入口 | 功能 |
+| --- | --- |
+| 时间流和搜索 | 按平台、类型、作者、时间、星标和标签筛选，限定主帖或含图记录。搜索结果可逐条查看，也可按讨论归并，定位到命中的评论 |
+| 记录详情 | 分页查看讨论，追溯回复关系，放大评论配图，对比历史快照。可将单篇内容或已归档的讨论导出为 HTML、Markdown |
+| 时光机 | 按收录日期浏览，检索旧版正文。相同标题和正文的快照折叠展示 |
+| 图廊 | 放大、平移原图，跳回原帖。以图搜图支持文件哈希、感知哈希和视觉向量 |
+| 资料库 | 保存筛选条件为智能文件夹，查看正文中的资源链接和收录统计 |
+| 控制中心与数据管理 | 管理手机令牌、后台任务和模型，重试或补入缺图，查看空间占用，导入导出手机备份 ZIP、批量导出 Markdown，校验完整备份并恢复到独立目录 |
+
+<details>
+<summary>检索、模型和媒体存储</summary>
+
+[混合检索](nas-companion/backend/app/search/hybrid_search.py) 用 RRF 合并 SQLite FTS5 正文、RapidOCR 图片文字、文本向量和 SigLIP2 图文向量的排名。按平台、作者或标签筛选后，候选集较小时直接计算子集内的向量相似度，减少先在全库选取候选再过滤造成的遗漏。
+
+文本向量可选 Ollama、OpenAI 兼容接口或本地 FastEmbed。以文搜图可使用 SigLIP2 INT8，它的两个编码器串行推理，空闲 180 秒后卸载。需要本地 FastEmbed 或 SigLIP2 时，构建前把 `.env` 中的 `INSTALL_ONNX` 设为 `1`。重建文本向量时先写入新索引，完成后再切换。Intel 核显或 Arc 显卡可用[额外的 Compose 配置](nas-companion/docker-compose.gpu-intel.yml)运行 Vulkan 版 Ollama。
+
+[手机原图直传](app/src/main/java/com/melonhu/indexrecord/hook/MediaRelayHook.java) 适配 OkHttp、HttpURLConnection、Glide 和 Fresco。服务端按内容哈希去重，支持 HEIF / HEIC 转 JPEG，对超过 4000 万像素的图片等比缩小。S1 的旧版表情路径会映射到容器内置资源。
+
+</details>
+
+### 部署与配对
+
+首次从源码部署时，从仓库根目录执行下列命令。已有配置的实例请直接修改原来的 `.env`，保留数据目录和端口设置。
 
 ```bash
 cd nas-companion
 cp .env.example .env
-# 按需编辑 .env 中的 DATA_DIR、HOST_PORT、PUID/PGID 与 INSTALL_ONNX
+# 编辑 .env，设置 DATA_DIR、HOST_PORT、PUID 和 PGID
 docker compose up -d --build
 ```
 
-如需启用 **Intel Arc 独显 / 核显 Vulkan GPU 加速 Ollama（`bge-m3`）**：
+浏览器打开 `http://<NAS 局域网地址>:8787`，设置管理员口令。在「控制中心 → 同步配对与安全」签发手机令牌，填写地址，复制配对链接。回到手机的「设置 → NAS 伴生协同」，粘贴配对链接并测试连接。配对链接和二维码都含有访问凭据，请勿公开。
+
+模型配置、Intel GPU 加速、反向代理、升级和备份恢复见 [NAS 部署文档](nas-companion/README.md)。
+
+## 构建与测试
+
+Android 源码在 [app/](app/)，使用 Kotlin、Java 和 Jetpack Compose。以下命令在仓库根目录执行，构建环境使用 JDK 21 和 Android SDK 34。
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.gpu-intel.yml up -d --build
-docker exec index-record-ollama ollama pull bge-m3
-```
-
-部署完成后在浏览器打开 `http://<NAS局域网IP>:8787` 完成首次口令初始化，签发手机同步 Bearer Token 并在 App「设置 → NAS 伴生协同」粘贴一键配对链接即可启用全量同步与远程检索。
-
----
-
-## 本地构建与自动化测试
-
-```bash
-# 1. Android 端单元测试与构建（JDK 21）
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
-
-# 2. NAS 伴生后端自动化测试
-cd nas-companion/backend
-python -m pytest -v
-
-# 3. NAS Web 阅览室前端检查与构建
-cd ../frontend
-npm install
-npx tsc --noEmit && npm run build
 ```
 
----
+`versionCode` 取自 `git rev-list --count HEAD`。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
 
-## 致谢与协议
+[NAS 后端](nas-companion/backend/)使用 Python 3.11 或以上版本，建议在虚拟环境中安装依赖。[前端](nas-companion/frontend/)使用 React、TypeScript 和 Vite，构建脚本同时执行类型检查。
 
-- 衷心感谢上游项目 [zimya/index_record](https://github.com/zimya/index_record) 及所有贡献者奠定的优秀架构与平台解析基础。
-- 本项目沿用上游的 **GNU General Public License v3.0 (GPL-3.0)** 开源协议，详见 [LICENSE](LICENSE)。
-- 本工具仅供个人学习与本地/自建私有归档使用，请尊重内容版权与个人隐私边界。
+```bash
+cd nas-companion/backend
+python -m pip install -r requirements.txt pytest pytest-asyncio
+python -m pytest -q
+
+cd ../frontend
+npm ci
+npm run build
+```
+
+## 反馈与许可
+
+新增的平台适配、知乎回答分享和 NAS 服务由本分支维护。反馈相关问题时，请注明小茵版本、系统版本、目标应用版本和复现步骤，涉及 NAS 时再附上容器版本。分享日志前请移除令牌、配对链接和私人内容。
+
+感谢 [zimya/index_record](https://github.com/zimya/index_record) 的作者和贡献者。本项目沿用 [GNU GPL v3.0](LICENSE)。请只归档和分享有权使用的内容，尊重作者署名与个人隐私。
