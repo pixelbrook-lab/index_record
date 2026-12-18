@@ -18,12 +18,15 @@ class App : Application(), ImageLoaderFactory {
         super.onCreate()
 
         com.melonhu.indexrecord.settings.RecordSettings.init(this)
+        com.melonhu.indexrecord.nas.NasSettings.init(this)
         com.melonhu.indexrecord.viewmodel.LsposedServiceMonitor.init()
 
         // 初始化数据库
         ObjectBox.init(this)
         com.melonhu.indexrecord.logic.DiagnosticsRecorder.init(this)
         com.melonhu.indexrecord.search.SearchRuntime.init(this)
+        com.melonhu.indexrecord.nas.NasSyncManager.init(this)
+        com.melonhu.indexrecord.nas.NasMediaRelayManager.init(this)
         DataProcessor.start(ObjectBox.store)
         com.melonhu.indexrecord.sync.RecordSyncBridge.init(this)
         com.melonhu.indexrecord.logic.AutoBackupRunner.runIfDue(this)

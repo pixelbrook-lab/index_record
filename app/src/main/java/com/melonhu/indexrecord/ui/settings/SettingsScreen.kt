@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
@@ -94,6 +95,11 @@ private enum class SettingsSubPage(
         subtitleRes = R.string.settings_section_data_desc,
         icon = Icons.Outlined.Storage
     ),
+    NAS_SYNC(
+        titleRes = R.string.settings_section_nas,
+        subtitleRes = R.string.settings_section_nas_desc,
+        icon = Icons.Outlined.CloudSync
+    ),
     DIAGNOSTICS(
         titleRes = R.string.settings_section_diagnostics,
         subtitleRes = R.string.settings_section_diagnostics_desc,
@@ -116,9 +122,18 @@ private enum class SettingsSubPage(
 fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val lsposedStatus by viewModel.lsposedStatus.collectAsState()
     val syncProgress by viewModel.syncProgress.collectAsState()
+    val nasConfig by com.melonhu.indexrecord.nas.NasSettings.config.collectAsState()
+    val nasSyncStatus by com.melonhu.indexrecord.nas.NasSyncManager.syncStatus.collectAsState()
+    val nasDashboard by com.melonhu.indexrecord.nas.NasSyncManager.dashboardState.collectAsState()
     val subPageStates = rememberSaveableStateHolder()
     var selectedSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
     var lastSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
+
+    LaunchedEffect(nasConfig.enabled, nasConfig.isConfigured) {
+        if (nasConfig.isConfigured) {
+            com.melonhu.indexrecord.nas.NasSyncManager.refreshDashboardStatusAsync(force = false)
+        }
+    }
 
     LaunchedEffect(selectedSubPage) {
         if (selectedSubPage != null) {
@@ -155,9 +170,20 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                     LsposedStatusCard(status = lsposedStatus)
                     Spacer(modifier = Modifier.height(16.dp))
                     SettingsSubPage.entries.forEach { subPage ->
+                        val defaultSubtitle = stringResource(subPage.subtitleRes)
+                        val effectiveSubtitle = if (subPage == SettingsSubPage.NAS_SYNC) {
+                            com.melonhu.indexrecord.nas.NasSyncManager.formatPrimarySettingsSubtitle(
+                                cfg = nasConfig,
+                                sync = nasSyncStatus,
+                                dashboard = nasDashboard,
+                                defaultDesc = defaultSubtitle
+                            )
+                        } else {
+                            defaultSubtitle
+                        }
                         SettingsCategoryRow(
                             title = stringResource(subPage.titleRes),
-                            subtitle = stringResource(subPage.subtitleRes),
+                            subtitle = effectiveSubtitle,
                             icon = subPage.icon,
                             onClick = { selectedSubPage = subPage }
                         )
@@ -193,6 +219,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             SettingsSubPage.RECORD -> RecordSettingsScreen(viewModel, onBack)
                             SettingsSubPage.SEARCH -> SearchSettingsScreen(viewModel, onBack)
                             SettingsSubPage.DATA -> DataSettingsScreen(onBack = onBack)
+                            SettingsSubPage.NAS_SYNC -> com.melonhu.indexrecord.nas.NasSettingsScreen(onBack = onBack)
                             SettingsSubPage.DIAGNOSTICS -> DiagnosticsSettingsScreen(onBack = onBack)
                             SettingsSubPage.UPDATE -> UpdateSettingsScreen(onBack = onBack)
                             SettingsSubPage.ABOUT -> AboutSettingsScreen(onBack = onBack)

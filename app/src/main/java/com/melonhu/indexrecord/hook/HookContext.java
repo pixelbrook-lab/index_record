@@ -9,6 +9,8 @@ import java.io.File;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Consumer;
@@ -20,6 +22,8 @@ public final class HookContext {
     private final String processName;
     private final String tag;
     private final ExecutorService executor;
+    private final List<Consumer<Context>> attachListeners = new ArrayList<>();
+    private boolean attachHookInstalled = false;
     private volatile Context androidContext;
     private volatile HookCaptureClient captureClient;
 
@@ -111,6 +115,23 @@ public final class HookContext {
     }
 
     public synchronized void onApplicationAttach(Consumer<Context> onAttached) {
+        if (androidContext != null) {
+            if (onAttached != null) {
+                try {
+                    onAttached.accept(androidContext);
+                } catch (Throwable t) {
+                    log("Error in late onAttached callback", t);
+                }
+            }
+            return;
+        }
+        if (onAttached != null) {
+            attachListeners.add(onAttached);
+        }
+        if (attachHookInstalled) {
+            return;
+        }
+        attachHookInstalled = true;
         try {
             Method attachMethod = ReflectionHelper.findMethodExact(
                 Application.class,
@@ -120,31 +141,42 @@ public final class HookContext {
             xposed.hook(attachMethod).intercept(chain -> {
                 diagDelayBeforeAttach(chain.getArg(0));
                 Object result = chain.proceed();
-                if (androidContext == null) {
-                    Context attached = (Context) chain.getArg(0);
-                    if (attached != null) {
-                        androidContext = attached;
-                        HookCaptureClient client = new HookCaptureClient(
-                            attached,
-                            executor,
-                            tag,
-                            (msg, err) -> {
-                                if (err != null) {
-                                    log(msg, err);
-                                } else {
-                                    log(msg);
+                List<Consumer<Context>> callbacks = null;
+                Context attached = null;
+                synchronized (HookContext.this) {
+                    if (androidContext == null) {
+                        attached = (Context) chain.getArg(0);
+                        if (attached != null) {
+                            androidContext = attached;
+                            HookCaptureClient client = new HookCaptureClient(
+                                attached,
+                                executor,
+                                tag,
+                                (msg, err) -> {
+                                    if (err != null) {
+                                        log(msg, err);
+                                    } else {
+                                        log(msg);
+                                    }
                                 }
-                            }
-                        );
-                        captureClient = client;
-                        log("Context attached, setting up host hooks.");
-                        if (onAttached != null) {
-                            try {
-                                onAttached.accept(attached);
-                            } catch (Throwable t) {
-                                log("Error in onAttached callback", t);
-                            }
+                            );
+                            captureClient = client;
+                            log("Context attached, setting up host hooks.");
+                            callbacks = new ArrayList<>(attachListeners);
+                            attachListeners.clear();
                         }
+                    }
+                }
+                if (callbacks != null && attached != null) {
+                    for (Consumer<Context> cb : callbacks) {
+                        try {
+                            cb.accept(attached);
+                        } catch (Throwable t) {
+                            log("Error in onAttached callback", t);
+                        }
+                    }
+                    HookCaptureClient client = captureClient;
+                    if (client != null) {
                         client.registerReceiver();
                         executor.submit(client::sync);
                     }
@@ -152,6 +184,7 @@ public final class HookContext {
                 return result;
             });
         } catch (Throwable t) {
+            attachHookInstalled = false;
             log("Failed to hook Application.attach", t);
         }
     }

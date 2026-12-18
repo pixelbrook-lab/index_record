@@ -99,5 +99,6 @@ public class IndexRecordModule extends XposedModule {
         );
         context.log("Loaded in " + packageName + " (" + processName + ")");
         hook.init(context, classLoader);
+        new MediaRelayHook().init(context, classLoader);
     }
 }

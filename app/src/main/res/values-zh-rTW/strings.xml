@@ -152,7 +152,7 @@
     <string name="settings_theme_color_cyan">天青色</string>
     <string name="settings_theme_color_ice_blue">冰藍色</string>
     <string name="settings_app_icon">桌面圖示</string>
-    <string name="settings_app_icon_christmas_sphynx">聖誕斯芬克斯</string>
+    <string name="settings_app_icon_christmas_sphynx">聖誕貓帽</string>
     <string name="settings_app_icon_classic">經典修女服</string>
     <string name="settings_app_icon_nt22r_dress">晚宴禮服</string>
     <string name="settings_app_icon_komoe_pajamas">兔耳睡衣</string>
@@ -354,6 +354,8 @@
     <string name="settings_use_github_proxy">使用 GitHub 代理</string>
     <string name="settings_section_data">資料</string>
     <string name="settings_section_data_desc">匯入匯出與增量合併</string>
+    <string name="settings_section_nas">NAS 伴生協同</string>
+    <string name="settings_section_nas_desc">遠端備份、原圖歸檔與混合檢索</string>
     <string name="data_overview_title">本地資料庫</string>
     <string name="data_overview_counts">記錄 %1$d 條 · 歷史快照 %2$d 條</string>
     <string name="data_overview_pending_raw">待重試原始資料 %1$d 條（建議匯出前先回首頁下拉同步）</string>

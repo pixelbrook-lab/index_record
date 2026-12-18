@@ -20,11 +20,21 @@ object ZhihuAnswerParser {
 
     private val PATTERN_HTML_ANSWER = Pattern.compile("https?://www\\.zhihu\\.com/appview/v2/answer/[^/]+/?")
     private val PATTERN_ZHIHU_ANSWER_V2 = Pattern.compile("https?://api\\.zhihu\\.com/answers/v2/([^/]+)/?")
-    private val PATTERN_ZHIHU_ANSWER_V4 = Pattern.compile("https?://(?:www\\.)?zhihu\\.com/api/v4/answers/(\\d+)/?")
+    private val PATTERN_ZHIHU_ANSWER_V4 = Pattern.compile("https?://(?:(?:www\\.)?zhihu\\.com/api|api\\.zhihu\\.com)/v4/answers/(\\d+)/?")
 
     private val gson = Gson()
 
     internal fun isHtmlAnswerUrl(cleanUrl: String): Boolean = PATTERN_HTML_ANSWER.matcher(cleanUrl).matches()
+
+    internal fun isIgnorableEmptyOrNonAnswerHtml(rawBody: String): Boolean {
+        val trimmed = rawBody.trim()
+        if (trimmed.isEmpty()) return true
+        val lower = trimmed.lowercase()
+        if (!lower.contains("<html") && !lower.contains("<script") && !lower.contains("<!doctype")) {
+            return true
+        }
+        return false
+    }
 
     fun canHandle(cleanUrl: String): Boolean {
         return PATTERN_ZHIHU_ANSWER_V2.matcher(cleanUrl).matches() ||
@@ -39,26 +49,29 @@ object ZhihuAnswerParser {
             return listOfNotNull(record)
         }
         if (PATTERN_ZHIHU_ANSWER_V4.matcher(cleanUrl).matches()) {
-            return listOf(parseJsonAnswerV4(raw, cleanUrl))
+            return listOfNotNull(parseJsonAnswerV4(raw, cleanUrl))
         }
 
-        return listOf(parseHtmlAnswerV1(raw, cleanUrl))
+        return listOfNotNull(parseHtmlAnswerV1(raw, cleanUrl))
     }
 
-    private fun parseJsonAnswerV4(raw: RawData, cleanUrl: String): UniversalRecord {
+    private fun parseJsonAnswerV4(raw: RawData, cleanUrl: String): UniversalRecord? {
         val jsonParams = JsonParser.parseString(raw.json).asJsonObject
         val answerId = jsonParams.safeString("id").ifBlank { cleanUrl.trimEnd('/').substringAfterLast('/') }
+        if (answerId.isBlank()) return null
         val rawContent = jsonParams.safeString("content")
             .ifBlank { jsonParams.safeObject("paid_info")?.safeString("content").orEmpty() }
+            .ifBlank { jsonParams.safeString("excerpt") }
+        if (rawContent.isBlank()) return null
         val content = zhihuHtmlToMarkdown(rawContent)
 
-        val authorObj = jsonParams.getAsJsonObject("author")
+        val authorObj = jsonParams.safeObject("author")
         val authorName = authorObj?.safeString("name")?.ifBlank { "知乎用户" } ?: "知乎用户"
         val authorId = authorObj?.safeString("id") ?: ""
         val authorAvatar = authorObj?.safeString("avatar_url") ?: ""
         val authorHeadline = authorObj?.safeString("headline") ?: ""
 
-        val questionData = jsonParams.getAsJsonObject("question")
+        val questionData = jsonParams.safeObject("question")
         val questionTitle = questionData?.safeString("title")?.ifBlank { "知乎回答 $answerId" } ?: "知乎回答 $answerId"
         val questionId = questionData?.safeString("id") ?: ""
 
@@ -76,8 +89,12 @@ object ZhihuAnswerParser {
         if (authorHeadline.isNotBlank()) extraJson.addProperty("author_headline", authorHeadline)
         if (questionId.isNotBlank()) extraJson.addProperty("question_id", questionId)
 
-        val createdTime = jsonParams.get("created_time")?.takeIf { !it.isJsonNull }?.asLong?.times(1000) ?: raw.timestamp
-        val updatedTime = jsonParams.get("updated_time")?.takeIf { !it.isJsonNull }?.asLong?.times(1000) ?: createdTime
+        val createdTime = runCatching {
+            jsonParams.get("created_time")?.takeIf { !it.isJsonNull }?.asLong?.times(1000)
+        }.getOrNull() ?: raw.timestamp
+        val updatedTime = runCatching {
+            jsonParams.get("updated_time")?.takeIf { !it.isJsonNull }?.asLong?.times(1000)
+        }.getOrNull() ?: createdTime
         return UniversalRecord(
             contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
             platform = "zhihu",
@@ -101,6 +118,7 @@ object ZhihuAnswerParser {
         val answerId = cleanUrl.trimEnd('/').substringAfterLast('/')
         val doc = Jsoup.parse(raw.json)
         val scriptTag = doc.select("script#js-initialData[type=\"text/json\"]").first()
+            ?: doc.select("script#js-initialData").first()
             ?: throw Exception("script#js-initialData tag NOT found in HTML!")
 
         val fullJson = JsonParser.parseString(scriptTag.html()).asJsonObject
@@ -154,6 +172,7 @@ object ZhihuAnswerParser {
         for (field in fieldsToExtract) {
             if (answerData.has(field)) {
                 val value = answerData.get(field)
+                if (value == null || value.isJsonNull) continue
                 val targetField = when(field) {
                     "voteupCount" -> "voteup_count"
                     "commentCount" -> "comment_count"
@@ -168,8 +187,12 @@ object ZhihuAnswerParser {
         if (authorHeadline.isNotBlank()) extraJson.addProperty("author_headline", authorHeadline)
         if (questionId.isNotBlank()) extraJson.addProperty("question_id", questionId)
 
-        val createdTime = if (answerData.has("createdTime")) answerData.get("createdTime").asLong * 1000 else raw.timestamp
-        val updatedTime = if (answerData.has("updatedTime")) answerData.get("updatedTime").asLong * 1000 else createdTime
+        val createdTime = runCatching {
+            answerData.get("createdTime")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong?.times(1000)
+        }.getOrNull() ?: raw.timestamp
+        val updatedTime = runCatching {
+            answerData.get("updatedTime")?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asLong?.times(1000)
+        }.getOrNull() ?: createdTime
         return UniversalRecord(
             contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
             platform = "zhihu",
@@ -182,7 +205,7 @@ object ZhihuAnswerParser {
             authorName = authorName,
             authorAvatar = authorAvatar,
             sourceUrl = raw.url,
-            parentId = "",
+            parentId = if (questionId.isNotBlank()) "zhihu_question_$questionId" else "",
             publishTime = updatedTime,
             captureTime = raw.timestamp,
             extraMetadata = gson.toJson(extraJson)

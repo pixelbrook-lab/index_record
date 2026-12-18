@@ -467,8 +467,9 @@ class RecordPersistenceTest {
         val htmlUrl = "https://www.zhihu.com/appview/v2/answer/a"
         val html = """<script id="js-initialData" type="text/json">{"initialState":{"answers":{"a":{"question":{"id":"q","title":"问题"},"content":"正文"}}}}</script>"""
         val v1 = ZhihuAnswerParser.parse(raw.copy(url = htmlUrl, json = html), htmlUrl).single()
+        assertEquals("", v2.parentId)
+        assertEquals("zhihu_question_q", v1.parentId)
         for (parsed in listOf(v2, v1)) {
-            assertEquals("", parsed.parentId)
             assertEquals("q", meta(parsed)["question_id"].asString)
             persistence.persist(question())
             persistence.persist(parsed)

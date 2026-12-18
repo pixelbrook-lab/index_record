@@ -25,7 +25,7 @@ object ZhihuParser : RawDataParser {
         Regex("https?://api\\.zhihu\\.com/pins/v2/[0-9]+/?").matches(url)
 
     private fun isPinV4Url(url: String): Boolean =
-        Regex("https?://(?:www\\.)?zhihu\\.com/api/v4/pins/[0-9]+/?").matches(url)
+        Regex("https?://(?:(?:www\\.)?zhihu\\.com/api|api\\.zhihu\\.com)/v4/pins/[0-9]+/?").matches(url)
 
     override fun canHandle(cleanUrl: String, raw: RawData): Boolean {
         if (!cleanUrl.contains("zhihu.com") && PlatformCatalog.platformForPackage(raw.hostApp) != "zhihu") {
@@ -41,9 +41,13 @@ object ZhihuParser : RawDataParser {
 
     override fun parseResult(raw: RawData, cleanUrl: String): ParseResult =
         if (ZhihuAnswerParser.isHtmlAnswerUrl(cleanUrl)) {
-            // Only appview answers are HTML. The HTML parser validates the embedded state;
-            // JSON endpoints must still reject HTML error/login pages and malformed JSON.
-            ParseResult.attempt("zhihu.htmlAnswer") { ParseResult.Success(parse(raw, cleanUrl)) }
+            if (ZhihuAnswerParser.isIgnorableEmptyOrNonAnswerHtml(raw.json)) {
+                ParseResult.Ignored("Empty or non-HTML appview response")
+            } else {
+                // Only appview answers are HTML. The HTML parser validates the embedded state;
+                // JSON endpoints must still reject HTML error/login pages and malformed JSON.
+                ParseResult.attempt("zhihu.htmlAnswer") { ParseResult.Success(parse(raw, cleanUrl)) }
+            }
         } else {
             super<RawDataParser>.parseResult(raw, cleanUrl)
         }

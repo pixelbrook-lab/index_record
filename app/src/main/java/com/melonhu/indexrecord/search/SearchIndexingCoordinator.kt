@@ -19,6 +19,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,9 +28,13 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class SearchIndexingState(
@@ -187,6 +192,9 @@ internal class SearchIndexingCoordinator(
 
     private val downloadSemaphore = Semaphore(DOWNLOAD_CONCURRENCY)
     private val ocrSemaphore = Semaphore(OCR_CONCURRENCY)
+    private val indexWriteLock = Any()
+    private val maintenanceMutex = Mutex()
+    private val evictedRecordIds = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
     init {
         refreshCounts()
@@ -375,9 +383,13 @@ internal class SearchIndexingCoordinator(
 
     fun clearImageCache() {
         scope.launch {
-            imageProcessor.clearCache()
-            refreshCounts()
+            clearImageCacheSync()
         }
+    }
+
+    suspend fun clearImageCacheSync() = maintenanceMutex.withLock {
+        imageProcessor.clearCache()
+        refreshCounts()
     }
 
     fun startModelDownload() {
@@ -398,8 +410,76 @@ internal class SearchIndexingCoordinator(
 
     fun deleteDownloadedModel() {
         scope.launch {
-            _manualSemanticIndexing.value = false
-            modelManager.deleteDownloadedModel()
+            deleteDownloadedModelSync()
+        }
+    }
+
+    suspend fun deleteDownloadedModelSync() = maintenanceMutex.withLock {
+        _manualSemanticIndexing.value = false
+        modelManager.deleteDownloadedModel()
+        refreshCounts()
+    }
+
+    private suspend fun pauseAndAwaitWorkersIdle(timeoutMs: Long = 3_000L) {
+        _isPaused.value = true
+        _manualSemanticIndexing.value = false
+        _manualImageIndexing.value = false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val busy = isBackfillingFlag.get() ||
+                isTextRunningFlag.get() ||
+                isImageVecRunningFlag.get() ||
+                isDownloadRunningFlag.get()
+            if (!busy) break
+            delay(30L)
+        }
+    }
+
+    suspend fun clearVectorIndexOnlySync() = maintenanceMutex.withLock {
+        val wasPaused = _isPaused.value
+        pauseAndAwaitWorkersIdle()
+        try {
+            synchronized(indexWriteLock) {
+                vectorStore.clearAndReleaseDisk()
+                ftsStore.resetVectorStatusesOnly()
+            }
+        } finally {
+            if (!wasPaused) {
+                _isPaused.value = false
+            }
+            refreshCounts()
+        }
+    }
+
+    suspend fun clearFtsIndexOnlySync(keepPaused: Boolean = false) = maintenanceMutex.withLock {
+        val wasPaused = _isPaused.value
+        pauseAndAwaitWorkersIdle()
+        try {
+            synchronized(indexWriteLock) {
+                evictedRecordIds.clear()
+                ftsStore.clearAndDeleteFiles()
+            }
+        } finally {
+            if (!keepPaused && !wasPaused) {
+                _isPaused.value = false
+            }
+            refreshCounts()
+        }
+    }
+
+    suspend fun clearAllIndexesSync(keepPaused: Boolean = false) = maintenanceMutex.withLock {
+        pauseAndAwaitWorkersIdle()
+        try {
+            synchronized(indexWriteLock) {
+                evictedRecordIds.clear()
+                vectorStore.clearAndReleaseDisk()
+                ftsStore.clearAndDeleteFiles()
+            }
+            imageProcessor.clearCache()
+        } finally {
+            if (!keepPaused) {
+                _isPaused.value = false
+            }
             refreshCounts()
         }
     }
@@ -409,12 +489,38 @@ internal class SearchIndexingCoordinator(
         _manualSemanticIndexing.value = false
         _manualImageIndexing.value = false
         scope.launch {
-            ftsStore.clearAll()
-            vectorStore.clear()
-            imageProcessor.clearCache()
-            _isPaused.value = false
-            refreshCounts()
+            clearAllIndexesSync(keepPaused = false)
         }
+    }
+
+    /**
+     * Batch-removes FTS5 rows, index state entries, and associated text/chunk/image vectors for [recordIds].
+     * Coordinates with concurrent backfill and GPU workers via [indexWriteLock] so removed records cannot be
+     * resurrected as orphan FTS rows or vectors, then reclaims SQLite disk space outside the mutation lock.
+     */
+    fun removeRecords(recordIds: Collection<Long>, reclaimSpace: Boolean = true): Int {
+        val validIds = recordIds.asSequence().filter { it > 0L }.distinct().toList()
+        if (validIds.isEmpty()) return 0
+        var deletedAny = false
+        val removedVectors = synchronized(indexWriteLock) {
+            evictedRecordIds.addAll(validIds)
+            val outcome = ftsStore.removeRecordsReturningOutcome(validIds, reclaimSpace = false)
+            deletedAny = outcome.deletedAny
+            if (outcome.staleVectorKeys.isEmpty()) {
+                0
+            } else {
+                val removed = vectorStore.removeRawKeys(outcome.staleVectorKeys.toLongArray())
+                if (removed > 0) {
+                    vectorStore.flushIfDirty()
+                }
+                removed
+            }
+        }
+        if (reclaimSpace && deletedAny) {
+            ftsStore.reclaimSpace()
+        }
+        refreshCounts()
+        return removedVectors
     }
 
     /**
@@ -428,9 +534,14 @@ internal class SearchIndexingCoordinator(
             toTextInput(record)
         }
         if (inputs.isEmpty()) return
-        val staleKeys = ftsStore.upsertRecordsLight(inputs)
-        if (staleKeys.isNotEmpty()) {
-            vectorStore.removeRawKeys(staleKeys.toLongArray())
+        synchronized(indexWriteLock) {
+            for (item in inputs) {
+                evictedRecordIds.remove(item.recordId)
+            }
+            val staleKeys = ftsStore.upsertRecordsLight(inputs)
+            if (staleKeys.isNotEmpty()) {
+                vectorStore.removeRawKeys(staleKeys.toLongArray())
+            }
         }
         refreshCounts()
         wakeWorkersIfAllowed()
@@ -495,12 +606,32 @@ internal class SearchIndexingCoordinator(
                         }
                     }
                     if (missing.isNotEmpty()) {
-                        val staleKeys = ftsStore.upsertRecordsLight(missing)
-                        if (staleKeys.isNotEmpty()) {
-                            vectorStore.removeRawKeys(staleKeys.toLongArray())
+                        val upserted = synchronized(indexWriteLock) {
+                            val candidateIds = missing
+                                .asSequence()
+                                .map { it.recordId }
+                                .filter { it !in evictedRecordIds }
+                                .toList()
+                            if (candidateIds.isEmpty()) {
+                                false
+                            } else {
+                                val stillAlive = recordBox.get(candidateIds).mapTo(HashSet()) { it.id }
+                                val liveMissing = missing.filter { it.recordId in stillAlive && it.recordId !in evictedRecordIds }
+                                if (liveMissing.isEmpty()) {
+                                    false
+                                } else {
+                                    val staleKeys = ftsStore.upsertRecordsLight(liveMissing)
+                                    if (staleKeys.isNotEmpty()) {
+                                        vectorStore.removeRawKeys(staleKeys.toLongArray())
+                                    }
+                                    true
+                                }
+                            }
                         }
-                        refreshCounts()
-                        wakeWorkersIfAllowed()
+                        if (upserted) {
+                            refreshCounts()
+                            wakeWorkersIfAllowed()
+                        }
                     }
                     offset += chunk.size
                 }
@@ -513,9 +644,15 @@ internal class SearchIndexingCoordinator(
                     .or(UniversalRecord_.recordType.equal("subject"))
             ).build().find()
             if (specialRecords.isNotEmpty()) {
-                val staleKeys = ftsStore.upsertRecordsLight(specialRecords.map { toTextInput(it) })
-                if (staleKeys.isNotEmpty()) {
-                    vectorStore.removeRawKeys(staleKeys.toLongArray())
+                synchronized(indexWriteLock) {
+                    val liveSpecialIds = recordBox.get(specialRecords.map { it.id }).mapTo(HashSet()) { it.id }
+                    val liveSpecial = specialRecords.filter { it.id in liveSpecialIds && it.id !in evictedRecordIds }
+                    if (liveSpecial.isNotEmpty()) {
+                        val staleKeys = ftsStore.upsertRecordsLight(liveSpecial.map { toTextInput(it) })
+                        if (staleKeys.isNotEmpty()) {
+                            vectorStore.removeRawKeys(staleKeys.toLongArray())
+                        }
+                    }
                 }
             }
 
@@ -615,7 +752,11 @@ internal class SearchIndexingCoordinator(
                         }
 
                         val chunks = ftsStore.ensureTextChunks(recordId, TextChunker.chunk(body))
+                        if (chunks.isEmpty()) {
+                            continue
+                        }
                         var interrupted = false
+                        var recordRemoved = false
                         for (chunk in chunks) {
                             if (chunk.vecStatus != IndexStatus.PENDING) continue
                             if (!canRunSemanticIndexing()) {
@@ -626,12 +767,20 @@ internal class SearchIndexingCoordinator(
                             val safeEnd = chunk.charEnd.coerceIn(safeStart, body.length)
                             val chunkText = body.substring(safeStart, safeEnd)
                             val vector = modelManager.embedDocumentChunk(title, chunkText)
+                            val committed = synchronized(indexWriteLock) {
+                                commitChunkVectorIfPresent(
+                                    ftsStore = ftsStore,
+                                    chunkId = chunk.chunkId,
+                                    vector = vector,
+                                    upsertChunkVector = { id, vec -> vectorStore.upsertTextChunkVector(id, vec) }
+                                )
+                            }
+                            if (!committed) {
+                                recordRemoved = true
+                                break
+                            }
                             if (vector != null) {
-                                vectorStore.upsertTextChunkVector(chunk.chunkId, vector)
-                                ftsStore.markTextChunkVectorStatus(chunk.chunkId, IndexStatus.DONE)
                                 dirtyCount++
-                            } else {
-                                ftsStore.markTextChunkVectorStatus(chunk.chunkId, IndexStatus.FAILED)
                             }
                             if (dirtyCount >= FLUSH_EVERY_N) {
                                 vectorStore.flushIfDirty()
@@ -639,12 +788,20 @@ internal class SearchIndexingCoordinator(
                             }
                         }
 
-                        if (interrupted) {
-                            break
+                        if (interrupted || recordRemoved) {
+                            if (interrupted) break
+                            continue
                         }
 
-                        val allDone = ftsStore.finalizeRecordTextVectorStatus(recordId)
-                        if (allDone && vectorStore.removeTextVector(recordId)) {
+                        val removedLegacy = synchronized(indexWriteLock) {
+                            if (!ftsStore.hasRecord(recordId)) {
+                                false
+                            } else {
+                                val allDone = ftsStore.finalizeRecordTextVectorStatus(recordId)
+                                allDone && vectorStore.removeTextVector(recordId)
+                            }
+                        }
+                        if (removedLegacy) {
                             dirtyCount++
                         }
                         if (dirtyCount >= FLUSH_EVERY_N) {
@@ -699,12 +856,16 @@ internal class SearchIndexingCoordinator(
                         null
                     }
 
-                    if (imgVector != null) {
-                        vectorStore.upsertImageVector(task.imageId, imgVector)
-                        ftsStore.markImageVectorResult(task.imageId, IndexStatus.DONE)
+                    val committedImage = synchronized(indexWriteLock) {
+                        commitImageVectorIfPresent(
+                            ftsStore = ftsStore,
+                            imageId = task.imageId,
+                            vector = imgVector,
+                            upsertImageVector = { id, vec -> vectorStore.upsertImageVector(id, vec) }
+                        )
+                    }
+                    if (committedImage && imgVector != null) {
                         dirtyCount++
-                    } else {
-                        ftsStore.markImageVectorResult(task.imageId, IndexStatus.FAILED)
                     }
 
                     if (dirtyCount >= FLUSH_EVERY_N) {
@@ -888,6 +1049,69 @@ internal class SearchIndexingCoordinator(
         private const val OCR_CONCURRENCY = 2
         private const val FLUSH_EVERY_N = 20
         private const val UI_REFRESH_EVERY_N = 5
+
+        internal fun removeRecordsFromStores(
+            recordIds: Collection<Long>,
+            ftsStore: SearchFtsStore,
+            reclaimSpace: Boolean = true,
+            removeVectorKeys: (LongArray) -> Int,
+            flushVectors: () -> Unit
+        ): Int {
+            val outcome = ftsStore.removeRecordsReturningOutcome(recordIds, reclaimSpace = false)
+            val removed = if (outcome.staleVectorKeys.isEmpty()) {
+                0
+            } else {
+                val count = removeVectorKeys(outcome.staleVectorKeys.toLongArray())
+                if (count > 0) {
+                    flushVectors()
+                }
+                count
+            }
+            if (reclaimSpace && outcome.deletedAny) {
+                ftsStore.reclaimSpace()
+            }
+            return removed
+        }
+
+        /**
+         * Guards GPU text-chunk writeback against concurrent cold-record pruning:
+         * returns false and discards [vector] if the chunk row was already evicted.
+         */
+        internal fun commitChunkVectorIfPresent(
+            ftsStore: SearchFtsStore,
+            chunkId: Long,
+            vector: FloatArray?,
+            upsertChunkVector: (Long, FloatArray) -> Unit
+        ): Boolean {
+            if (!ftsStore.hasTextChunk(chunkId)) return false
+            if (vector != null) {
+                upsertChunkVector(chunkId, vector)
+                ftsStore.markTextChunkVectorStatus(chunkId, IndexStatus.DONE)
+            } else {
+                ftsStore.markTextChunkVectorStatus(chunkId, IndexStatus.FAILED)
+            }
+            return true
+        }
+
+        /**
+         * Guards GPU image-vector writeback against concurrent cold-record pruning:
+         * returns false and discards [vector] if the image state row was already evicted.
+         */
+        internal fun commitImageVectorIfPresent(
+            ftsStore: SearchFtsStore,
+            imageId: Long,
+            vector: FloatArray?,
+            upsertImageVector: (Long, FloatArray) -> Unit
+        ): Boolean {
+            if (!ftsStore.hasImage(imageId)) return false
+            if (vector != null) {
+                upsertImageVector(imageId, vector)
+                ftsStore.markImageVectorResult(imageId, IndexStatus.DONE)
+            } else {
+                ftsStore.markImageVectorResult(imageId, IndexStatus.FAILED)
+            }
+            return true
+        }
 
         fun create(
             context: Context,

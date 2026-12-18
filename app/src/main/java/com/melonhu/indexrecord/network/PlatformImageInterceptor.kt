@@ -18,7 +18,7 @@ object PlatformImageInterceptor : Interceptor {
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        return chain.proceed(rewrite(chain.request()))
+        return com.melonhu.indexrecord.nas.NasImageProxyInterceptor.intercept(chain, ::rewrite)
     }
 
     internal fun rewrite(request: Request): Request {

@@ -354,4 +354,13 @@ class TiebaParserTest {
         assertEquals("作者", record.authorName)
         assertTrue(record.content.contains("p.jpg"))
     }
+
+    @Test fun deletedThreadApiErrorIsIgnoredAndConsumesRawInsteadOfRetryingForever() {
+        val deletedProto = b(1, wire(n(1, 4), s(2, "贴子可能已被删除"), s(3, "贴子可能已被删除")))
+        val raw = RawData(url = pageUrl, json = envelope(deletedProto), hostApp = "com.baidu.tieba", timestamp = 123456)
+        val result = TiebaParser.parseResult(raw, pageUrl.substringBefore('?'))
+        assertTrue(result is com.melonhu.indexrecord.parser.ParseResult.Ignored)
+        assertTrue(result.consumeRaw)
+        assertTrue(result.records.isEmpty())
+    }
 }

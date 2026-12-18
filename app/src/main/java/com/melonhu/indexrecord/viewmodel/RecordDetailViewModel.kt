@@ -13,6 +13,7 @@ import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.immutableList
 import com.melonhu.indexrecord.data.model.toDetailRecord
 import com.melonhu.indexrecord.data.model.toEntity
+import com.melonhu.indexrecord.data.repository.NasDetailFallbackException
 import com.melonhu.indexrecord.data.repository.RecordDetailRepository
 import com.melonhu.indexrecord.data.repository.RecordDetailSnapshot
 import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
@@ -65,7 +66,8 @@ internal fun recordDetailStates(
                 },
                 onFailure = {
                     if (it is CancellationException) throw it
-                    emit(RecordDetailUiState(latest, DetailLoadState.Failed(READ_ERROR)))
+                    val message = (it as? NasDetailFallbackException)?.message ?: READ_ERROR
+                    emit(RecordDetailUiState(latest, DetailLoadState.Failed(message)))
                 }
             )
         }

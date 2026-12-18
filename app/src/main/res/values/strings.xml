@@ -179,7 +179,7 @@
     <string name="settings_theme_color_cyan">天青色</string>
     <string name="settings_theme_color_ice_blue">冰蓝色</string>
     <string name="settings_app_icon">桌面图标</string>
-    <string name="settings_app_icon_christmas_sphynx">圣诞斯芬克斯</string>
+    <string name="settings_app_icon_christmas_sphynx">圣诞猫帽</string>
     <string name="settings_app_icon_classic">经典修女服</string>
     <string name="settings_app_icon_nt22r_dress">晚宴礼服</string>
     <string name="settings_app_icon_komoe_pajamas">兔耳睡衣</string>
@@ -433,6 +433,8 @@
     <string name="settings_use_github_proxy">使用 GitHub 代理</string>
     <string name="settings_section_data">数据</string>
     <string name="settings_section_data_desc">导入导出与增量合并</string>
+    <string name="settings_section_nas">NAS 伴生协同</string>
+    <string name="settings_section_nas_desc">远程备份、原图归档与混合检索</string>
     <string name="data_overview_title">本地数据库</string>
     <string name="data_overview_counts">记录 %1$d 条 · 历史快照 %2$d 条</string>
     <string

@@ -260,7 +260,8 @@ private fun AppIconPickerDialog(
                                             MaterialTheme.colorScheme.onSurface
                                         },
                                         textAlign = TextAlign.Center,
-                                        maxLines = 2,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }

@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.annotation.Keep
 import com.google.gson.Gson
 import com.melonhu.indexrecord.BuildConfig
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -39,11 +40,13 @@ object AppUpdateChecker {
         "https://github.com/Xposed-Modules-Repo/com.melonhu.indexrecord/releases/latest"
 
     private val client = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val downloadClient = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS))
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()

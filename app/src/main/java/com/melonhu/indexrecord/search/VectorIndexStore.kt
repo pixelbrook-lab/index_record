@@ -269,6 +269,23 @@ internal class VectorIndexStore(
         }
     }
 
+    /**
+     * Unloads the in-memory USearch graph completely and removes on-disk files without re-allocating
+     * an empty native index or marking dirty, preventing future `flushIfDirty()` calls from rewriting stale data.
+     */
+    fun clearAndReleaseDisk() {
+        rwLock.write {
+            if (nativePtr != 0L) {
+                UsearchNative.nativeDestroy(nativePtr)
+                nativePtr = 0L
+            }
+            if (indexFile.exists()) indexFile.delete()
+            val tmpFile = File(indexFile.parentFile, "${indexFile.name}.tmp")
+            if (tmpFile.exists()) tmpFile.delete()
+            dirty = false
+        }
+    }
+
     private fun ensureOpen() {
         if (nativePtr == 0L) {
             nativePtr = openOrCreate()

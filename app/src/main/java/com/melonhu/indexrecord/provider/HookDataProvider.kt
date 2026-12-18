@@ -5,11 +5,14 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.net.Uri
 import android.os.Binder
+import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
+import com.melonhu.indexrecord.nas.NasMediaRelayManager
+import com.melonhu.indexrecord.nas.NasSettings
 import io.objectbox.Box
 import java.io.File
 import java.io.FileNotFoundException
@@ -19,8 +22,15 @@ class HookDataProvider : ContentProvider() {
 
     companion object {
         const val AUTHORITY = "com.melonhu.indexrecord.provider"
-        val URI: Uri = Uri.parse("content://$AUTHORITY/raw_data")
-        val PAYLOAD_URI: Uri = Uri.parse("content://$AUTHORITY/raw_payload")
+        val URI: Uri by lazy { Uri.parse("content://$AUTHORITY/raw_data") }
+        val PAYLOAD_URI: Uri by lazy { Uri.parse("content://$AUTHORITY/raw_payload") }
+        val MEDIA_RELAY_URI: Uri by lazy { Uri.parse("content://$AUTHORITY/media_relay") }
+        val MEDIA_PAYLOAD_URI: Uri by lazy { Uri.parse("content://$AUTHORITY/media_payload") }
+        const val METHOD_GET_MEDIA_RELAY_CONFIG = "get_media_relay_config"
+        private val SAFE_TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+        internal fun isSafeToken(token: String?): Boolean =
+            !token.isNullOrBlank() && SAFE_TOKEN_REGEX.matches(token)
     }
 
     private lateinit var rawDataBox: Box<RawData>
@@ -34,16 +44,40 @@ class HookDataProvider : ContentProvider() {
         return true
     }
 
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        val ctx = context ?: return null
+        if (method == METHOD_GET_MEDIA_RELAY_CONFIG) {
+            return try {
+                enforceCallerAllowed()
+                NasSettings.init(ctx)
+                val cfg = NasSettings.current()
+                Bundle().apply {
+                    putBoolean("enabled", cfg.isConfigured && cfg.mediaRelayEnabled)
+                    putBoolean("wifiOnly", cfg.mediaRelayWifiOnly)
+                }
+            } catch (_: SecurityException) {
+                null
+            }
+        }
+        return super.call(method, arg, extras)
+    }
+
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        if (context == null) return null
+        val ctx = context ?: return null
         val segments = uri.pathSegments ?: return null
-        if (segments.size != 2 || segments[0] != "raw_payload") return null
+        if (segments.size != 2) return null
+        val bucket = segments[0]
+        if (bucket != "raw_payload" && bucket != "media_payload") return null
         if (!mode.contains("w")) throw FileNotFoundException()
         enforceCallerAllowed()
 
         val token = segments[1]
-        val dir = File(context!!.cacheDir, "hook_payload")
-        if (!dir.exists()) dir.mkdirs()
+        if (!isSafeToken(token)) throw FileNotFoundException("Invalid token")
+        val dir = if (bucket == "media_payload") {
+            NasMediaRelayManager.stagingDir(ctx)
+        } else {
+            File(ctx.cacheDir, "hook_payload").also { if (!it.exists()) it.mkdirs() }
+        }
         val file = File(dir, "$token.bin")
         return ParcelFileDescriptor.open(
             file,
@@ -52,8 +86,25 @@ class HookDataProvider : ContentProvider() {
     }
 
     override fun insert(uri: Uri, values: ContentValues?): Uri? {
-        if (!::rawDataBox.isInitialized) return null
         values ?: return null
+        val firstSegment = uri.pathSegments?.firstOrNull()
+        if (firstSegment == "media_relay") {
+            val ctx = context ?: return null
+            return try {
+                enforceCallerAllowed()
+                val token = values.getAsString("payloadToken").orEmpty()
+                val url = values.getAsString("url").orEmpty()
+                val host = values.getAsString("hostApp").orEmpty()
+                val contentType = values.getAsString("contentType").orEmpty()
+                if (!isSafeToken(token) || url.isBlank()) return null
+                val ok = NasMediaRelayManager.enqueueFromProvider(ctx, token, url, host, contentType)
+                if (ok) Uri.withAppendedPath(uri, token) else null
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
+            }
+        }
+        if (!::rawDataBox.isInitialized) return null
         try {
             enforceCallerAllowed()
             val url = values.getAsString("url") ?: ""
@@ -68,6 +119,7 @@ class HookDataProvider : ContentProvider() {
                 ?: System.currentTimeMillis()
             val payloadToken = values.getAsString("payloadToken")
             val json = if (!payloadToken.isNullOrBlank()) {
+                if (!isSafeToken(payloadToken)) return null
                 val dir = File(context!!.cacheDir, "hook_payload")
                 val file = File(dir, "$payloadToken.bin")
                 if (!file.exists()) return null

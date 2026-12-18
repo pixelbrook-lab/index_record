@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.ui.search
 
 import android.text.format.Formatter
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -125,6 +126,8 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
     val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
     val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
     val indexingState by viewModel.indexingState.collectAsState()
+    val nasSearchNotice by viewModel.nasSearchNotice.collectAsState()
+    val nasSearchDegraded by viewModel.nasSearchDegraded.collectAsState()
     val uiState by viewModel.searchFlow.collectAsState(initial = SearchUiState())
     val navigation: DetailNavigationViewModel = viewModel(key = "search_detail_nav")
     val listState = rememberLazyListState()
@@ -230,6 +233,48 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
                     )
+                }
+
+                if (!nasSearchNotice.isNullOrBlank() && query.isNotBlank()) {
+                    val badgeDotColor = if (nasSearchDegraded) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                    val badgeBg = if (nasSearchDegraded) {
+                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeBg,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(badgeDotColor)
+                            )
+                            Text(
+                                text = nasSearchNotice.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (nasSearchDegraded) {
+                                    MaterialTheme.colorScheme.onTertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 when {

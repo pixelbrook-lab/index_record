@@ -23,21 +23,34 @@ object TiebaParser : RawDataParser {
 
     override fun parse(raw: RawData, cleanUrl: String): List<UniversalRecord> = parseResult(raw, cleanUrl).records
 
-    private fun parseDecoded(raw: RawData, cleanUrl: String): List<UniversalRecord> {
-        val path = endpoint(cleanUrl) ?: return emptyList()
+    private fun parseDecodedResult(raw: RawData, cleanUrl: String): ParseResult {
+        val path = endpoint(cleanUrl) ?: return ParseResult.Success(emptyList())
         val floorResponse = path.endsWith("/floor")
         val root = decode(raw.json, path)
         val response = root.obj("response").takeIf { it.size() > 0 } ?: root
         val error = response.obj("error")
-        require(error.number("errorno", "error_code", "errorCode") == 0L &&
-            response.number("error_code", "errorCode") == 0L) { "Tieba API returned an error" }
+        val nestedCode = error.number("errorno", "error_code", "errorCode")
+        val topCode = response.number("error_code", "errorCode")
+        if (nestedCode != 0L || topCode != 0L) {
+            val code = if (nestedCode != 0L) nestedCode else topCode
+            val msg = error.text("usermsg", "errmsg", "error_msg")
+                .ifBlank { response.text("error_msg", "errmsg") }
+            val isPermanentDeleted = code == 4L ||
+                msg.contains("已删除") || msg.contains("不存在") || msg.contains("已被删")
+            if (isPermanentDeleted) {
+                return ParseResult.Ignored(
+                    if (msg.isNotBlank()) "Tieba deleted/unavailable ($code): $msg" else "Tieba deleted ($code)"
+                )
+            }
+            throw IllegalArgumentException("Tieba API returned an error")
+        }
         val data = response.obj("data")
-        if (data.size() == 0) return emptyList()
-        return records(raw, cleanUrl, data, floorResponse)
+        if (data.size() == 0) return ParseResult.Success(emptyList())
+        return ParseResult.Success(records(raw, cleanUrl, data, floorResponse))
     }
 
     override fun parseResult(raw: RawData, cleanUrl: String): ParseResult = ParseResult.attempt("tieba.decode") {
-        ParseResult.Success(parseDecoded(raw, cleanUrl))
+        parseDecodedResult(raw, cleanUrl)
     }
 
     private fun endpoint(url: String): String? = try {

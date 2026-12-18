@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Process-scoped search & indexing runtime initialized off the main thread.
@@ -134,6 +135,19 @@ internal object SearchRuntime {
         return initDeferred?.await()
     }
 
+    suspend fun search(
+        query: String,
+        filter: SearchFilter = SearchFilter(),
+        limit: Int = 60
+    ): HybridSearchOutput {
+        return com.melonhu.indexrecord.nas.NasSearchGateway.search(
+            query = query,
+            filter = filter,
+            limit = limit,
+            localEngineProvider = ::awaitEngine
+        )
+    }
+
     fun onRecordsPersisted(records: List<UniversalRecord>) {
         if (records.isEmpty()) return
         val coord = coordinator
@@ -175,6 +189,16 @@ internal object SearchRuntime {
         coordinator?.clearImageCache()
     }
 
+    suspend fun clearImageCacheSync() {
+        val coord = coordinator ?: run {
+            awaitEngine()
+            coordinator
+        }
+        coord?.let {
+            withContext(Dispatchers.IO) { it.clearImageCacheSync() }
+        }
+    }
+
     fun startModelDownload() {
         val coord = coordinator
         if (coord != null) {
@@ -199,6 +223,36 @@ internal object SearchRuntime {
         coordinator?.deleteDownloadedModel()
     }
 
+    suspend fun deleteDownloadedModelSync() {
+        val coord = coordinator ?: run {
+            awaitEngine()
+            coordinator
+        }
+        coord?.let {
+            withContext(Dispatchers.IO) { it.deleteDownloadedModelSync() }
+        }
+    }
+
+    suspend fun clearVectorIndexSync() {
+        val coord = coordinator ?: run {
+            awaitEngine()
+            coordinator
+        }
+        coord?.let {
+            withContext(Dispatchers.IO) { it.clearVectorIndexOnlySync() }
+        }
+    }
+
+    suspend fun clearFtsIndexSync(keepPaused: Boolean = false) {
+        val coord = coordinator ?: run {
+            awaitEngine()
+            coordinator
+        }
+        coord?.let {
+            withContext(Dispatchers.IO) { it.clearFtsIndexOnlySync(keepPaused = keepPaused) }
+        }
+    }
+
     fun clearAllIndexes() {
         val coord = coordinator
         if (coord != null) {
@@ -208,6 +262,21 @@ internal object SearchRuntime {
                 awaitEngine()
                 coordinator?.clearAllIndexes()
             }
+        }
+    }
+
+    suspend fun removeRecords(recordIds: Collection<Long>, reclaimSpace: Boolean = true): Int {
+        if (recordIds.isEmpty()) return 0
+        val coord = coordinator ?: run {
+            awaitEngine()
+            coordinator
+        }
+        return if (coord != null) {
+            withContext(Dispatchers.IO) {
+                coord.removeRecords(recordIds, reclaimSpace = reclaimSpace)
+            }
+        } else {
+            0
         }
     }
 

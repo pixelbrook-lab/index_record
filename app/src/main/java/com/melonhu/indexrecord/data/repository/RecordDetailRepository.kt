@@ -3,8 +3,15 @@ package com.melonhu.indexrecord.data.repository
 import io.objectbox.Box
 import io.objectbox.BoxStore
 import io.objectbox.query.QueryBuilder.StringOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.ObjectBox
+import com.melonhu.indexrecord.nas.NasDetailFallback
+import com.melonhu.indexrecord.nas.NasDetailFetchResult
+import com.melonhu.indexrecord.nas.NasRemoteDetail
 import com.melonhu.indexrecord.data.model.DetailRecord
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.RecordRelation
@@ -48,15 +55,166 @@ internal class RecordDetailSnapshot(
     val comments: List<DetailRecord> = immutableList(comments)
 }
 
+internal class NasDetailFallbackException(
+    message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
 /** Strategies differ, but each publishes one complete, transaction-consistent snapshot. */
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class RecordDetailRepository(private val store: BoxStore = ObjectBox.store) {
     fun observe(record: UniversalRecord): Flow<Result<RecordDetailSnapshot>> {
         val seed = record.copy()
         return observeRecordSnapshots(store) {
             val source = RecordDetailQueries(store.boxFor(UniversalRecord::class.java), seed.platform)
-            assembleRecordDetailSnapshot(seed, source::find, source::comments)
+            val localRecord = source.find(seed.identity)
+            val localHit = localRecord != null
+            val localSnapshot = assembleRecordDetailSnapshot(seed, source::find, source::comments)
+            Triple(localHit, localSnapshot, source)
+        }.transformLatest { result ->
+            if (result.isFailure) {
+                emit(Result.failure(result.exceptionOrNull()!!))
+                return@transformLatest
+            }
+            val (localHit, localSnapshot, source) = result.getOrThrow()
+            if (localHit) {
+                // Zero-latency local emit first
+                emit(Result.success(localSnapshot))
+                if (!NasDetailFallback.isEnabled()) return@transformLatest
+
+                // Background supplement for pruned older comments or pruned parent record
+                val remoteRes = withContext(Dispatchers.IO) {
+                    NasDetailFallback.fetchDetailed(seed.identity)
+                }
+                if (remoteRes is NasDetailFetchResult.Found) {
+                    val merged = withContext(Dispatchers.IO) {
+                        assembleMergedDetailSnapshot(
+                            seed = seed,
+                            localFind = source::find,
+                            localComments = source::comments,
+                            remote = remoteRes.detail
+                        )
+                    }
+                    if (hasMeaningfulDetailSupplement(localSnapshot, merged)) {
+                        emit(Result.success(merged))
+                    }
+                }
+            } else {
+                if (!NasDetailFallback.isEnabled()) {
+                    emit(Result.success(localSnapshot))
+                    return@transformLatest
+                }
+                val remoteRes = withContext(Dispatchers.IO) {
+                    NasDetailFallback.fetchDetailed(seed.identity)
+                }
+                when (remoteRes) {
+                    is NasDetailFetchResult.Found -> {
+                        val merged = withContext(Dispatchers.IO) {
+                            assembleMergedDetailSnapshot(
+                                seed = seed,
+                                localFind = source::find,
+                                localComments = source::comments,
+                                remote = remoteRes.detail
+                            )
+                        }
+                        emit(Result.success(merged))
+                    }
+                    NasDetailFetchResult.NotFound -> {
+                        emit(Result.success(localSnapshot))
+                    }
+                    is NasDetailFetchResult.Error -> {
+                        emit(
+                            Result.failure(
+                                NasDetailFallbackException(
+                                    "无法从 NAS 拉取冷数据详情（${remoteRes.message}），请点击重试",
+                                    remoteRes.cause
+                                )
+                            )
+                        )
+                    }
+                }
+            }
         }
     }
+}
+
+internal fun assembleMergedDetailSnapshot(
+    seed: UniversalRecord,
+    localFind: (RecordIdentity) -> UniversalRecord?,
+    localComments: (UniversalRecord) -> List<UniversalRecord>,
+    remote: NasRemoteDetail
+): RecordDetailSnapshot {
+    fun findRemote(id: RecordIdentity): UniversalRecord? = when {
+        remote.record.identity == id -> remote.record
+        remote.relatedParent?.identity == id -> remote.relatedParent
+        else -> remote.comments.firstOrNull { it.identity == id }
+    }
+
+    val mergedFind: (RecordIdentity) -> UniversalRecord? = { id ->
+        val localRec = localFind(id)
+        val remoteRec = findRemote(id)
+        when {
+            localRec != null && remoteRec != null -> resolveRecordIdentity(listOf(localRec, remoteRec)) ?: localRec
+            localRec != null -> localRec
+            else -> remoteRec
+        }
+    }
+
+    val mergedComments: (UniversalRecord) -> List<UniversalRecord> = { target ->
+        mergeLocalAndRemoteComments(
+            target = target,
+            localComments = localComments(target),
+            remoteComments = remote.comments
+        )
+    }
+
+    return assembleRecordDetailSnapshot(
+        seed = seed,
+        find = mergedFind,
+        comments = mergedComments
+    )
+}
+
+internal fun mergeLocalAndRemoteComments(
+    target: UniversalRecord,
+    localComments: List<UniversalRecord>,
+    remoteComments: List<UniversalRecord>
+): List<UniversalRecord> {
+    if (localComments.isEmpty()) return remoteComments.filter { it.identity != target.identity }
+    if (remoteComments.isEmpty()) return localComments
+
+    val grouped = LinkedHashMap<RecordIdentity, MutableList<UniversalRecord>>()
+    for (c in localComments) {
+        if (c.identity == target.identity) continue
+        grouped.getOrPut(c.identity) { ArrayList(2) }.add(c)
+    }
+    for (c in remoteComments) {
+        if (c.identity == target.identity) continue
+        grouped.getOrPut(c.identity) { ArrayList(2) }.add(c)
+    }
+
+    val merged = ArrayList<UniversalRecord>(grouped.size)
+    for (candidates in grouped.values) {
+        if (candidates.size == 1) {
+            merged.add(candidates[0])
+        } else {
+            val winner = resolveRecordIdentity(candidates) ?: candidates[0]
+            merged.add(winner)
+        }
+    }
+    return merged
+}
+
+private fun hasMeaningfulDetailSupplement(
+    local: RecordDetailSnapshot,
+    merged: RecordDetailSnapshot
+): Boolean {
+    if (merged.comments.size > local.comments.size) return true
+    if (local.related?.record == null && merged.related?.record != null) return true
+    if (local.rootRecord == null && merged.rootRecord != null) return true
+    if (merged.record.captureTime > local.record.captureTime) return true
+    val localCommentIds = local.comments.mapTo(HashSet()) { it.identity }
+    return merged.comments.any { it.identity !in localCommentIds }
 }
 
 internal fun assembleRecordDetailSnapshot(

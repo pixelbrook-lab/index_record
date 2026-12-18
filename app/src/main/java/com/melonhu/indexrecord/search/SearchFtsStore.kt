@@ -74,6 +74,11 @@ internal data class TextChunkInfo(
     val charEnd: Int
 )
 
+internal data class RemoveRecordsOutcome(
+    val staleVectorKeys: List<Long>,
+    val deletedAny: Boolean
+)
+
 internal data class IndexingCounts(
     val pendingText: Int,
     val doneText: Int,
@@ -113,25 +118,41 @@ internal data class RecordMetadataUpdate(
 )
 
 internal class SearchFtsStore(
-    dbPath: String,
-    driver: SQLiteDriver = BundledSQLiteDriver()
+    private val dbPath: String,
+    private val driver: SQLiteDriver = BundledSQLiteDriver()
 ) : AutoCloseable {
 
     private val lock = Any()
+    private val isInMemory: Boolean = (dbPath == ":memory:")
+    private var _connection: SQLiteConnection? = null
+
     private val connection: SQLiteConnection
+        get() = ensureConnectionLocked()
+
+    private val isClearedOnDiskLocked: Boolean
+        get() = _connection == null && !isInMemory && !File(dbPath).exists()
 
     init {
-        if (dbPath != ":memory:") {
-            File(dbPath).parentFile?.mkdirs()
+        synchronized(lock) {
+            ensureConnectionLocked()
         }
-        connection = driver.open(dbPath)
-        initSchema()
     }
 
-    private fun initSchema() = synchronized(lock) {
-        connection.exec("PRAGMA journal_mode=WAL;")
-        connection.exec("PRAGMA synchronous=NORMAL;")
-        connection.exec("PRAGMA busy_timeout=5000;")
+    private fun ensureConnectionLocked(): SQLiteConnection {
+        _connection?.let { return it }
+        if (!isInMemory) {
+            File(dbPath).parentFile?.mkdirs()
+        }
+        val opened = driver.open(dbPath)
+        _connection = opened
+        initSchemaLocked(opened)
+        return opened
+    }
+
+    private fun initSchemaLocked(conn: SQLiteConnection) {
+        conn.exec("PRAGMA journal_mode=WAL;")
+        conn.exec("PRAGMA synchronous=NORMAL;")
+        conn.exec("PRAGMA busy_timeout=5000;")
 
         connection.exec(
             """
@@ -319,6 +340,7 @@ internal class SearchFtsStore(
     }
 
     fun getAllIndexedRecordIds(): HashSet<Long> = synchronized(lock) {
+        if (isClearedOnDiskLocked) return HashSet()
         val ids = HashSet<Long>()
         connection.prepare("SELECT record_id FROM record_index_state").use { stmt ->
             while (stmt.step()) {
@@ -458,12 +480,51 @@ internal class SearchFtsStore(
         }
     }
 
+    fun hasRecord(recordId: Long): Boolean {
+        if (recordId <= 0L) return false
+        return synchronized(lock) {
+            if (isClearedOnDiskLocked) return@synchronized false
+            hasRecordInternal(recordId)
+        }
+    }
+
+    fun hasTextChunk(chunkId: Long): Boolean {
+        if (chunkId <= 0L) return false
+        return synchronized(lock) {
+            if (isClearedOnDiskLocked) return@synchronized false
+            connection.prepare("SELECT 1 FROM text_chunk_index_state WHERE id = ? LIMIT 1").use { stmt ->
+                stmt.bindLong(1, chunkId)
+                stmt.step()
+            }
+        }
+    }
+
+    fun hasImage(imageId: Long): Boolean {
+        if (imageId <= 0L) return false
+        return synchronized(lock) {
+            if (isClearedOnDiskLocked) return@synchronized false
+            connection.prepare("SELECT 1 FROM image_index_state WHERE id = ? LIMIT 1").use { stmt ->
+                stmt.bindLong(1, imageId)
+                stmt.step()
+            }
+        }
+    }
+
+    private fun hasRecordInternal(recordId: Long): Boolean =
+        connection.prepare("SELECT 1 FROM record_index_state WHERE record_id = ? LIMIT 1").use { stmt ->
+            stmt.bindLong(1, recordId)
+            stmt.step()
+        }
+
     fun ensureTextChunks(
         recordId: Long,
         chunks: List<TextChunk>,
         now: Long = System.currentTimeMillis()
     ): List<PendingTextChunk> = synchronized(lock) {
         inTx {
+            if (!hasRecordInternal(recordId)) {
+                return@inTx emptyList()
+            }
             val existing = loadTextChunksForRecordInternal(recordId)
             if (existing.isNotEmpty()) {
                 return@inTx existing
@@ -716,6 +777,7 @@ internal class SearchFtsStore(
     }
 
     fun nextPendingTextRecordIds(limit: Int): List<Long> = synchronized(lock) {
+        if (isClearedOnDiskLocked) return emptyList()
         val result = ArrayList<Long>(limit)
         connection.prepare(
             "SELECT record_id FROM record_index_state WHERE text_vec_status = 0 ORDER BY record_id DESC LIMIT ?"
@@ -729,6 +791,7 @@ internal class SearchFtsStore(
     }
 
     fun nextPendingDownloadOrOcrImages(limit: Int): List<PendingImageTask> = synchronized(lock) {
+        if (isClearedOnDiskLocked) return emptyList()
         val result = ArrayList<PendingImageTask>(limit)
         connection.prepare(
             """
@@ -748,6 +811,7 @@ internal class SearchFtsStore(
     }
 
     fun nextPendingVectorImages(limit: Int): List<PendingImageTask> = synchronized(lock) {
+        if (isClearedOnDiskLocked) return emptyList()
         val result = ArrayList<PendingImageTask>(limit)
         connection.prepare(
             """
@@ -776,6 +840,9 @@ internal class SearchFtsStore(
     )
 
     fun getIndexingCounts(): IndexingCounts = synchronized(lock) {
+        if (isClearedOnDiskLocked) {
+            return IndexingCounts(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        }
         var pendingText = 0
         var doneText = 0
         var failedText = 0
@@ -852,6 +919,7 @@ internal class SearchFtsStore(
     ): List<FtsHit> {
         val ftsQuery = SearchTokenizer.buildTextColumnQuery(query) ?: return emptyList()
         return synchronized(lock) {
+            if (isClearedOnDiskLocked) return@synchronized emptyList()
             val hits = ArrayList<FtsHit>(limit)
             val metaClause = buildMetadataClause(filter, alias = "s")
             val sql = if (metaClause == null) {
@@ -894,6 +962,7 @@ internal class SearchFtsStore(
     ): List<OcrFtsHit> {
         val ftsQuery = SearchTokenizer.buildOcrColumnQuery(query) ?: return emptyList()
         return synchronized(lock) {
+            if (isClearedOnDiskLocked) return@synchronized emptyList()
             val hits = ArrayList<FtsHit>(limit)
             val metaClause = buildMetadataClause(filter, alias = "s")
             val sql = if (metaClause == null) {
@@ -1166,19 +1235,188 @@ internal class SearchFtsStore(
         }
     }
 
-    fun clearAll() = synchronized(lock) {
-        inTx {
-            connection.exec("DELETE FROM records_fts;")
-            connection.exec("DELETE FROM record_index_state;")
-            connection.exec("DELETE FROM text_chunk_index_state;")
-            connection.exec("DELETE FROM image_index_state;")
-            setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+    /**
+     * Batch-deletes all FTS5 rows and index state entries belonging to [recordIds].
+     * Returns all stale vector keys (legacy text, text chunks, and images) so the caller can evict them from VectorIndexStore.
+     */
+    fun removeRecords(
+        recordIds: Collection<Long>,
+        reclaimSpace: Boolean = false
+    ): List<Long> = removeRecordsReturningOutcome(recordIds, reclaimSpace = reclaimSpace).staleVectorKeys
+
+    internal fun removeRecordsReturningOutcome(
+        recordIds: Collection<Long>,
+        reclaimSpace: Boolean = false
+    ): RemoveRecordsOutcome {
+        val distinctIds = recordIds.asSequence().filter { it > 0L }.distinct().toList()
+        if (distinctIds.isEmpty()) return RemoveRecordsOutcome(emptyList(), deletedAny = false)
+
+        val staleVectorKeys = ArrayList<Long>()
+        var anyDeleted = false
+        synchronized(lock) {
+            inTx {
+                for (batch in distinctIds.chunked(DELETE_BATCH_SIZE)) {
+                    val placeholders = batch.joinToString(",") { "?" }
+
+                    connection.prepare(
+                        "SELECT record_id FROM record_index_state WHERE record_id IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        while (stmt.step()) {
+                            staleVectorKeys.add(VectorIndexStore.textKey(stmt.getLong(0)))
+                            anyDeleted = true
+                        }
+                    }
+
+                    connection.prepare(
+                        "SELECT id FROM text_chunk_index_state WHERE record_id IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        while (stmt.step()) {
+                            staleVectorKeys.add(VectorIndexStore.textChunkKey(stmt.getLong(0)))
+                            anyDeleted = true
+                        }
+                    }
+
+                    connection.prepare(
+                        "SELECT id FROM image_index_state WHERE record_id IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        while (stmt.step()) {
+                            staleVectorKeys.add(VectorIndexStore.imageKey(stmt.getLong(0)))
+                            anyDeleted = true
+                        }
+                    }
+
+                    if (!anyDeleted) {
+                        connection.prepare(
+                            "SELECT rowid FROM records_fts WHERE rowid IN ($placeholders) LIMIT 1"
+                        ).use { stmt ->
+                            batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                            if (stmt.step()) {
+                                anyDeleted = true
+                            }
+                        }
+                    }
+
+                    connection.prepare(
+                        "DELETE FROM records_fts WHERE rowid IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        stmt.step()
+                    }
+                    connection.prepare(
+                        "DELETE FROM text_chunk_index_state WHERE record_id IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        stmt.step()
+                    }
+                    connection.prepare(
+                        "DELETE FROM image_index_state WHERE record_id IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        stmt.step()
+                    }
+                    connection.prepare(
+                        "DELETE FROM record_index_state WHERE record_id IN ($placeholders)"
+                    ).use { stmt ->
+                        batch.forEachIndexed { idx, id -> stmt.bindLong(idx + 1, id) }
+                        stmt.step()
+                    }
+                }
+            }
+
+            if (reclaimSpace && anyDeleted) {
+                reclaimSpaceInternal()
+            }
+        }
+        return RemoveRecordsOutcome(staleVectorKeys = staleVectorKeys, deletedAny = anyDeleted)
+    }
+
+    fun reclaimSpace() {
+        synchronized(lock) {
+            reclaimSpaceInternal()
+        }
+    }
+
+    private fun reclaimSpaceInternal() {
+        runCatching {
+            connection.exec("INSERT INTO records_fts(records_fts) VALUES('optimize');")
+            if (!isInMemory) {
+                connection.exec("VACUUM;")
+                connection.exec("PRAGMA wal_checkpoint(TRUNCATE);")
+            }
+        }
+    }
+
+    fun clearAll() {
+        synchronized(lock) {
+            if (isClearedOnDiskLocked) return
+            inTx {
+                connection.exec("DELETE FROM records_fts;")
+                connection.exec("DELETE FROM record_index_state;")
+                connection.exec("DELETE FROM text_chunk_index_state;")
+                connection.exec("DELETE FROM image_index_state;")
+                setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+            }
+        }
+    }
+
+    /**
+     * Safely checkpoints WAL, closes the live SQLite connection while holding [lock], and deletes
+     * the database plus `-wal`/`-shm` files on disk so no open handle is ever unlinked concurrently.
+     * Subsequent write operations lazily reopen and recreate schema on demand.
+     */
+    fun clearAndDeleteFiles() {
+        synchronized(lock) {
+            val active = _connection
+            if (active != null) {
+                if (!isInMemory) {
+                    runCatching { active.exec("PRAGMA wal_checkpoint(TRUNCATE);") }
+                }
+                runCatching { active.close() }
+                _connection = null
+            }
+            if (!isInMemory) {
+                val dbFile = File(dbPath)
+                runCatching { if (dbFile.exists()) dbFile.delete() }
+                runCatching { File("${dbFile.absolutePath}-wal").let { if (it.exists()) it.delete() } }
+                runCatching { File("${dbFile.absolutePath}-shm").let { if (it.exists()) it.delete() } }
+            } else {
+                ensureConnectionLocked()
+            }
+        }
+    }
+
+    /**
+     * Resets only vector indexing state columns to PENDING while preserving all FTS5 text & OCR rows.
+     * Used when the user clears only the local vector index without touching local FTS offline search.
+     */
+    fun resetVectorStatusesOnly(now: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            if (isClearedOnDiskLocked) return
+            inTx {
+                connection.prepare("UPDATE record_index_state SET text_vec_status = 0, updated_at = ?").use {
+                    it.bindLong(1, now)
+                    it.step()
+                }
+                connection.prepare("UPDATE text_chunk_index_state SET vec_status = 0, updated_at = ?").use {
+                    it.bindLong(1, now)
+                    it.step()
+                }
+                connection.prepare("UPDATE image_index_state SET vec_status = 0, updated_at = ?").use {
+                    it.bindLong(1, now)
+                    it.step()
+                }
+            }
         }
     }
 
     override fun close() {
         synchronized(lock) {
-            connection.close()
+            val active = _connection ?: return
+            _connection = null
+            runCatching { active.close() }
         }
     }
 
@@ -1311,6 +1549,7 @@ internal class SearchFtsStore(
     }
 
     companion object {
+        private const val DELETE_BATCH_SIZE = 400
         private const val META_TEXT_CHUNK_MIGRATION = "text_chunk_migration_v1"
         private const val META_DONE = "done"
     }

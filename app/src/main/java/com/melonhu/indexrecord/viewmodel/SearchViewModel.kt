@@ -14,8 +14,10 @@ import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
 import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.settings.RecordSettings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,7 +27,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -36,6 +37,12 @@ internal data class SearchUiState(
     val results: List<SearchResultItem> = emptyList(),
     val usedVectorSearch: Boolean = false,
     val searchError: String? = null
+)
+
+internal data class SearchQuerySignal(
+    val text: String,
+    val immediate: Boolean = false,
+    val seq: Long = 0L
 )
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -53,9 +60,11 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     private val _searchHistory = MutableStateFlow(historyStore.load())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
 
-    private val _searchTrigger = MutableStateFlow(0L)
+    private val _querySignal = MutableStateFlow(SearchQuerySignal(text = "", immediate = true, seq = 0L))
 
     val indexingState: StateFlow<SearchIndexingState> = SearchRuntime.indexingState
+    val nasSearchNotice: StateFlow<String?> = com.melonhu.indexrecord.nas.NasSearchGateway.lastSearchNotice
+    val nasSearchDegraded: StateFlow<Boolean> = com.melonhu.indexrecord.nas.NasSearchGateway.lastSearchDegraded
     val availablePlatformsFlow = optionRepository.availablePlatforms
     val availableTypesFlow = optionRepository.availableTypes
 
@@ -108,77 +117,39 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         SearchRuntime.boostForSearchScreen()
     }
 
-    val searchFlow = combine(
-        _query.debounce(180L),
-        _filter,
-        RecordSettings.searchResultLimit,
-        _searchTrigger
-    ) { q, filterState, resultLimit, _ ->
-        Triple(q.trim(), filterState, resultLimit)
-    }.flatMapLatest { (trimmedQuery, filterState, resultLimit) ->
-        if (trimmedQuery.isEmpty()) {
-            flowOf(
-                SearchUiState(
-                    query = "",
-                    isSearching = false
-                )
-            )
-        } else {
-            flow {
-                emit(
-                    _uiState.value.copy(
-                        query = trimmedQuery,
-                        isSearching = true,
-                        searchError = null
-                    )
-                )
-                val engine = SearchRuntime.awaitEngine()
-                if (engine == null) {
-                    emit(
-                        SearchUiState(
-                            query = trimmedQuery,
-                            isSearching = false
-                        )
-                    )
-                    return@flow
-                }
-                val output: Result<HybridSearchOutput> = runCatching {
-                    engine.search(trimmedQuery, filter = filterState, limit = resultLimit)
-                }
-                output.fold(
-                    onSuccess = { res ->
-                        emit(
-                            SearchUiState(
-                                query = res.query,
-                                isSearching = false,
-                                highlightTerms = res.highlightTerms,
-                                results = res.results,
-                                usedVectorSearch = res.usedVectorSearch,
-                                searchError = if (res.results.isEmpty()) res.errorMessage else null
-                            )
-                        )
-                    },
-                    onFailure = { err ->
-                        emit(
-                            SearchUiState(
-                                query = trimmedQuery,
-                                isSearching = false,
-                                searchError = err.message ?: err.javaClass.simpleName
-                            )
-                        )
-                    }
-                )
-            }
+    val searchFlow = buildSearchUiFlow(
+        requests = combine(
+            debouncedQueryFlow(_querySignal),
+            _filter,
+            RecordSettings.searchResultLimit
+        ) { signal, filterState, resultLimit ->
+            Triple(signal.text.trim(), filterState, resultLimit)
+        },
+        stateHolder = _uiState,
+        onBlankQuery = { com.melonhu.indexrecord.nas.NasSearchGateway.clearNotice() },
+        executeSearch = { trimmedQuery, filterState, resultLimit ->
+            SearchRuntime.search(trimmedQuery, filter = filterState, limit = resultLimit)
         }
-    }
+    )
 
     fun updateQuery(newQuery: String) {
+        if (newQuery == _query.value) return
         _query.value = newQuery
+        _querySignal.value = SearchQuerySignal(
+            text = newQuery,
+            immediate = newQuery.isBlank(),
+            seq = _querySignal.value.seq
+        )
     }
 
     fun submitSearch() {
-        recordSearchHistory(_query.value)
-        _searchTrigger.value = _searchTrigger.value + 1L
+        val current = _query.value
+        recordSearchHistory(current)
+        _querySignal.value = SearchQuerySignal(
+            text = current,
+            immediate = true,
+            seq = _querySignal.value.seq + 1L
+        )
     }
 
     fun recordSearchHistory(term: String = _query.value) {
@@ -189,7 +160,11 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     fun selectHistoryQuery(term: String) {
         _query.value = term
         recordSearchHistory(term)
-        _searchTrigger.value = _searchTrigger.value + 1L
+        _querySignal.value = SearchQuerySignal(
+            text = term,
+            immediate = true,
+            seq = _querySignal.value.seq + 1L
+        )
     }
 
     fun removeSearchHistory(term: String) {
@@ -331,5 +306,72 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
 
     fun deleteDownloadedModel() {
         SearchRuntime.deleteDownloadedModel()
+    }
+
+    companion object {
+        internal fun debouncedQueryFlow(
+            signals: Flow<SearchQuerySignal>,
+            debounceMillisProvider: () -> Long = {
+                com.melonhu.indexrecord.nas.NasSearchGateway.searchDebounceMillis()
+            }
+        ): Flow<SearchQuerySignal> = signals.debounce { signal ->
+            if (signal.immediate || signal.text.isBlank()) 0L else debounceMillisProvider()
+        }
+
+        internal fun buildSearchUiFlow(
+            requests: Flow<Triple<String, SearchFilter, Int>>,
+            stateHolder: MutableStateFlow<SearchUiState> = MutableStateFlow(SearchUiState()),
+            onBlankQuery: () -> Unit = {},
+            executeSearch: suspend (String, SearchFilter, Int) -> HybridSearchOutput
+        ): Flow<SearchUiState> = requests.flatMapLatest { (trimmedQuery, filterState, resultLimit) ->
+            if (trimmedQuery.isEmpty()) {
+                flow {
+                    onBlankQuery()
+                    val empty = SearchUiState(query = "", isSearching = false)
+                    stateHolder.value = empty
+                    emit(empty)
+                }
+            } else {
+                flow {
+                    val loading = stateHolder.value.copy(
+                        query = trimmedQuery,
+                        isSearching = true,
+                        searchError = null
+                    )
+                    stateHolder.value = loading
+                    emit(loading)
+
+                    val output: Result<HybridSearchOutput> = try {
+                        Result.success(executeSearch(trimmedQuery, filterState, resultLimit))
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure(t)
+                    }
+
+                    val next = output.fold(
+                        onSuccess = { res ->
+                            SearchUiState(
+                                query = res.query,
+                                isSearching = false,
+                                highlightTerms = res.highlightTerms,
+                                results = res.results,
+                                usedVectorSearch = res.usedVectorSearch,
+                                searchError = if (res.results.isEmpty()) res.errorMessage else null
+                            )
+                        },
+                        onFailure = { err ->
+                            SearchUiState(
+                                query = trimmedQuery,
+                                isSearching = false,
+                                searchError = err.message ?: err.javaClass.simpleName
+                            )
+                        }
+                    )
+                    stateHolder.value = next
+                    emit(next)
+                }
+            }
+        }
     }
 }
