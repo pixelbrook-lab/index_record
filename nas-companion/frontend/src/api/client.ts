@@ -48,6 +48,7 @@ export interface RecordItem {
 }
 
 export interface SearchHitItem {
+  thread?: { rootId:number;rooted:boolean;title:string;matches:{id:number;author:string;text:string;sources:string[]}[] };
   record: RecordItem;
   rrfScore: number;
   sources: string[];
@@ -59,6 +60,9 @@ export interface SearchHitItem {
 }
 
 export interface SearchResponse {
+  matchedCount?:number;
+  windowFull?:boolean;
+  groupingPending?:boolean;
   query: string;
   highlight_terms: string[];
   used_vector_search: boolean;
@@ -274,6 +278,8 @@ export const api = {
       sources: string[];
       limit?: number;
       offset?: number;
+      webPage?: boolean;
+      groupThreads?: boolean;
       platforms?: string[];
       types?: string[];
       startMillis?: number;

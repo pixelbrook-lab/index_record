@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Clock,
+  Clock, CalendarDays, BookMarked, HardDrive,
   Images,
   LogOut,
   PanelLeftClose,
@@ -17,7 +17,7 @@ import {
   readEmblemSkin,
 } from '../utils/format';
 
-export type NavView = 'stream' | 'gallery' | 'control';
+export type NavView = 'stream' | 'gallery' | 'control' | 'time' | 'shelf' | 'manage';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -36,6 +36,7 @@ interface SidebarProps {
   onSelectTag: (tag: string) => void;
   onSelectGallery: () => void;
   onSelectControl: () => void;
+  onLibrary: (name: "time"|"shelf"|"manage") => void;
   onLogout: () => void;
 }
 
@@ -56,6 +57,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTag,
   onSelectGallery,
   onSelectControl,
+  onLibrary,
   onLogout,
 }) => {
   const [emblem, setEmblem] = useState(() => readEmblemSkin());
@@ -140,6 +142,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {!collapsed && summary && <span className="nav-badge">{summary.withImages}</span>}
         </button>
 
+        {([['time','时光机',CalendarDays],['shelf','资料库',BookMarked],['manage','数据管理',HardDrive]] as const).map(([name,label,Icon])=>
+          <button type="button" key={name} className={'nav-item '+(activeView===name?'active':'')} title={label} aria-label={label}
+                  onClick={wrapClick(()=>onLibrary(name))}>
+            <span className="nav-item-main"><Icon size={16}/>{!collapsed&&<span className="nav-item-label">{label}</span>}</span>
+          </button>)}
         {!collapsed && summary && summary.platforms.length > 0 && (
           <>
             <div className="nav-section-title">平台归档</div>

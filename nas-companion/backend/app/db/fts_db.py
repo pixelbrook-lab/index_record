@@ -160,6 +160,7 @@ class SearchFtsDB:
         chunk_size: int = 500,
         chunk_overlap: int = 80,
         update_chunks: bool = True,
+        fresh: bool = False,
     ) -> list[int]:
         """Upsert records into FTS5 + metadata and return any stale chunk_ids removed by re-chunking."""
         if not records:
@@ -213,7 +214,8 @@ class SearchFtsDB:
                         author,
                     ),
                 )
-                cur.execute("DELETE FROM records_fts WHERE record_id = ?", (rid,))
+                if not fresh:
+                    cur.execute("DELETE FROM records_fts WHERE record_id = ?", (rid,))
                 cur.execute(
                     "INSERT INTO records_fts (record_id, title_tokens, author_tokens, body_tokens) VALUES (?, ?, ?, ?)",
                     (rid, tokenize_for_fts(title), tokenize_for_fts(author), tokenize_for_fts(plain)),
@@ -297,9 +299,10 @@ class SearchFtsDB:
             )
             self._conn.commit()
 
-    def upsert_ocr(self, media_id: int, record_ids: list[int], image_url: str, ocr_text: str) -> None:
+    def upsert_ocr(self, media_id: int, record_ids: list[int], image_url: str, ocr_text: str, *, fresh: bool = False) -> None:
         with self._lock:
-            self._conn.execute("DELETE FROM ocr_fts WHERE media_id = ?", (int(media_id),))
+            if not fresh:
+                self._conn.execute("DELETE FROM ocr_fts WHERE media_id = ?", (int(media_id),))
             cleaned = (ocr_text or "").strip()
             if cleaned and record_ids:
                 tokens = tokenize_for_fts(cleaned)
@@ -422,7 +425,7 @@ class SearchFtsDB:
                     out[int(r["chunk_id"])] = dict(r)
         return out
 
-    def rebuild_from_archive(self, archive_db: Any, *, chunk_size: int = 500, chunk_overlap: int = 80) -> dict[str, int]:
+    def rebuild_from_archive(self, archive_db: Any, *, chunk_size: int = 500, chunk_overlap: int = 80, fresh: bool = False) -> dict[str, int]:
         """Rebuild derived FTS5 rows cleanly in streamed batches with deterministic chunk IDs and no search blackout."""
         total_records = 0
         total_ocr = 0
@@ -449,7 +452,7 @@ class SearchFtsDB:
             batch = _fetch_records_batch(last_id)
             if not batch:
                 break
-            self.upsert_records(batch, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
+            self.upsert_records(batch, chunk_size=chunk_size, chunk_overlap=chunk_overlap, fresh=fresh)
             for row in batch:
                 seen_record_ids.add(int(row["id"]))
             total_records += len(batch)
@@ -489,7 +492,7 @@ class SearchFtsDB:
             by_media[mid][2].append(int(r["record_id"]))
         seen_media_ids = set(by_media.keys())
         for mid, (url, ocr_txt, rids) in by_media.items():
-            self.upsert_ocr(mid, rids, url, ocr_txt)
+            self.upsert_ocr(mid, rids, url, ocr_txt, fresh=fresh)
             total_ocr += 1
         with self._lock:
             existing_ocr_mids = {

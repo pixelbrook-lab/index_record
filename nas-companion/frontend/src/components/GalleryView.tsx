@@ -5,6 +5,7 @@ import { formatTime, platformColorStyle, platformDisplayName } from '../utils/fo
 import { attachDialogLightDismiss } from '../utils/sanitize';
 
 export interface LightboxSlide {
+  mediaId?:number;
   origUrl: string;
   ocrText?: string;
   highlightTerms?: string[];
@@ -30,6 +31,7 @@ function renderHighlightedText(text: string, terms?: string[]): React.ReactNode 
 }
 
 interface LightboxDialogProps {
+  onSimilar?:(id:number)=>void;
   slides: LightboxSlide[];
   initialIndex: number;
   open: boolean;
@@ -38,6 +40,7 @@ interface LightboxDialogProps {
 }
 
 export const LightboxDialog: React.FC<LightboxDialogProps> = ({
+  onSimilar,
   slides,
   initialIndex,
   open,
@@ -302,6 +305,9 @@ export const LightboxDialog: React.FC<LightboxDialogProps> = ({
               >
                 <RotateCcw size={15} />
               </button>
+              {current.mediaId && onSimilar && <button type="button" className="pill-btn" style={{background:'#fff',color:'#223650'}} onClick={()=>{
+                dialogRef.current?.close();onSimilar(current.mediaId!);
+              }}>相似图与出处</button>}
               {current.recordId && onJumpToRecord && (
                 <button
                   type="button"
@@ -444,6 +450,7 @@ export const LightboxDialog: React.FC<LightboxDialogProps> = ({
 };
 
 interface GalleryViewProps {
+  onReverse:()=>void;
   summary: PlatformsSummary | null;
   onOpenMobileMenu: () => void;
   onJumpToRecord: (recordId: number) => void;
@@ -451,6 +458,7 @@ interface GalleryViewProps {
 }
 
 export const GalleryView: React.FC<GalleryViewProps> = ({
+  onReverse,
   summary,
   onOpenMobileMenu,
   onJumpToRecord,
@@ -521,6 +529,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
 
   const slides: LightboxSlide[] = items.map((it) => ({
     origUrl: it.origUrl,
+    mediaId:it.status==="DONE"?it.mediaId:undefined,
     ocrText: it.ocrText,
     highlightTerms: debouncedQuery ? [debouncedQuery] : undefined,
     recordId: it.recordId,
@@ -539,6 +548,7 @@ export const GalleryView: React.FC<GalleryViewProps> = ({
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="pill-btn" onClick={onReverse}>以图搜图</button>
           <div className="stream-quick-search" style={{ width: 'min(240px, 60vw)' }}>
             <Search size={14} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
             <input

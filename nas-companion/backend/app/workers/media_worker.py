@@ -568,7 +568,7 @@ class MediaWorker:
                     UPDATE media_map SET
                         sha256 = ?, ext = ?, mime_type = ?, byte_size = ?, width = ?, height = ?,
                         thumb_ready = 1, status = 'DONE', last_error = '', updated_at = ?
-                    WHERE id = ?
+                    WHERE id = ? AND status!='DONE'
                     """,
                     (sha256_hex, ext, mime, len(stored_orig), width, height, now, media_id),
                 )
@@ -580,7 +580,7 @@ class MediaWorker:
                     UPDATE media_map SET
                         sha256 = ?, ext = ?, mime_type = ?, byte_size = ?, width = ?, height = ?,
                         thumb_ready = 1, status = 'DONE', last_error = '', updated_at = ?
-                    WHERE id = ?
+                    WHERE id = ? AND status!='DONE'
                     """,
                     (sha256_hex, ext, mime, len(stored_orig), width, height, now, int(existing["id"])),
                 )
@@ -625,7 +625,7 @@ class MediaWorker:
         now = int(time.time() * 1000)
         self.archive_db.write(
             lambda conn: conn.execute(
-                "UPDATE media_map SET status = 'GONE', ocr_status = 'SKIPPED', vision_status = 'SKIPPED', last_error = ?, updated_at = ? WHERE id = ?",
+                "UPDATE media_map SET status = 'GONE', ocr_status = 'SKIPPED', vision_status = 'SKIPPED', last_error = ?, updated_at = ? WHERE id = ? AND status!='DONE'",
                 (error[:300], now, int(media_id)),
             )
         )
@@ -638,13 +638,13 @@ class MediaWorker:
             retries = int(row["retry_count"]) + 1 if row else 1
             if retries >= 6:
                 conn.execute(
-                    "UPDATE media_map SET status = 'FAILED', retry_count = ?, last_error = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE media_map SET status = 'FAILED', retry_count = ?, last_error = ?, updated_at = ? WHERE id = ? AND status!='DONE'",
                     (retries, error[:300], now, int(media_id)),
                 )
             else:
                 delay_ms = max(min_delay_sec, min(3600, 30 * (2 ** (retries - 1)))) * 1000
                 conn.execute(
-                    "UPDATE media_map SET status = 'PENDING', retry_count = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE media_map SET status = 'PENDING', retry_count = ?, next_retry_at = ?, last_error = ?, updated_at = ? WHERE id = ? AND status!='DONE'",
                     (retries, now + delay_ms, error[:300], now, int(media_id)),
                 )
 

@@ -197,6 +197,31 @@ CREATE TABLE IF NOT EXISTS vector_status (
 
 CREATE INDEX IF NOT EXISTS idx_vector_status_state ON vector_status(status);
 
+CREATE TABLE IF NOT EXISTS photo_prints (
+    sha256 TEXT PRIMARY KEY, hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS smart_folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    filters TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+-- Last edit per record. Monotonic IDs avoid dropping simultaneous edits during indexing.
+CREATE TABLE IF NOT EXISTS library_edits (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    record_id INTEGER UNIQUE NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS library_edit AFTER UPDATE OF platform, platform_id, record_type,
+    title, content, parent_id, is_primary, source_url ON records BEGIN
+    DELETE FROM library_edits WHERE record_id=NEW.id;
+    INSERT INTO library_edits(record_id) VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS library_delete AFTER DELETE ON records BEGIN
+    DELETE FROM library_edits WHERE record_id=OLD.id;
+    INSERT INTO library_edits(record_id) VALUES(OLD.id);
+END;
+
 CREATE TABLE IF NOT EXISTS sync_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     device_name TEXT NOT NULL DEFAULT '',

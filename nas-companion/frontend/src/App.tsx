@@ -20,6 +20,10 @@ import {
   type SearchResponse,
   type SearchSortMode,
 } from './api/client';
+import { LibraryDesk,SaveFolder } from './components/LibraryDesk';
+import { LibraryReader,Pages } from './components/LibraryReader';
+import type { Reader,Tab } from './api/library';
+import './styles/library.css';
 import { AuthGate } from './components/AuthGate';
 import { CommandSearchModal, type ActiveSearchQuery } from './components/CommandSearchModal';
 import { ControlCenter } from './components/ControlCenter';
@@ -110,6 +114,18 @@ export const App: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeView, setActiveView] = useState<NavView>('stream');
+  const [reader,read] = useState<Reader|null>(null);
+  const [libraryTab,setLibraryTab] = useState<Tab>('calendar');
+  const [pictureSeed,seed] = useState<number>();
+  const [grouped,setGrouped] = useState(true);
+  const [resultPage,setResultPage] = useState(0);
+  const pageSize=40;
+  function showTab(tab:Tab, media?:number){
+    setMobileShowDetail(false);setFocusReading(false);setLibraryTab(tab);
+    seed(media);setLightboxOpen(false);
+    setActiveView(['calendar','versions','pictures','stats'].includes(tab)?'time':
+                  ['folders','links'].includes(tab)?'shelf':'manage');
+  }
   const [focusReading, setFocusReading] = useState(false);
 
   // Stream filters & sorting
@@ -310,7 +326,9 @@ export const App: React.FC = () => {
     return () => io.disconnect();
   }, [activeView, searchHits, listLoading, records.length, recordsTotal, loadRecords]);
 
-  const executeSearch = useCallback(async (q: ActiveSearchQuery) => {
+  const executeSearch = useCallback(async (q: ActiveSearchQuery, page=0, group=grouped) => {
+    setResultPage(page);
+    setGrouped(group);
     preservedJumpRecordIdRef.current = null;
     if (!q.query.trim()) {
       searchAbortRef.current?.abort();
@@ -353,7 +371,7 @@ export const App: React.FC = () => {
           onlyStarred: q.onlyStarred,
           author: q.author.trim() || undefined,
           sort: q.sort,
-          limit: 80,
+          limit: pageSize, offset: page * pageSize, webPage:true, groupThreads:group,
         },
         ctrl.signal
       );
@@ -361,6 +379,7 @@ export const App: React.FC = () => {
       const { results, ...meta } = res;
       setSearchHits(results);
       setSearchMeta(meta);
+      if(meta.groupingPending) setGrouped(false);
       setSearchHighlightTerms(res.highlight_terms || []);
       setSearchError(res.error_message || null);
       if (streamListRef.current) {
@@ -380,7 +399,7 @@ export const App: React.FC = () => {
         setListLoading(false);
       }
     }
-  }, []);
+  }, [grouped]);
 
   const clearSearch = useCallback(() => {
     searchAbortRef.current?.abort();
@@ -514,7 +533,7 @@ export const App: React.FC = () => {
         setSearchModalOpen(true);
         return;
       }
-      if (inInput || searchModalOpen || lightboxOpen) return;
+      if (inInput || searchModalOpen || lightboxOpen || document.querySelector("dialog[open]")) return;
 
       if (e.key === '/') {
         e.preventDefault();
@@ -673,6 +692,7 @@ export const App: React.FC = () => {
         selectedTag={selectedTag}
         summary={summary}
         tags={tags}
+        onLibrary={key=>showTab(key==='time'?'calendar':key==='shelf'?'folders':'storage')}
         onSelectStreamAll={() => {
           preservedJumpRecordIdRef.current = null;
           clearSearch();
@@ -1028,12 +1048,18 @@ export const App: React.FC = () => {
                       {searchMeta.latency_ms ? ` · ${searchMeta.latency_ms} ms` : ''}
                     </span>
                     <span style={{ color: 'var(--ink-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-                      共 {searchHits.length} 条
+                      {searchMeta.matchedCount??searchHits.length} 条命中{grouped?' · '+searchMeta.total+' 组':''}
                     </span>
                   </div>
+                  <div className="lib-actions lib-search-modes">
+                    <button className={'pill-btn '+(grouped?'active':'')} onClick={()=>executeSearch(activeSearch,0,true)}>按讨论</button>
+                    <button className={'pill-btn '+(!grouped?'active':'')} onClick={()=>executeSearch(activeSearch,0,false)}>逐条</button>
+                    <SaveFolder key={JSON.stringify(activeSearch)} search={activeSearch}/>
+                  </div>
+                  {searchMeta.windowFull&&<small>当前按前 600 条候选展示，可缩小范围继续查找。</small>}
                   <div className="filter-strip">
                     {[
-                      { id: 'ALL', label: `全部 (${searchHits.length})` },
+                      { id: 'ALL', label: '本页全部 ('+searchHits.length+')' },
                       { id: 'TEXT_EXACT', label: `正文 (${searchMeta.route_counts?.TEXT_EXACT ?? 0})` },
                       { id: 'TEXT_SEMANTIC', label: `语义 (${searchMeta.route_counts?.TEXT_SEMANTIC ?? 0})` },
                       { id: 'OCR_EXACT', label: `OCR (${searchMeta.route_counts?.OCR_EXACT ?? 0})` },
@@ -1187,6 +1213,13 @@ export const App: React.FC = () => {
                     </div>
                   ) : (
                     filteredSearchHits.map((hit, idx) => (
+                      <div key={hit.record.id} className="lib-search-unit">
+                      {hit.thread&&<div className="lib-search-root">
+                        <button className="lib-inline" onClick={()=>read({type:'thread',id:hit.record.id,terms:searchHighlightTerms})}>
+                          {hit.thread.rooted?'讨论':'关联分支'} · {hit.thread.title}
+                        </button>
+                        <span className="lib-tag">{hit.thread.matches.length} 处</span>
+                      </div>}
                       <RecordCard
                         key={hit.record.id}
                         record={hit.record}
@@ -1207,6 +1240,12 @@ export const App: React.FC = () => {
                           setLightboxOpen(true);
                         }}
                       />
+                      <div className="lib-match-actions">
+                        <button className="lib-inline" onClick={()=>read({type:'thread',id:hit.record.id,terms:searchHighlightTerms})}>定位至讨论</button>
+                        {hit.thread&&hit.thread.matches.length>1&&<details><summary>展开全部命中（{hit.thread.matches.length}）</summary>
+                          {hit.thread.matches.map(m=><button key={m.id} className="lib-path" onClick={()=>read({type:'thread',id:m.id,terms:searchHighlightTerms})}>
+                            <b>{m.author||'匿名'}</b> · {m.text||'配图命中'}</button>)}</details>}
+                      </div></div>
                     ))
                   )
                 ) : records.length === 0 && !listLoading ? (
@@ -1253,6 +1292,8 @@ export const App: React.FC = () => {
                     )}
                   </>
                 )}
+                {searchMeta&&searchHits&&<Pages page={resultPage} size={pageSize} total={searchMeta.total}
+                   change={page=>executeSearch(activeSearch,page,grouped)}/>}
               </div>
 
               {showScrollTop && (
@@ -1270,6 +1311,8 @@ export const App: React.FC = () => {
           </section>
 
           <RecordDetailPane
+            onRead={read}
+            onSimilar={id=>showTab('pictures',id)}
             recordId={selectedRecordId}
             highlightTerms={searchHits !== null ? searchHighlightTerms : undefined}
             focusReading={focusReading}
@@ -1295,6 +1338,7 @@ export const App: React.FC = () => {
 
       {activeView === 'gallery' && (
         <GalleryView
+          onReverse={()=>showTab('pictures')}
           summary={summary}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onJumpToRecord={jumpToRecord}
@@ -1316,6 +1360,11 @@ export const App: React.FC = () => {
         />
       )}
 
+      {['time','shelf','manage'].includes(activeView)&&
+        <LibraryDesk tab={libraryTab} change={showTab} platforms={summary?.platforms.map(p=>p.platform)||[]}
+          similar={pictureSeed} onSimilar={id=>showTab('pictures',id)} read={read}
+          search={query=>executeSearch(query)} menu={()=>setMobileMenuOpen(true)}/>}
+      {reader&&<LibraryReader r={reader} close={()=>read(null)} open={jumpToRecord}/>}
       <CommandSearchModal
         open={searchModalOpen}
         initial={activeSearch}
@@ -1328,6 +1377,7 @@ export const App: React.FC = () => {
       />
 
       <LightboxDialog
+        onSimilar={id=>showTab('pictures',id)}
         slides={lightboxSlides}
         initialIndex={lightboxIndex}
         open={lightboxOpen}

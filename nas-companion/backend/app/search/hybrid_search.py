@@ -49,6 +49,8 @@ class SearchRequestParams:
     tag: str | None = None
     author: str | None = None
     sort: str = "relevance"
+    web: bool = False
+    group_index: Any = None
 
 
 def fuse_rrf(
@@ -149,7 +151,8 @@ class HybridSearchService:
         if sort_mode not in VALID_SEARCH_SORTS:
             sort_mode = "relevance"
         needed_window = min(600, max(40, effective_offset + effective_limit))
-        route_limit = max(40, needed_window)
+        # Fixed candidate pool for paged Web searches. Android retains its original window.
+        route_limit = 600 if req.web else max(40, needed_window)
         sources = {s.upper() for s in (req.sources or ALL_SOURCES) if s.upper() in ALL_SOURCES}
         vec_meta = self.vector_store.active_info()["text"]
 
@@ -485,8 +488,7 @@ class HybridSearchService:
             return resp
 
         if sort_mode == "relevance":
-            total_fused = len(fused_all)
-            fused = fused_all[effective_offset : effective_offset + effective_limit]
+            window = fused_all[:600] if req.web else fused_all
         else:
             # Cap time-resorted window to 600 top candidates so sorting remains sub-10ms
             window = fused_all[:600]
@@ -514,7 +516,11 @@ class HybridSearchService:
                     ),
                     reverse=True,
                 )
-            fused = window[effective_offset : effective_offset + effective_limit]
+        matched_count = len(window)
+        if req.group_index is not None:
+            window = await asyncio.to_thread(req.group_index.group, window)
+        total_fused = len(window)
+        fused = window[effective_offset : effective_offset + effective_limit]
 
         if not fused:
             resp = _empty_resp(None, terms_list=terms, used_vec=used_vector)
@@ -645,6 +651,7 @@ class HybridSearchService:
                         "plainSnippet": extract_snippet(plain, terms, 160),
                         "media": rec_media[:4],
                     },
+                    **({"thread": cand["thread"]} if "thread" in cand else {}),
                     "rrfScore": round(float(cand["score"]), 6),
                     "sources": sources_list,
                     "textExactSnippet": text_exact_snippet,
@@ -670,5 +677,7 @@ class HybridSearchService:
             "route_counts": route_counts,
             "results": results,
             "total": total_fused,
+            "matchedCount": matched_count,
+            "windowFull": req.web and matched_count >= 600,
             "error_message": None if results else semantic_error,
         }

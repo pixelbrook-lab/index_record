@@ -12,6 +12,7 @@ from app import __version__
 from app.api.admin_routes import router as admin_router
 from app.api.auth_routes import router as auth_router
 from app.api.deps import AppContainer
+from app.api import library_routes, preservation_routes
 from app.api.media_routes import router as media_router
 from app.api.records_routes import router as records_router
 from app.api.search_routes import router as search_router
@@ -116,9 +117,12 @@ def create_app(
     async def lifespan(app: FastAPI):
         if start_workers:
             await container.worker_manager.start()
+            container.library.start()
         try:
             yield
         finally:
+            container.vault.close()
+            container.library.close()
             await container.worker_manager.stop()
             container.fts_db.close()
             container.archive_db.close()
@@ -144,6 +148,9 @@ def create_app(
     app.include_router(search_router)
     app.include_router(media_router)
     app.include_router(admin_router)
+    app.include_router(library_routes.router)
+    app.include_router(library_routes.admin)
+    app.include_router(preservation_routes.router)
 
     resolved_static = (static_dir or (Path(__file__).resolve().parent / "static")).resolve()
 

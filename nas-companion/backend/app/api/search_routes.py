@@ -15,7 +15,9 @@ class SearchPayload(BaseModel):
     query: str = ""
     sources: list[str] = Field(default_factory=lambda: list(ALL_SOURCES))
     limit: int = Field(default=60, ge=1, le=200)
-    offset: int = Field(default=0, ge=0, le=500)
+    offset: int = Field(default=0, ge=0, le=599)
+    webPage: bool = False
+    groupThreads: bool = False
     startMillis: int | None = None
     endMillis: int | None = None
     platforms: list[str] = Field(default_factory=list)
@@ -34,6 +36,7 @@ async def hybrid_search_endpoint(
     _: AuthPrincipal = Depends(require_auth),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
+    grouping = body.groupThreads and (container.library.thread is None or container.library.ready.is_set())
     params = SearchRequestParams(
         query=body.query,
         sources=body.sources,
@@ -49,5 +52,11 @@ async def hybrid_search_endpoint(
         tag=body.tag,
         author=body.author,
         sort=body.sort,
+        web=body.webPage or body.groupThreads,
+        group_index=container.library if grouping else None,
     )
-    return await container.search_service.search(params, container.settings_manager.get())
+    response = await container.search_service.search(params, container.settings_manager.get())
+    if body.groupThreads and not grouping:
+        response["error_message"] = "资料索引正在准备，先显示逐条结果。稍后可再点按讨论。"
+        response["groupingPending"] = True
+    return response

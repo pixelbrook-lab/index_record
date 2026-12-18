@@ -36,6 +36,8 @@ export interface RecordMutationPatch {
 }
 
 interface RecordDetailPaneProps {
+  onRead:(r:import('../api/library').Reader)=>void;
+  onSimilar:(id:number)=>void;
   recordId: number | null;
   highlightTerms?: string[];
   focusReading: boolean;
@@ -201,6 +203,7 @@ const CommentTreeNode: React.FC<{
 };
 
 export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
+  onRead,onSimilar,
   recordId,
   highlightTerms,
   focusReading,
@@ -443,7 +446,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
               onClick={() => setShowDiff((s) => !s)}
             >
               <History size={13} />
-              历史版本 ({detail.snapshots.length})
+              比较快照 ({detail.snapshots.length})
             </button>
           )}
         </div>
@@ -504,6 +507,11 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
         {error && <div style={{ color: 'var(--status-err)' }}>{error}</div>}
         {!loading && detail && (
           <article className="article-container">
+            <div className="lib-actions lib-detail-actions">
+              <button className="pill-btn" onClick={()=>onRead({type:'thread',id:detail.record.id,terms:highlightTerms})}>完整讨论与定位</button>
+              <button className="pill-btn" onClick={()=>onRead({type:'versions',id:detail.record.id})}>查看文本版本</button>
+              <button className="pill-btn" onClick={()=>onRead({type:'export',id:detail.record.id})}>离线摘录</button>
+            </div>
             {detail.relatedParent && (
               <button
                 type="button"
@@ -671,6 +679,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
                         )
                       }
                     >
+                      {m.status==='DONE'&&<button className="lib-inline lib-pic-match" onClick={e=>{e.stopPropagation();onSimilar(m.media_id)}}>相似图与出处</button>}
                       {brokenMediaIds[m.media_id] ? (
                         <div
                           style={{
@@ -825,7 +834,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
               <div className="comments-section">
                 <h2 style={{ fontSize: 15, margin: '0 0 12px', display: 'flex', alignItems: 'center', gap: 7 }}>
                   <MessageSquare size={16} />
-                  归档评论与回复树（{detail.commentsCount}）
+                  回复预览（已加载 {detail.commentsCount}）
                 </h2>
                 {detail.commentTree.map((node) => (
                   <CommentTreeNode

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import threading
@@ -10,6 +11,8 @@ from typing import Any
 from fastapi import Depends, HTTPException, Request, status
 
 from app.config import DataPaths, SettingsManager
+from app.services.library_index import LibraryIndex
+from app.services.vault import Vault
 from app.db.archive_db import ArchiveDB
 from app.db.fts_db import SearchFtsDB
 from app.search.embedder import EmbeddingClient
@@ -50,6 +53,7 @@ class AppContainer:
         rate_limiter: LoginRateLimiter,
     ):
         self.paths = paths
+        self.library = LibraryIndex(paths)
         self.settings_manager = settings_manager
         self.archive_db = archive_db
         self.fts_db = fts_db
@@ -58,6 +62,8 @@ class AppContainer:
         self.search_service = search_service
         self.worker_manager = worker_manager
         self.rate_limiter = rate_limiter
+        self.image_search_lock = asyncio.Semaphore(1)
+        self.vault = Vault(self)
 
 
 def get_container(request: Request) -> AppContainer:
