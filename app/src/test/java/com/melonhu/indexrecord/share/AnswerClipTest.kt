@@ -99,4 +99,12 @@ class AnswerClipTest {
         assertTrue(out.toString("UTF-8").contains("配图未能加载"))
         assertTrue(out.toString("UTF-8").contains("a+b"))
     }
+
+    @Test fun systemDocumentPreservesHtmlExtensionAndSelectsFileHandling(){
+        assertEquals("text/html",SharedDocument.mime("html"))
+        assertEquals("application/octet-stream",SharedDocument.intentType("html",true))
+        assertEquals("text/html",SharedDocument.intentType("html",false))
+        assertEquals("application/pdf",SharedDocument.intentType("pdf",true))
+        assertTrue(runCatching { SharedDocument.mime("../") }.isFailure)
+    }
 }

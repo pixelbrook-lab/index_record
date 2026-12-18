@@ -30,7 +30,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import com.melonhu.indexrecord.data.model.RecordContent
 import kotlinx.coroutines.*
@@ -90,15 +89,15 @@ class AnswerShareActivity:ComponentActivity(){
 
     private fun tip(message:String){Toast.makeText(this,message,Toast.LENGTH_SHORT).show()}
 
-    private fun share(fmt:String){
+    private fun share(fmt:String, asFile:Boolean=true){
         val ready=result?:return
         if(busy)return
         busy=true
         lifecycleScope.launch{
             try{
                 val file=if(fmt=="html")ready.file else AnswerFiles.alternate(applicationContext,ready,fmt)
-                val uri=FileProvider.getUriForFile(this@AnswerShareActivity,"$packageName.fileprovider",file)
-                val type=when(fmt){"pdf"->"application/pdf";"html"->"text/html";else->"text/markdown"}
+                val uri=SharedDocument.uri(applicationContext,file,fmt,asFile)
+                val type=SharedDocument.intentType(fmt,asFile)
                 val send=Intent(Intent.ACTION_SEND).apply{
                     this.type=type
                     putExtra(Intent.EXTRA_STREAM,uri)
@@ -106,9 +105,15 @@ class AnswerShareActivity:ComponentActivity(){
                     clipData=ClipData.newUri(contentResolver,file.name,uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(Intent.createChooser(send,"分享全文"))
+                startActivity(Intent.createChooser(send,"分享全文").apply{
+                    clipData=send.clipData
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
             }catch(cancel:CancellationException){throw cancel}
-            catch(_:Exception){tip("未找到可分享这个文件的应用")}
+            catch(e:Exception){
+                android.util.Log.w("IRAnswerShare","Share failed: "+e.javaClass.simpleName)
+                tip(if(asFile)"文件共享失败，请检查下载目录或选择临时分享" else "未能临时分享，请保存后重试")
+            }
             finally{busy=false}
         }
     }
@@ -131,6 +136,7 @@ class AnswerShareActivity:ComponentActivity(){
                     IconButton(enabled=data!=null&&!busy,onClick={more=true}){Icon(Icons.Default.MoreVert,"更多格式",tint=ink)}
                     DropdownMenu(expanded=more,onDismissRequest={more=false}){
                         DropdownMenuItem(text={Text("保存网页到手机")},onClick={more=false;data?.let{saveFile.launch(it.file.name)}})
+                        DropdownMenuItem(text={Text("临时分享 HTML（不保存）")},onClick={more=false;share("html",false)})
                         DropdownMenuItem(text={Text("分享 PDF 文件")},onClick={more=false;share("pdf")})
                         DropdownMenuItem(text={Text("分享 Markdown 文件")},onClick={more=false;share("md")})
                         if(data?.clip?.photos?.isNotEmpty()==true)
@@ -171,6 +177,10 @@ class AnswerShareActivity:ComponentActivity(){
                             Text(if(busy)"准备中…" else "分享网页")
                         }
                     }
+                    if(android.os.Build.VERSION.SDK_INT>=29) Text(
+                        "分享文件会保存在「下载 / 小茵分享」", fontSize=11.sp,
+                        color=Color(0xff657184),modifier=Modifier.padding(top=4.dp)
+                    )
                 }
             }
         }
