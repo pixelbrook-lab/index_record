@@ -295,7 +295,7 @@ class NasCompanionTest {
             retentionDays = 30,
             nowMillis = now,
             probeCapabilities = { throw IOException("NAS offline") },
-            verifySample = { _, _ -> NasVerifyResponse(true, emptyList(), emptyList()) },
+            verifyBatch = { _, _ -> NasVerifyResponse(true, emptyList(), emptyList()) },
             deleteLocalIds = { deletedIds = it }
         )
         assertEquals(0, probeFail.prunedCount)
@@ -309,7 +309,7 @@ class NasCompanionTest {
             retentionDays = 30,
             nowMillis = now,
             probeCapabilities = { dummyCap },
-            verifySample = { _, _ -> NasVerifyResponse(false, emptyList(), listOf("zhihu:old_acked")) },
+            verifyBatch = { _, _ -> NasVerifyResponse(false, emptyList(), listOf("zhihu:old_acked")) },
             deleteLocalIds = { deletedIds = it }
         )
         assertEquals(0, verifyFail.prunedCount)
@@ -323,8 +323,8 @@ class NasCompanionTest {
             retentionDays = 30,
             nowMillis = now,
             probeCapabilities = { dummyCap },
-            verifySample = { _, sample ->
-                assertEquals(listOf("zhihu" to "old_acked"), sample)
+            verifyBatch = { _, sample ->
+                assertEquals(listOf("zhihu" to "old_acked"), sample.map { it.platform to it.platformId })
                 NasVerifyResponse(true, listOf("zhihu:old_acked"), emptyList())
             },
             deleteLocalIds = { deletedIds = it }
@@ -377,7 +377,7 @@ class NasCompanionTest {
                 retentionDays = 30,
                 nowMillis = now,
                 probeCapabilities = { dummyCap },
-                verifySample = { _, _ -> NasVerifyResponse(false, emptyList(), listOf("zhihu:old_acked")) },
+                verifyBatch = { _, _ -> NasVerifyResponse(false, emptyList(), listOf("zhihu:old_acked")) },
                 deleteLocalIds = {},
                 onLocalIndexesRemoved = { indexCleanupCalls++ }
             )
@@ -394,7 +394,7 @@ class NasCompanionTest {
                 retentionDays = 30,
                 nowMillis = now,
                 probeCapabilities = { dummyCap },
-                verifySample = { _, _ -> NasVerifyResponse(true, listOf("zhihu:old_acked"), emptyList()) },
+                verifyBatch = { _, _ -> NasVerifyResponse(true, listOf("zhihu:old_acked"), emptyList()) },
                 deleteLocalIds = {},
                 onLocalIndexesRemoved = { ids ->
                     indexCleanupCalls++
@@ -536,7 +536,7 @@ class NasCompanionTest {
             candidates = candidates,
             retentionDays = 30,
             probeCapabilities = { dummyCap },
-            verifySample = { _, _ -> NasVerifyResponse(true, listOf("zhihu:zh_11", "douban:db_12"), emptyList()) },
+            verifyBatch = { _, _ -> NasVerifyResponse(true, listOf("zhihu:zh_11", "douban:db_12"), emptyList()) },
             deleteLocalIds = { throw IllegalStateException("disk I/O error") },
             onLocalRecordsRemoved = { indexCleanCalled = true },
             onPrunedKeysTrimmed = { trimmedKeys = it }
@@ -553,7 +553,7 @@ class NasCompanionTest {
             candidates = candidates,
             retentionDays = 30,
             probeCapabilities = { dummyCap },
-            verifySample = { _, _ -> NasVerifyResponse(true, listOf("zhihu:zh_11", "douban:db_12"), emptyList()) },
+            verifyBatch = { _, _ -> NasVerifyResponse(true, listOf("zhihu:zh_11", "douban:db_12"), emptyList()) },
             deleteLocalIds = { ids -> deletedIds.addAll(ids) },
             onLocalRecordsRemoved = { throw RuntimeException("transient FTS failure") },
             onPrunedKeysTrimmed = { trimmedKeys = it }
@@ -678,15 +678,14 @@ class NasCompanionTest {
     }
 
     @Test
-    fun stratifiedPruneSampleCoversHeadMiddleAndTail() {
-        val candidates = (1..100).map { i ->
-            PruneCandidate(id = i.toLong(), platform = "zhihu", platformId = "id_$i", captureTime = 1000L + i)
-        }
-        val sample = NasSyncManager.selectStratifiedSample(candidates, maxSamples = 10)
-        assertEquals(10, sample.size)
-        assertTrue(("zhihu" to "id_1") in sample)
-        assertTrue(("zhihu" to "id_100") in sample)
-        assertTrue(sample.any { it.second.removePrefix("id_").toInt() in 40..60 })
+    fun pruneDigestPreservesUtf8AndFieldBoundaries() {
+        val record = UniversalRecord(platform = "zhihu", platformId = "id", recordType = "answer",
+            title = "中文🍃", content = "line1\nline2", contentFormat = "markdown", captureTime = 123)
+        val snap = RecordSnapshot(key = "snap", platform = "zhihu", identityId = "id", captureTime = 123, recordJson = "{}")
+        assertEquals("59871528021b19fc7e016658fd32cf01ad5e8b6a5188e67ab5e268aab3908f09",
+            NasArchiveIntegrity.recordDigest(record))
+        assertEquals("1673f7158bb7b98f7459792389caee9ca32cd85060bc8c667864287f17a1fe87",
+            NasArchiveIntegrity.snapshotDigest(snap))
     }
 
     @Test
@@ -1076,7 +1075,7 @@ class NasCompanionTest {
             candidates = prunedCandidates,
             retentionDays = 30,
             probeCapabilities = { dummyCap },
-            verifySample = { _, _ -> NasVerifyResponse(true, listOf("zhihu:zh_cold", "twitter:twitter_tweet_99"), emptyList()) },
+            verifyBatch = { _, _ -> NasVerifyResponse(true, listOf("zhihu:zh_cold", "twitter:twitter_tweet_99"), emptyList()) },
             deleteLocalIds = {},
             deleteLocalSnapshots = { prunable.map { it.key } },
             onPrunedRecordsAndSnapshotsTrimmed = { recKeys, snapKeys ->

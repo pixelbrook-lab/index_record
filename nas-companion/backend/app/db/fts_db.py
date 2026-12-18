@@ -78,7 +78,7 @@ class FtsFilter:
 
 
 def _open_conn(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False, uri=True)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=10000;")
@@ -260,6 +260,31 @@ class SearchFtsDB:
                         (cid, int(rid), c.chunk_index, c.char_start, c.char_end, c.text[:400], c.text),
                     )
             self._conn.commit()
+
+    def update_revisits(self, revisits: dict[int, int]) -> None:
+        if not revisits:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "UPDATE records_meta SET capture_time = ? WHERE record_id = ? AND capture_time < ?",
+                ((ts, rid, ts) for rid, ts in revisits.items()),
+            )
+
+    def repair_filter_metadata(self, archive_path: Path) -> int:
+        """Reconcile existing rows before workers start, without rebuilding tokens or vectors."""
+        with self._lock:
+            self._conn.execute("ATTACH DATABASE ? AS origin", (archive_path.resolve().as_uri() + "?mode=ro",))
+            try:
+                with self._conn:
+                    return self._conn.execute(
+                        """UPDATE records_meta AS m
+                           SET capture_time = r.capture_time, image_count = r.image_count
+                           FROM origin.records AS r
+                           WHERE m.record_id = r.id AND
+                                 (m.capture_time != r.capture_time OR m.image_count != r.image_count)"""
+                    ).rowcount
+            finally:
+                self._conn.execute("DETACH DATABASE origin")
 
     def update_record_meta_flags(self, record_id: int, *, is_starred: int, tags: list[str]) -> None:
         norm_tags = [t.strip() for t in tags if t.strip()]

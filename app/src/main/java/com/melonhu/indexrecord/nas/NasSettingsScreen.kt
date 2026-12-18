@@ -325,21 +325,30 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
 
         SettingsSwitchRow(
             title = "自动增量同步至 NAS",
-            description = "捕获新记录落库后自动后台 gzip 增量推送，严格两阶段 ACK 确认",
+            description = "新记录自动上传。启动应用、恢复网络或接通电源后，按下方条件补传遗漏的记录与快照",
             checked = cfg.autoSyncEnabled,
-            onCheckedChange = { v -> NasSettings.update { it.copy(autoSyncEnabled = v) } }
+            onCheckedChange = { v ->
+                NasSettings.update { it.copy(autoSyncEnabled = v) }
+                NasSyncManager.onConfigChanged()
+            }
         )
 
         SettingsSwitchRow(
             title = "仅在 Wi-Fi 下自动同步",
             checked = cfg.syncWifiOnly,
-            onCheckedChange = { v -> NasSettings.update { it.copy(syncWifiOnly = v) } }
+            onCheckedChange = { v ->
+                NasSettings.update { it.copy(syncWifiOnly = v) }
+                NasSyncManager.onConfigChanged()
+            }
         )
 
         SettingsSwitchRow(
             title = "仅在充电时自动同步",
             checked = cfg.syncChargingOnly,
-            onCheckedChange = { v -> NasSettings.update { it.copy(syncChargingOnly = v) } }
+            onCheckedChange = { v ->
+                NasSettings.update { it.copy(syncChargingOnly = v) }
+                NasSyncManager.onConfigChanged()
+            }
         )
 
         SettingsSwitchRow(
@@ -373,6 +382,8 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                     if (relayStats.skippedExistingCount > 0) append(" · 去重跳过 ${relayStats.skippedExistingCount} 张")
                     if (relayStats.pendingCount > 0) append(" · 待传 ${relayStats.pendingCount} 张")
                 }
+                if (relayStats.rejectedCount > 0) append("\n本轮 ${relayStats.rejectedCount} 张图片未被接收，已移出暂存队列")
+                relayStats.lastError?.let { append("\n直传提示：$it") }
             },
             checked = cfg.mediaRelayEnabled,
             onCheckedChange = { v ->
@@ -405,7 +416,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
         SettingsSwitchRow(
             title = "每周自动核验并瘦身冷数据",
             description = buildString {
-                append("仅在充电 + Wi-Fi 满条件且距上次超过 7 天时自动抽样核验并释放超期冷记录")
+                append("在充电且连接 Wi-Fi 时逐条核对正文和快照，每 7 天最多自动清理一次")
                 if (cfg.lastAutoPruneAt > 0L) {
                     append("（上次 ${formatShortTime(cfg.lastAutoPruneAt)}）")
                 }
@@ -424,7 +435,9 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             title = "立即全量补传",
             description = when {
                 syncStatus.syncing -> syncStatus.lastBatchSummary.ifBlank { "正在分批推送未同步记录与历史快照…" }
-                dashboard.pendingLocalRecords > 0L -> "检测到约 ${dashboard.pendingLocalRecords} 条本地记录待同步，点击从断点继续推送至 NAS"
+                !dashboard.countsReliable -> "暂时无法核对本地同步进度"
+                dashboard.pendingLocalRecords > 0L || dashboard.pendingLocalSnapshots > 0L ->
+                    "待传 ${dashboard.pendingLocalRecords} 条记录、${dashboard.pendingLocalSnapshots} 份快照，点击继续上传"
                 else -> "将手机本地未确认入库的记录与快照批量同步至 NAS"
             },
             enabled = cfg.isConfigured && !isBusy,
@@ -477,9 +490,9 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
         NasDangerActionCard(
             title = "安全瘦身本地冷数据",
             description = if (pruning) {
-                "正在探活 NAS 并抽样核验远端归档可读性…"
+                "正在逐批核对 NAS 上的记录正文和历史快照…"
             } else {
-                "抽样核验 NAS 归档完好后，释放超过 ${cfg.pruneRetentionDays} 天的本地冷记录与索引；未同步记录绝不删除"
+                "逐条核对 NAS 归档后，释放超过 ${cfg.pruneRetentionDays} 天的本地冷记录与索引；未同步记录绝不删除"
             },
             enabled = cfg.isConfigured && !isBusy,
             onClick = { showPruneDialog = true }
@@ -569,7 +582,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             },
             text = {
                 Text(
-                    text = "将先探活 NAS 并抽样核验远端归档可读性，仅清理「已收到 NAS 落盘 ACK 且早于 ${cfg.pruneRetentionDays} 天」的手机本地记录；未同步记录绝不会删除。清理后仍可通过 NAS 搜索与详情回源随时查看。",
+                    text = "将逐条核对超过 ${cfg.pruneRetentionDays} 天的已归档记录和关联快照。远端内容不符或核验期间本地数据发生变化时，取消本次清理。未确认上传的内容留在手机。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -579,10 +592,16 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                         showPruneDialog = false
                         pruning = true
                         scope.launch {
-                            val res = withContext(Dispatchers.IO) {
-                                NasSyncManager.pruneColdRecords(cfg.pruneRetentionDays)
+                            val res = try {
+                                withContext(Dispatchers.IO) { NasSyncManager.pruneColdRecords(cfg.pruneRetentionDays) }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                statusNotice = "清理未能完成，请重新检查本地数据和同步进度"
+                                return@launch
+                            } finally {
+                                pruning = false
                             }
-                            pruning = false
                             statusNotice = res.skippedReason ?: buildString {
                                 append("安全瘦身完成：已释放 ${res.prunedCount} 条已归档冷记录")
                                 if (res.prunedSnapshotCount > 0) {
@@ -626,6 +645,7 @@ private fun NasDashboardCard(
         !cfg.enabled -> "未启用" to MaterialTheme.colorScheme.outline
         !cfg.isConfigured -> "待配置地址与令牌" to MaterialTheme.colorScheme.tertiary
         syncStatus.syncing -> "同步推送中" to MaterialTheme.colorScheme.primary
+        syncStatus.lastError != null -> "同步未完成" to MaterialTheme.colorScheme.error
         dashboard.loading && remote == null -> "检测中…" to MaterialTheme.colorScheme.outline
         dashboard.online && remote != null -> {
             val routeTag = if (remote.route == NasResolvedEndpoint.Route.LAN) "直连" else "外网"
@@ -702,15 +722,20 @@ private fun NasDashboardCard(
             val syncedLocal = (totalLocal - dashboard.pendingLocalRecords).coerceAtLeast(0L)
             Text(
                 text = buildString {
-                    if (totalLocal > 0L) {
+                    if (!dashboard.countsReliable) {
+                        append("暂时无法核对本地同步进度")
+                    } else if (totalLocal > 0L) {
                         append("本地已同步 $syncedLocal / $totalLocal 条")
                         if (dashboard.pendingLocalRecords > 0L) {
                             append(" · 还差 ${dashboard.pendingLocalRecords} 条")
-                        } else {
+                        } else if (dashboard.pendingLocalSnapshots == 0L && syncStatus.lastError == null && !syncStatus.syncing) {
                             append(" · 已同步完")
                         }
                     } else {
                         append("已确认入库 ${syncStatus.ackedRecordCount} 条")
+                    }
+                    if (dashboard.countsReliable && dashboard.pendingLocalSnapshots > 0L) {
+                        append(" · 待传快照 ${dashboard.pendingLocalSnapshots} 份")
                     }
                     if (syncStatus.lastSyncAt > 0L) {
                         append(" · ${formatShortTime(syncStatus.lastSyncAt)}")
@@ -750,6 +775,9 @@ private fun NasDashboardCard(
                         if (remote.mediaBytes > 0L) append(" (${NasLocalStorageCleaner.formatBytes(remote.mediaBytes)})")
                     }
                 )
+                if (remote.mediaFailed > 0 && remote.mediaFailureSummary.isNotBlank()) {
+                    DashboardMetricRow(label = "原图失败原因", value = remote.mediaFailureSummary)
+                }
                 DashboardMetricRow(
                     label = "OCR 识图",
                     value = if (remote.ocrAvailable) {

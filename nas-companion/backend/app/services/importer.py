@@ -97,6 +97,7 @@ def import_backup_zip(
                         continue
                     if len(batch) >= STREAM_BATCH_SIZE:
                         res = archive_db.upsert_batch(batch, [], device_name="zip_import", fsync_wal=False)
+                        fts_db.update_revisits(res["revisits"])
                         removed_chunks = fts_db.upsert_records(
                             res["touched_records"], chunk_size=chunk_size, chunk_overlap=chunk_overlap
                         )
@@ -109,6 +110,7 @@ def import_backup_zip(
                         batch.clear()
                 if batch:
                     res = archive_db.upsert_batch(batch, [], device_name="zip_import", fsync_wal=True)
+                    fts_db.update_revisits(res["revisits"])
                     removed_chunks = fts_db.upsert_records(
                         res["touched_records"], chunk_size=chunk_size, chunk_overlap=chunk_overlap
                     )

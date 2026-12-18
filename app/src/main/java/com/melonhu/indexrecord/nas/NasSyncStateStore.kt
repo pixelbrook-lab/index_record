@@ -236,18 +236,20 @@ internal class NasSyncStateStore(private val file: File) {
         recordSignatures: Map<String, String> = emptyMap()
     ): NasSyncCursorState = synchronized(lock) {
         val current = load()
-        val nextRecords = LinkedHashMap(current.ackedRecords)
-        val nextSignatures = LinkedHashMap(current.ackedRecordSignatures)
-        for (k in ackedRecordKeys) {
-            val captureMark = recordCaptureTimes[k]?.takeIf { it > 0L } ?: nowMillis
-            nextRecords[k] = captureMark
-            val sig = recordSignatures[k]
-            if (sig != null) {
-                nextSignatures[k] = sig
+        // Snapshot-only batches should not duplicate all 75k+ record entries and vice versa.
+        val nextRecords = if (ackedRecordKeys.isEmpty()) current.ackedRecords else
+            LinkedHashMap(current.ackedRecords).apply {
+                for (k in ackedRecordKeys) put(k, recordCaptureTimes[k]?.takeIf { it > 0L } ?: nowMillis)
             }
-        }
-        val nextSnaps = LinkedHashSet(current.ackedSnapshotKeys)
-        nextSnaps.addAll(ackedSnapshotKeys)
+        val nextSignatures = if (ackedRecordKeys.isEmpty()) current.ackedRecordSignatures else
+            LinkedHashMap(current.ackedRecordSignatures).apply {
+                for (k in ackedRecordKeys) {
+                    val sig = recordSignatures[k]
+                    if (sig != null) put(k, sig) else remove(k)
+                }
+            }
+        val nextSnaps = if (ackedSnapshotKeys.isEmpty()) current.ackedSnapshotKeys else
+            LinkedHashSet(current.ackedSnapshotKeys).apply { addAll(ackedSnapshotKeys) }
         val next = current.copy(
             version = NasSyncCursorState.CURRENT_VERSION,
             lastSyncAt = nowMillis,
@@ -471,8 +473,8 @@ internal class NasSyncStateStore(private val file: File) {
                 writer.endArray()
                 writer.endObject()
                 writer.flush()
+                fos.fd.sync()
             }
-            runCatching { fos.fd.sync() }
         }
     }
 

@@ -229,6 +229,16 @@ CREATE TABLE IF NOT EXISTS api_tokens (
 """
 
 
+def content_digest(kind: str, *fields: str | int) -> str:
+    """Wire v1. Length-prefix UTF-8 fields to preserve newlines, NULs and field boundaries."""
+    digest = hashlib.sha256()
+    for value in (kind, *fields):
+        raw = str(value).encode("utf-8")
+        digest.update(len(raw).to_bytes(4, "big"))
+        digest.update(raw)
+    return digest.hexdigest()
+
+
 def _normalize_record_payload(raw: dict[str, Any]) -> dict[str, Any]:
     platform = str(raw.get("platform") or "").strip()
     platform_id = str(raw.get("platformId") if raw.get("platformId") is not None else raw.get("platform_id") or "").strip()
@@ -291,6 +301,7 @@ def _normalize_record_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "extra_fields_json": json.dumps(extra_fields, ensure_ascii=False),
         "plain_text": plain_text,
         "image_urls": image_urls,
+        "image_count": len(image_urls),
         "is_primary": 1 if is_primary_record(platform, record_type) else 0,
     }
 
@@ -491,11 +502,11 @@ class ArchiveDB:
             except Exception as exc:
                 rejected_records.append({"index": idx, "error": str(exc)})
 
-        norm_snapshots: list[dict[str, Any]] = []
+        norm_snapshots: list[tuple[int, dict[str, Any]]] = []
         rejected_snapshots: list[dict[str, Any]] = []
         for idx, s in enumerate(snapshots):
             try:
-                norm_snapshots.append(_normalize_snapshot_payload(s))
+                norm_snapshots.append((idx, _normalize_snapshot_payload(s)))
             except Exception as exc:
                 rejected_snapshots.append({"index": idx, "error": str(exc)})
 
@@ -506,6 +517,7 @@ class ArchiveDB:
             unchanged = 0
             acked_record_keys: list[str] = []
             touched_records: list[dict[str, Any]] = []
+            revisits: dict[int, int] = {}
             new_media_ids: list[int] = []
 
             for rec in norm_records:
@@ -651,6 +663,7 @@ class ArchiveDB:
                         )
                         merged += 1
                     elif changed_capture_only:
+                        revisits[record_id] = merged_capture
                         # Capture time alone changed (re-viewing an unchanged post): avoid FTS/vector/media churn
                         conn.execute(
                             "UPDATE records SET capture_time = ?, client_record_id = ?, updated_at = ? WHERE id = ?",
@@ -756,7 +769,8 @@ class ArchiveDB:
             snapshots_inserted = 0
             snapshots_skipped = 0
             acked_snapshot_keys: list[str] = []
-            for snap in norm_snapshots:
+            snapshot_errors = list(rejected_snapshots)
+            for idx, snap in norm_snapshots:
                 cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO snapshots (
@@ -777,6 +791,13 @@ class ArchiveDB:
                 if cur.rowcount > 0:
                     snapshots_inserted += 1
                 else:
+                    existing = conn.execute(
+                        "SELECT platform, identity_id, capture_time, legacy, record_json FROM snapshots WHERE snap_key = ?",
+                        (snap["snap_key"],),
+                    ).fetchone()
+                    if existing is None or any(existing[k] != snap[k] for k in existing.keys()):
+                        snapshot_errors.append({"index": idx, "error": "快照标识已存在且内容不同，已保留原件"})
+                        continue
                     snapshots_skipped += 1
                 acked_snapshot_keys.append(snap["snap_key"])
 
@@ -806,10 +827,11 @@ class ArchiveDB:
                 "records_rejected": rejected_records,
                 "snapshots_inserted": snapshots_inserted,
                 "snapshots_skipped": snapshots_skipped,
-                "snapshots_rejected": rejected_snapshots,
+                "snapshots_rejected": snapshot_errors,
                 "acked_record_keys": acked_record_keys,
                 "acked_snapshot_keys": acked_snapshot_keys,
                 "touched_records": touched_records,
+                "revisits": revisits,
                 "new_media_ids": new_media_ids,
                 "server_time": now,
             }
@@ -832,6 +854,26 @@ class ArchiveDB:
                 except OSError:
                     # On Windows O_RDONLY fsync may raise EBADF/EACCES; SQLite commit already flushed WAL
                     pass
+
+    def content_digests(self, identities: list[tuple[str, str]], keys: list[str]) -> list[str | None]:
+        """Read back the stored version rather than a digest supplied during upload."""
+        def fetch(conn: sqlite3.Connection) -> list[str | None]:
+            out: list[str | None] = []
+            for pair in identities:
+                row = conn.execute(
+                    "SELECT platform, platform_id, record_type, title, content, content_format, capture_time "
+                    "FROM records WHERE platform = ? AND platform_id = ?", pair,
+                ).fetchone()
+                out.append(content_digest("record-v1", *row) if row else None)
+            for key in keys:
+                row = conn.execute(
+                    "SELECT snap_key, platform, identity_id, capture_time, legacy, record_json "
+                    "FROM snapshots WHERE snap_key = ?", (key,),
+                ).fetchone()
+                out.append(content_digest("snapshot-v1", *row) if row else None)
+            return out
+
+        return self.read(fetch)
 
     def verify_identities(self, identities: list[tuple[str, str]]) -> dict[str, Any]:
         """Confirm a sample of (platform, platform_id) rows are durably present and readable in archive.sqlite."""
@@ -927,6 +969,17 @@ class ArchiveDB:
             media_done = int(m["done"])
             media_pending = int(m["pending"])
             media_failed = int(m["failed"])
+            failure_reasons: dict[str, int] = {}
+            if media_failed:
+                for reason, count in conn.execute(
+                    """SELECT CASE
+                           WHEN last_error LIKE '%DNS 解析失败%' THEN 'dns'
+                           WHEN last_error LIKE '%HTTP 403%' THEN 'forbidden'
+                           WHEN last_error LIKE '%HTTP 429%' THEN 'rateLimited'
+                           ELSE 'other' END AS reason, COUNT(*)
+                       FROM media_map WHERE status='FAILED' GROUP BY reason"""
+                ):
+                    failure_reasons[reason] = int(count)
             media_gone = int(m["gone"])
             media_bytes = int(m["done_bytes"])
             ocr_done = int(m["ocr_done"])
@@ -988,6 +1041,7 @@ class ArchiveDB:
                     "done": media_done,
                     "pending": media_pending,
                     "failed": media_failed,
+                    "failureReasons": failure_reasons,
                     "gone": media_gone,
                     "bytes": media_bytes,
                 },

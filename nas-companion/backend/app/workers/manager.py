@@ -558,6 +558,7 @@ class WorkerManager:
                 "done": int(media_c["done"]),
                 "pending": int(media_c["pending"]),
                 "failed": int(media_c["failed"]),
+                "failureReasons": media_c.get("failureReasons", {}),
                 "gone": int(media_c["gone"]),
                 "bytes": media_orig_bytes,
                 "activeBreakers": len(breakers),

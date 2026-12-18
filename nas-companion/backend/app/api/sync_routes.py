@@ -66,6 +66,7 @@ def get_capabilities(
         "searchSources": sources,
         "mediaProxyEnabled": True,
         "mediaUploadEnabled": True,
+        "contentVerification": 1,
         "mediaArchiveEnabled": settings.workers.media_archive_enabled,
         "ocrAvailable": ocr_info["available"],
         "vectorReady": vec_info["text"]["count"] > 0,
@@ -196,6 +197,8 @@ async def sync_push(
         protocol_version=protocol_version,
         fsync_wal=True,
     )
+    if result["revisits"]:
+        await asyncio.to_thread(container.fts_db.update_revisits, result["revisits"])
     if result["touched_records"]:
         removed_chunks = await asyncio.to_thread(
             container.fts_db.upsert_records,
@@ -219,6 +222,27 @@ async def sync_push(
         "ackedRecordKeys": result["acked_record_keys"],
         "ackedSnapshotKeys": result["acked_snapshot_keys"],
         "serverTime": result["server_time"],
+    }
+
+
+class ContentVerificationRequest(BaseModel):
+    identities: list[VerifyIdentityItem] = Field(default_factory=list, max_length=200)
+    snapshotKeys: list[str] = Field(default_factory=list, max_length=200)
+
+
+@router.post("/sync/verify-content")
+def sync_verify_content(
+    body: ContentVerificationRequest,
+    _: AuthPrincipal = Depends(require_auth),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    if not 1 <= len(body.identities) + len(body.snapshotKeys) <= 200:
+        raise HTTPException(status_code=422, detail="每批须核对 1 至 200 条记录或快照")
+    pairs = [(item.platform, item.platformId) for item in body.identities]
+    return {
+        "ok": True,
+        "version": 1,
+        "digests": container.archive_db.content_digests(pairs, body.snapshotKeys),
     }
 
 

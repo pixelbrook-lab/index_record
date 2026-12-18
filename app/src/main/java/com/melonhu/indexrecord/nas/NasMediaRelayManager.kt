@@ -25,6 +25,7 @@ internal data class NasMediaRelayStats(
     val revivedCount: Int = 0,
     val skippedExistingCount: Int = 0,
     val pendingCount: Int = 0,
+    val rejectedCount: Int = 0,
     val lastHostApp: String = "",
     val lastError: String? = null
 )
@@ -49,6 +50,7 @@ internal object NasMediaRelayManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drainMutex = Mutex()
     private val drainScheduled = AtomicBoolean(false)
+    private var networkRetries = 0
     private val seenLock = Any()
     private val seenUrls = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
@@ -272,6 +274,17 @@ internal object NasMediaRelayManager {
                 },
                 onNetworkError = { NasSyncManager.resolver.invalidateCache() }
             )
+            val stats = _stats.value
+            if (stats.pendingCount == 0 || stats.lastError == null) {
+                networkRetries = 0
+            } else if (networkRetries < 3 && NasSettings.current().mediaRelayEnabled &&
+                (!NasSettings.current().mediaRelayWifiOnly || isWifiConnected(ctx))) {
+                val wait = longArrayOf(8_000L, 30_000L, 90_000L)[networkRetries++]
+                scope.launch {
+                    delay(wait)
+                    if (_stats.value.pendingCount > 0 && _stats.value.lastError != null) kickUpload()
+                }
+            }
         }
     }
 
@@ -323,7 +336,7 @@ internal object NasMediaRelayManager {
                 runCatching { Log.w(TAG, "checkMediaExists failed: ${e.message}") }
                 _stats.value = _stats.value.copy(
                     pendingCount = listStagedItems(dir).size,
-                    lastError = e.message ?: "预检连接失败"
+                    lastError = relayError(e)
                 )
                 return
             }
@@ -336,6 +349,7 @@ internal object NasMediaRelayManager {
             var transientNetworkError: String? = null
 
             for (item in batch) {
+                if (configProvider() != latestCfg || (latestCfg.mediaRelayWifiOnly && !isWifiProvider())) break
                 if (item.url in existingSet || isUrlRecentlyHandled(item.url)) {
                     markUrlHandled(item.url)
                     deleteItem(item)
@@ -374,15 +388,8 @@ internal object NasMediaRelayManager {
                     throw ce
                 } catch (e: Exception) {
                     onNetworkError()
-                    val tries = (retryCounts[item.token] ?: 0) + 1
-                    if (tries >= MAX_RETRIES_PER_ITEM) {
-                        deleteItem(item)
-                        retryCounts.remove(item.token)
-                        batchDropped++
-                    } else {
-                        retryCounts[item.token] = tries
-                    }
-                    transientNetworkError = e.message ?: "上传受阻"
+                    // A connection error says nothing about the file. Keep it under the normal staging quota.
+                    transientNetworkError = relayError(e)
                     break
                 }
             }
@@ -395,11 +402,17 @@ internal object NasMediaRelayManager {
                 skippedExistingCount = cur.skippedExistingCount + batchSkipped,
                 pendingCount = remaining,
                 lastHostApp = lastHost,
-                lastError = if (batchUploaded > 0 || batchSkipped > 0) null else transientNetworkError
+                rejectedCount = cur.rejectedCount + batchDropped,
+                lastError = transientNetworkError
             )
             if (transientNetworkError != null) return
             if (batchUploaded == 0 && batchSkipped == 0 && batchDropped == 0) return
         }
+    }
+
+    private fun relayError(error: Exception): String = when {
+        isNasClientError(error) -> "NAS 未接受上传，请检查连接配置和授权。图片暂存在手机"
+        else -> "上传中断，图片暂存在手机，恢复连接后重试"
     }
 
     internal data class StagedMediaItem(

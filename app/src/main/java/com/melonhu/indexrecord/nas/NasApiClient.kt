@@ -36,7 +36,8 @@ internal data class NasCapabilities(
     val vectorReady: Boolean,
     val route: NasResolvedEndpoint.Route,
     val baseUrl: String,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val contentVerification: Int = 0
 )
 
 internal data class NasPushResponse(
@@ -45,7 +46,9 @@ internal data class NasPushResponse(
     val snapshotsInserted: Int,
     val ackedRecordKeys: List<String>,
     val ackedSnapshotKeys: List<String>,
-    val serverTime: Long
+    val serverTime: Long,
+    val recordsRejected: List<Int> = emptyList(),
+    val snapshotsRejected: List<Int> = emptyList()
 )
 
 internal data class NasVerifyResponse(
@@ -103,7 +106,8 @@ internal data class NasRemoteStatus(
     val diskFreePct: Double,
     val route: NasResolvedEndpoint.Route,
     val baseUrl: String,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val mediaFailureSummary: String = ""
 ) {
     val totalFailedCount: Int
         get() = mediaFailed + ocrFailed + vectorFailed
@@ -191,6 +195,7 @@ internal class NasApiClient(
                 searchSources = sources,
                 mediaProxyEnabled = obj.boolOrDefault("mediaProxyEnabled", true),
                 vectorReady = obj.boolOrDefault("vectorReady", false),
+                contentVerification = obj.intOrDefault("contentVerification", 0),
                 route = endpoint.route,
                 baseUrl = endpoint.baseUrl,
                 latencyMs = latency
@@ -263,15 +268,7 @@ internal class NasApiClient(
             if (!resp.isSuccessful) {
                 throw IOException("NAS 同步推送失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
-            val obj = JsonParser.parseString(bodyStr).asJsonObject
-            return NasPushResponse(
-                recordsInserted = obj.intOrDefault("recordsInserted", 0),
-                recordsMerged = obj.intOrDefault("recordsMerged", 0),
-                snapshotsInserted = obj.intOrDefault("snapshotsInserted", 0),
-                ackedRecordKeys = obj.stringList("ackedRecordKeys"),
-                ackedSnapshotKeys = obj.stringList("ackedSnapshotKeys"),
-                serverTime = obj.longOrDefault("serverTime", System.currentTimeMillis())
-            )
+            return parsePushResponse(bodyStr)
         }
     }
 
@@ -299,6 +296,37 @@ internal class NasApiClient(
             writer.write("]}")
         }
         return baos.toByteArray()
+    }
+
+    fun fetchContentDigests(
+        config: NasConfigSnapshot,
+        identities: List<Pair<String, String>> = emptyList(),
+        snapshotKeys: List<String> = emptyList()
+    ): List<String?> {
+        require(identities.size + snapshotKeys.size in 1..NasArchiveIntegrity.BATCH_LIMIT)
+        val endpoint = resolver.resolve(config) ?: throw IOException("无法连接 NAS 核对内容")
+        val body = JsonObject().apply {
+            add("identities", JsonArray().apply {
+                for ((platform, platformId) in identities) add(JsonObject().apply {
+                    addProperty("platform", platform)
+                    addProperty("platformId", platformId)
+                })
+            })
+            add("snapshotKeys", JsonArray().apply { snapshotKeys.forEach { add(it) } })
+        }
+        val req = Request.Builder()
+            .url("${endpoint.baseUrl}/api/v1/sync/verify-content")
+            .header("Authorization", "Bearer ${config.bearerToken}")
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .build()
+        syncClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("NAS 内容核验失败 (HTTP ${resp.code})")
+            val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+            check(obj.boolOrDefault("ok", false) && obj.intOrDefault("version", 0) == 1)
+            return obj.getAsJsonArray("digests").map { item ->
+                item.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+            }
+        }
     }
 
     fun verifyArchived(
@@ -483,10 +511,11 @@ internal class NasApiClient(
             val bodyStr = resp.body?.string().orEmpty()
             if (resp.isSuccessful) {
                 val obj = runCatching { JsonParser.parseString(bodyStr).asJsonObject }.getOrNull()
+                if (obj == null || !obj.boolOrDefault("ok", false)) throw IOException("NAS 未确认写入图片")
                 return NasMediaUploadResult(
                     ok = true,
-                    revived = obj?.boolOrDefault("revived", false) ?: false,
-                    sha256 = obj?.stringOrEmpty("sha256").orEmpty()
+                    revived = obj.boolOrDefault("revived", false),
+                    sha256 = obj.stringOrEmpty("sha256")
                 )
             }
             if (resp.code == 400 || resp.code == 413 || resp.code == 422) {
@@ -501,6 +530,21 @@ internal class NasApiClient(
     }
 
     companion object {
+        internal fun parsePushResponse(body: String): NasPushResponse {
+            val obj = JsonParser.parseString(body).asJsonObject
+            if (!obj.boolOrDefault("ok", true)) throw IOException("NAS 未确认同步成功")
+            return NasPushResponse(
+                recordsInserted = obj.intOrDefault("recordsInserted", 0),
+                recordsMerged = obj.intOrDefault("recordsMerged", 0),
+                snapshotsInserted = obj.intOrDefault("snapshotsInserted", 0),
+                ackedRecordKeys = obj.stringList("ackedRecordKeys"),
+                ackedSnapshotKeys = obj.stringList("ackedSnapshotKeys"),
+                serverTime = obj.longOrDefault("serverTime", System.currentTimeMillis()),
+                recordsRejected = obj.rejectedIndices("recordsRejected"),
+                snapshotsRejected = obj.rejectedIndices("snapshotsRejected")
+            )
+        }
+
         internal fun parseSyncStatusResponse(
             jsonText: String,
             route: NasResolvedEndpoint.Route,
@@ -525,6 +569,12 @@ internal class NasApiClient(
                 mediaDone = media.intOrDefault("done", 0),
                 mediaPending = media.intOrDefault("pending", 0),
                 mediaFailed = media.intOrDefault("failed", 0),
+                mediaFailureSummary = media.getAsJsonObject("failureReasons")?.let { reasons ->
+                    listOf("forbidden" to "源站拒绝访问", "dns" to "域名解析失败",
+                        "rateLimited" to "访问过频", "other" to "其他原因").mapNotNull { (key, label) ->
+                        reasons.intOrDefault(key, 0).takeIf { it > 0 }?.let { "$label $it 张" }
+                    }.joinToString(" · ")
+                }.orEmpty(),
                 mediaGone = media.intOrDefault("gone", 0),
                 mediaBytes = media.longOrDefault("bytes", 0L),
                 ocrAvailable = ocr.boolOrDefault("available", false),
@@ -681,3 +731,8 @@ private fun JsonObject.doubleOrDefault(key: String, defaultValue: Double): Doubl
 
 private fun JsonObject.stringList(key: String): List<String> =
     getAsJsonArray(key)?.mapNotNull { it.takeIf(JsonElement::isJsonPrimitive)?.asString }.orEmpty()
+
+private fun JsonObject.rejectedIndices(key: String): List<Int> =
+    getAsJsonArray(key)?.map { item ->
+        if (item.isJsonObject) item.asJsonObject.intOrDefault("index", -1) else -1
+    }.orEmpty()

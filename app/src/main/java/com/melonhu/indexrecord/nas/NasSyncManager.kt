@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.nas
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -34,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +58,8 @@ internal data class NasDashboardState(
     val online: Boolean = false,
     val localTotalRecords: Long = 0L,
     val pendingLocalRecords: Long = 0L,
+    val pendingLocalSnapshots: Long = 0L,
+    val countsReliable: Boolean = true,
     val remoteStatus: NasRemoteStatus? = null,
     val lastCheckedAt: Long = 0L,
     val probeError: String? = null
@@ -70,7 +75,9 @@ internal data class PruneCandidate(
     val id: Long,
     val platform: String,
     val platformId: String,
-    val captureTime: Long
+    val captureTime: Long,
+    val digest: String = "",
+    val signature: String = ""
 )
 
 /**
@@ -82,15 +89,13 @@ internal object NasSyncManager {
     private const val SYNC_STREAM_PAGE_SIZE = 150L
     private const val PUSH_BATCH_SIZE = 150
     private const val PUSH_BATCH_MAX_BYTES = 3 * 1024 * 1024
-    private const val CURSOR_FLUSH_INTERVAL = 450
+    private const val CURSOR_FLUSH_INTERVAL = 1800
     private const val MAX_BATCH_RETRIES = 5
     private const val INCREMENTAL_BATCH_RETRIES = 2
     private const val INCREMENTAL_DEBOUNCE_MS = 1_500L
     private const val CURSOR_PERSIST_DEBOUNCE_MS = 5_000L
     private const val MAX_PENDING_INCREMENTAL_BUFFER = 2_000
-    private const val MAX_INCREMENTAL_RETRY_ROUNDS = 3
     private const val SNAPSHOT_QUERY_BATCH_SIZE = 200
-    private const val VERIFY_SAMPLE_SIZE = 20
     private const val DASHBOARD_MIN_REFRESH_MS = 20_000L
     private const val AUTO_PRUNE_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
 
@@ -102,6 +107,7 @@ internal object NasSyncManager {
 
     @Volatile
     private var autoPruneScheduled = false
+    private var lastPruneAttemptAt = 0L
 
     @Volatile
     private var networkCallbackRegistered = false
@@ -109,10 +115,15 @@ internal object NasSyncManager {
     @Volatile
     private var lastKnownWifiState: Boolean? = null
 
-    private val pendingIncrementalRecords = LinkedHashMap<String, ExportRecord>()
-    private val pendingIncrementalIdentities = HashSet<RecordIdentity>()
+    private val pendingIncrementalRecords = LinkedHashMap<String, Long>()
     private var incrementalFlushJob: Job? = null
-    private var incrementalRetryRound: Int = 0
+    private val catchup by lazy {
+        NasCatchup(scope, allowed = { canAutoSync(NasSettings.current()) },
+            reconcile = { syncAllPending() },
+            onFailure = { error ->
+                _syncStatus.value = _syncStatus.value.copy(syncing = false, lastError = error.message)
+            })
+    }
     private var cursorFlushJob: Job? = null
 
     @Volatile
@@ -143,21 +154,15 @@ internal object NasSyncManager {
             if (records.isEmpty()) return
             val cfg = NasSettings.current()
             if (!cfg.isConfigured || !cfg.autoSyncEnabled) return
-            val exportRecords = records.map { it.toExportRecord() }
-            val touchedIdentities = records.asSequence()
-                .map { it.identity }
-                .filter { it.platform.isNotBlank() && it.contentId.isNotBlank() }
-                .toHashSet()
-            enqueueIncrementalRecords(exportRecords, touchedIdentities)
+            if (!canAutoSync(cfg)) return // the next eligible transition scans the database
+            enqueueIncrementalRecords(records)
         }
 
         override fun onDatabaseCleared() {
             synchronized(incrementalBufferLock) {
                 pendingIncrementalRecords.clear()
-                pendingIncrementalIdentities.clear()
                 incrementalFlushJob?.cancel()
                 incrementalFlushJob = null
-                incrementalRetryRound = 0
             }
             cancelScheduledCursorFlush()
             stateStore?.clear()
@@ -180,6 +185,14 @@ internal object NasSyncManager {
 
         RecordStorageEvents.registerObserver(observer)
         registerNetworkCallback(ctx)
+        val power = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (NasSettings.current().syncChargingOnly) catchup.request()
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_POWER_CONNECTED)
+        if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(power, filter, Context.RECEIVER_NOT_EXPORTED)
+        else ctx.registerReceiver(power, filter)
 
         // Never parse potentially ~10MB nas_sync_cursor.json synchronously on Application.onCreate() main thread
         scope.launch {
@@ -189,6 +202,7 @@ internal object NasSyncManager {
                 ackedRecordCount = loaded.ackedRecords.size
             )
             loadDeferred.complete(loaded)
+            catchup.request()
             maybeTriggerWeeklyAutoPruneAsync()
         }
     }
@@ -234,60 +248,36 @@ internal object NasSyncManager {
         lastKnownWifiState = isWifiConnected(context)
         resolver.invalidateCache()
         if (!networkAvailable) return
-        val hasPending = synchronized(incrementalBufferLock) {
-            if (pendingIncrementalRecords.isNotEmpty()) {
-                incrementalRetryRound = 0
-                true
-            } else {
-                false
-            }
-        }
-        if (hasPending) {
-            scheduleIncrementalFlush(delayMs = 500L)
-        }
+        catchup.request()
     }
 
-    private fun enqueueIncrementalRecords(
-        exportRecords: List<ExportRecord>,
-        touchedIdentities: Set<RecordIdentity>
-    ) {
-        val flushImmediately = synchronized(incrementalBufferLock) {
-            for (rec in exportRecords) {
-                val key = NasSyncCursorState.recordKey(rec.platform, rec.platformId)
-                pendingIncrementalRecords[key] = rec
-            }
-            while (pendingIncrementalRecords.size > MAX_PENDING_INCREMENTAL_BUFFER) {
-                val oldestKey = pendingIncrementalRecords.keys.firstOrNull() ?: break
-                pendingIncrementalRecords.remove(oldestKey)
-            }
-            pendingIncrementalIdentities.addAll(touchedIdentities)
-            incrementalRetryRound = 0
-            pendingIncrementalRecords.size >= PUSH_BATCH_SIZE
-        }
-        scheduleIncrementalFlush(delayMs = if (flushImmediately) 0L else INCREMENTAL_DEBOUNCE_MS)
-    }
-
-    private fun scheduleIncrementalFlush(delayMs: Long) {
+    private fun enqueueIncrementalRecords(records: List<UniversalRecord>) {
         synchronized(incrementalBufferLock) {
-            incrementalFlushJob?.cancel()
+            for (r in records) {
+                if (r.id <= 0L) {
+                    catchup.request()
+                    continue
+                }
+                pendingIncrementalRecords[NasSyncCursorState.recordKey(r.platform, r.platformId)] = r.id
+                if (pendingIncrementalRecords.size > MAX_PENDING_INCREMENTAL_BUFFER) {
+                    pendingIncrementalRecords.remove(pendingIncrementalRecords.keys.first())
+                    catchup.request()
+                }
+            }
+            if (incrementalFlushJob?.isActive == true) return
             incrementalFlushJob = scope.launch {
-                if (delayMs > 0L) delay(delayMs)
-                drainIncrementalBuffer()
+                delay(INCREMENTAL_DEBOUNCE_MS)
+                syncMutex.withLock {
+                    val drained = synchronized(incrementalBufferLock) {
+                        incrementalFlushJob = null
+                        val copy = pendingIncrementalRecords.toMap()
+                        pendingIncrementalRecords.clear()
+                        copy
+                    }
+                    if (drained.isNotEmpty()) pushIncrementalRecords(drained)
+                }
             }
         }
-    }
-
-    private suspend fun drainIncrementalBuffer() {
-        val drainedRecords: List<ExportRecord>
-        val drainedIdentities: Set<RecordIdentity>
-        synchronized(incrementalBufferLock) {
-            if (pendingIncrementalRecords.isEmpty()) return
-            drainedRecords = ArrayList(pendingIncrementalRecords.values)
-            drainedIdentities = HashSet(pendingIncrementalIdentities)
-            pendingIncrementalRecords.clear()
-            pendingIncrementalIdentities.clear()
-        }
-        pushIncrementalRecords(drainedRecords, drainedIdentities)
     }
 
     private fun scheduleDebouncedCursorFlush(cursorStore: NasSyncStateStore) {
@@ -295,7 +285,9 @@ internal object NasSyncManager {
             cursorFlushJob?.cancel()
             cursorFlushJob = scope.launch {
                 delay(CURSOR_PERSIST_DEBOUNCE_MS)
-                runCatching { cursorStore.flush() }
+                runCatching { cursorStore.flush() }.onFailure {
+                    _syncStatus.value = _syncStatus.value.copy(lastError = "未能保存同步进度，请检查手机剩余空间")
+                }
             }
         }
     }
@@ -311,10 +303,7 @@ internal object NasSyncManager {
         resolver.invalidateCache()
         NasDetailFallback.clearCache()
         _dashboardState.value = _dashboardState.value.copy(lastCheckedAt = 0L, probeError = null)
-        val hasPending = synchronized(incrementalBufferLock) { pendingIncrementalRecords.isNotEmpty() }
-        if (hasPending) {
-            scheduleIncrementalFlush(delayMs = 300L)
-        }
+        catchup.request()
     }
 
     fun refreshDashboardStatusAsync(force: Boolean = false) {
@@ -354,6 +343,16 @@ internal object NasSyncManager {
         return total to pending
     }
 
+    internal fun countPendingSnapshots(store: BoxStore, cursor: NasSyncCursorState): Long {
+        val q = store.boxFor(RecordSnapshot::class.java).query().build()
+        return try {
+            q.property(RecordSnapshot_.key).findStrings().orEmpty()
+                .count { it !in cursor.ackedSnapshotKeys }.toLong()
+        } finally {
+            q.close()
+        }
+    }
+
     suspend fun refreshDashboardStatus(
         force: Boolean = false,
         store: BoxStore = ObjectBox.store
@@ -362,68 +361,36 @@ internal object NasSyncManager {
         val now = System.currentTimeMillis()
         val prev = _dashboardState.value
         val cursor = stateStore?.let { awaitCursorLoaded(it) } ?: NasSyncCursorState()
-        val (localCount, pendingCount) = runCatching {
-            countLocalTotalAndPending(store, cursor)
-        }.getOrElse {
-            val fallbackTotal = runCatching { store.boxFor(UniversalRecord::class.java).count() }
-                .getOrDefault(prev.localTotalRecords)
-            fallbackTotal to prev.pendingLocalRecords.coerceAtMost(fallbackTotal)
+        if (!force && prev.loading) return prev
+        val scan = runCatching {
+            val (total, pending) = countLocalTotalAndPending(store, cursor)
+            Triple(total, pending, countPendingSnapshots(store, cursor))
         }
-
+        scan.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        val local = prev.copy(
+            localTotalRecords = scan.getOrNull()?.first ?: prev.localTotalRecords,
+            pendingLocalRecords = scan.getOrNull()?.second ?: prev.pendingLocalRecords,
+            pendingLocalSnapshots = scan.getOrNull()?.third ?: prev.pendingLocalSnapshots,
+            countsReliable = scan.isSuccess && stateStore?.corruptProtected != true
+        )
         if (!cfg.isConfigured) {
-            val empty = NasDashboardState(
-                loading = false,
-                online = false,
-                localTotalRecords = localCount,
-                pendingLocalRecords = pendingCount,
-                remoteStatus = null,
-                lastCheckedAt = now,
-                probeError = null
-            )
+            val empty = local.copy(loading = false, online = false, remoteStatus = null,
+                lastCheckedAt = now, probeError = null)
             _dashboardState.value = empty
             return empty
         }
-        if (!force && prev.loading) {
-            return prev
-        }
         if (!force && prev.lastCheckedAt > 0L && (now - prev.lastCheckedAt) < DASHBOARD_MIN_REFRESH_MS) {
-            val refreshedCounts = prev.copy(localTotalRecords = localCount, pendingLocalRecords = pendingCount)
-            _dashboardState.value = refreshedCounts
-            return refreshedCounts
+            _dashboardState.value = local
+            return local
         }
-
-        _dashboardState.value = prev.copy(
-            loading = true,
-            localTotalRecords = localCount,
-            pendingLocalRecords = pendingCount
-        )
-
-        val remoteRes = runCatching { apiClient.fetchSyncStatus(cfg, forceRefresh = force) }
-        remoteRes.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-
-        val updated = remoteRes.fold(
-            onSuccess = { remote ->
-                NasDashboardState(
-                    loading = false,
-                    online = true,
-                    localTotalRecords = localCount,
-                    pendingLocalRecords = pendingCount,
-                    remoteStatus = remote,
-                    lastCheckedAt = System.currentTimeMillis(),
-                    probeError = null
-                )
-            },
-            onFailure = { err ->
-                NasDashboardState(
-                    loading = false,
-                    online = false,
-                    localTotalRecords = localCount,
-                    pendingLocalRecords = pendingCount,
-                    remoteStatus = prev.remoteStatus,
-                    lastCheckedAt = System.currentTimeMillis(),
-                    probeError = err.message ?: err.javaClass.simpleName
-                )
-            }
+        _dashboardState.value = local.copy(loading = true)
+        val remote = runCatching { apiClient.fetchSyncStatus(cfg, forceRefresh = force) }
+        remote.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        val updated = local.copy(
+            loading = false, online = remote.isSuccess,
+            remoteStatus = remote.getOrNull() ?: prev.remoteStatus,
+            lastCheckedAt = System.currentTimeMillis(),
+            probeError = remote.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
         )
         _dashboardState.value = updated
         return updated
@@ -463,12 +430,18 @@ internal object NasSyncManager {
             return
         }
         synchronized(autoPruneGuardLock) {
-            if (autoPruneScheduled) return
+            if (autoPruneScheduled || now - lastPruneAttemptAt in 0L until 3_600_000L) return
+            lastPruneAttemptAt = now
             autoPruneScheduled = true
         }
         scope.launch {
             try {
-                val res = pruneColdRecords(cfg.pruneRetentionDays)
+                val res = runCatching { pruneColdRecords(cfg.pruneRetentionDays, automatic = true) }
+                    .getOrElse { error ->
+                        if (error is CancellationException) throw error
+                        _syncStatus.value = _syncStatus.value.copy(lastError = "未能完成自动清理，请检查本地同步账本")
+                        return@launch
+                    }
                 if (res.skippedReason == null || res.prunedCount > 0) {
                     NasSettings.update { it.copy(lastAutoPruneAt = System.currentTimeMillis()) }
                     val snapMsg = if (res.prunedSnapshotCount > 0) "、${res.prunedSnapshotCount} 份快照" else ""
@@ -501,17 +474,22 @@ internal object NasSyncManager {
                 "同步中 · 已入库 ${sync.ackedRecordCount} 条"
             }
         }
+        if (!dashboard.countsReliable) return "暂时无法核对本地同步进度"
+        if (!sync.lastError.isNullOrBlank()) return "同步未完成 · 请查看同步详情"
         val remote = dashboard.remoteStatus
         if (dashboard.online && remote != null) {
             val pending = dashboard.pendingLocalRecords
             val shadowTag = if (remote.shadowActive) " · 显卡建库中" else ""
+            if (dashboard.pendingLocalSnapshots > 0L) {
+                return "在线 · 待传 $pending 条记录、${dashboard.pendingLocalSnapshots} 份快照"
+            }
             return if (pending == 0L) {
                 "在线 · 已全部同步（NAS ${remote.recordsCount} 条）$shadowTag"
             } else {
                 "在线 · 剩余 $pending 条待同步$shadowTag"
             }
         }
-        if (dashboard.probeError != null || sync.lastError != null) {
+        if (dashboard.probeError != null) {
             return "连接异常 · 已入库 ${sync.ackedRecordCount} 条"
         }
         return if (dashboard.pendingLocalRecords > 0L) {
@@ -550,20 +528,18 @@ internal object NasSyncManager {
         pushAction: (NasConfigSnapshot, List<ExportRecord>, List<ExportSnapshot>, String) -> NasPushResponse = { c, r, s, d ->
             apiClient.pushBatch(c, r, s, deviceName = d)
         },
-        onInvalidateRoute: () -> Unit = { resolver.invalidateCache() }
+        onInvalidateRoute: () -> Unit = { resolver.invalidateCache() },
+        beforeAttempt: () -> Unit = {}
     ): NasPushResponse {
         var lastErr: Throwable? = null
         for (attempt in 0..maxRetries) {
+            currentCoroutineContext().ensureActive()
+            beforeAttempt()
             try {
                 return pushAction(cfg, records, snapshots, deviceName)
             } catch (err: Throwable) {
                 if (err is CancellationException) throw err
-                val msg = err.message.orEmpty()
-                val isAuthOrClientErr = msg.contains("HTTP 401") ||
-                    msg.contains("HTTP 403") ||
-                    msg.contains("HTTP 400") ||
-                    msg.contains("HTTP 422")
-                if (isAuthOrClientErr || attempt >= maxRetries) {
+                if (isNasClientError(err) || attempt >= maxRetries) {
                     throw err
                 }
                 lastErr = err
@@ -587,168 +563,104 @@ internal object NasSyncManager {
     ): Result<String> = syncMutex.withLock {
         val cfg = NasSettings.current()
         if (!cfg.isConfigured) return@withLock Result.failure(IllegalStateException("NAS 协同未开启或配置不完整"))
-        if (!forceBypassConditions && !checkSyncConditions(cfg)) {
-            return@withLock Result.success("当前不满足 Wi-Fi/充电同步策略，已暂缓")
+        if (!forceBypassConditions && !canAutoSync(cfg)) {
+            return@withLock Result.success("当前不满足自动同步条件，已暂缓")
         }
-        val cursorStore = stateStore ?: return@withLock Result.failure(IllegalStateException("同步游标未初始化"))
-        val initialCursor = awaitCursorLoaded(cursorStore)
+        val ledger = stateStore ?: return@withLock Result.failure(IllegalStateException("同步游标未初始化"))
+        awaitCursorLoaded(ledger)
         cancelScheduledCursorFlush()
         _syncStatus.value = _syncStatus.value.copy(
-            syncing = true,
-            lastBatchSummary = "正在扫描待同步记录…",
-            lastError = null
+            syncing = true, lastBatchSummary = "正在扫描待同步记录和快照…", lastError = null
         )
-
-        return@withLock try {
-            val result = runCatching {
-                val recordBox = store.boxFor(UniversalRecord::class.java)
-                val snapshotBox = store.boxFor(RecordSnapshot::class.java)
-                val totalLocalRecords = recordBox.count()
-                val totalLocalSnapshots = snapshotBox.count()
-
-                var scannedRecords = 0L
-                var scannedSnapshots = 0L
-                var totalInserted = 0
-                var totalMerged = 0
-                var totalSnaps = 0
-                var pushedRecords = 0
-                var pushedSnapshots = 0
-                var unsavedSinceFlush = 0
-                val device = Build.MODEL?.takeIf { it.isNotBlank() } ?: "android"
-
-                val recordBatch = ArrayList<ExportRecord>(PUSH_BATCH_SIZE)
-                var recordBatchBytes = 0L
-
-                suspend fun flushRecordBatch() {
-                    if (recordBatch.isEmpty()) return
-                    val resp = pushBatchWithRetry(cfg, recordBatch, emptyList(), deviceName = device)
-                    val maxCap = recordBatch.maxOfOrNull { it.captureTime } ?: 0L
-                    val captureMap = HashMap<String, Long>(recordBatch.size)
-                    val sigMap = HashMap<String, String>(recordBatch.size)
-                    for (r in recordBatch) {
-                        val key = NasSyncCursorState.recordKey(r.platform, r.platformId)
-                        captureMap[key] = r.captureTime
-                        sigMap[key] = NasSyncCursorState.computeExportRecordSignature(r)
-                    }
-                    unsavedSinceFlush += resp.ackedRecordKeys.size
-                    val shouldPersist = unsavedSinceFlush >= CURSOR_FLUSH_INTERVAL
-                    if (shouldPersist) unsavedSinceFlush = 0
-                    val updated = cursorStore.recordAcked(
-                        ackedRecordKeys = resp.ackedRecordKeys,
-                        ackedSnapshotKeys = emptyList(),
-                        maxCaptureTime = maxCap,
-                        persistNow = shouldPersist,
-                        recordCaptureTimes = captureMap,
-                        recordSignatures = sigMap
-                    )
-                    totalInserted += resp.recordsInserted
-                    totalMerged += resp.recordsMerged
-                    pushedRecords += recordBatch.size
-                    recordBatch.clear()
-                    recordBatchBytes = 0L
-                    _syncStatus.value = _syncStatus.value.copy(
-                        lastSyncAt = updated.lastSyncAt,
-                        ackedRecordCount = updated.ackedRecords.size,
-                        lastBatchSummary = "正在同步记录：已扫描 $scannedRecords/$totalLocalRecords，已推送 $pushedRecords 条"
-                    )
-                    _dashboardState.value = _dashboardState.value.copy(
-                        localTotalRecords = totalLocalRecords,
-                        pendingLocalRecords = (_dashboardState.value.pendingLocalRecords - resp.ackedRecordKeys.size.toLong()).coerceAtLeast(0L)
-                    )
-                }
-
-                streamBoxPagesById(recordBox, UniversalRecord_.id, { it.id }, SYNC_STREAM_PAGE_SIZE) { rec ->
-                    scannedRecords += 1L
-                    if (initialCursor.needsSync(rec)) {
-                        val exported = rec.toExportRecord()
-                        val itemBytes = estimateRecordBytes(exported)
-                        if (recordBatch.isNotEmpty() && (recordBatch.size >= PUSH_BATCH_SIZE || recordBatchBytes + itemBytes > PUSH_BATCH_MAX_BYTES)) {
-                            flushRecordBatch()
-                        }
-                        recordBatch.add(exported)
-                        recordBatchBytes += itemBytes
-                        if (recordBatch.size >= PUSH_BATCH_SIZE || recordBatchBytes >= PUSH_BATCH_MAX_BYTES) {
-                            flushRecordBatch()
-                        }
-                    }
-                }
-                flushRecordBatch()
-
-                val snapshotBatch = ArrayList<ExportSnapshot>(PUSH_BATCH_SIZE)
-                var snapshotBatchBytes = 0L
-
-                suspend fun flushSnapshotBatch() {
-                    if (snapshotBatch.isEmpty()) return
-                    val resp = pushBatchWithRetry(cfg, emptyList(), snapshotBatch, deviceName = device)
-                    unsavedSinceFlush += resp.ackedSnapshotKeys.size
-                    val shouldPersist = unsavedSinceFlush >= CURSOR_FLUSH_INTERVAL
-                    if (shouldPersist) unsavedSinceFlush = 0
-                    val updated = cursorStore.recordAcked(
-                        ackedRecordKeys = emptyList(),
-                        ackedSnapshotKeys = resp.ackedSnapshotKeys,
-                        maxCaptureTime = 0L,
-                        persistNow = shouldPersist
-                    )
-                    totalSnaps += resp.snapshotsInserted
-                    pushedSnapshots += snapshotBatch.size
-                    snapshotBatch.clear()
-                    snapshotBatchBytes = 0L
-                    _syncStatus.value = _syncStatus.value.copy(
-                        lastSyncAt = updated.lastSyncAt,
-                        ackedRecordCount = updated.ackedRecords.size,
-                        lastBatchSummary = "正在同步快照：已扫描 $scannedSnapshots/$totalLocalSnapshots，已推送 $pushedSnapshots 份"
-                    )
-                }
-
-                streamBoxPagesById(snapshotBox, RecordSnapshot_.id, { it.id }, SYNC_STREAM_PAGE_SIZE) { snap ->
-                    scannedSnapshots += 1L
-                    if (snap.key.isNotBlank() && snap.key !in initialCursor.ackedSnapshotKeys) {
-                        val exported = snap.toExportSnapshot()
-                        val itemBytes = estimateSnapshotBytes(exported)
-                        if (snapshotBatch.isNotEmpty() && (snapshotBatch.size >= PUSH_BATCH_SIZE || snapshotBatchBytes + itemBytes > PUSH_BATCH_MAX_BYTES)) {
-                            flushSnapshotBatch()
-                        }
-                        snapshotBatch.add(exported)
-                        snapshotBatchBytes += itemBytes
-                        if (snapshotBatch.size >= PUSH_BATCH_SIZE || snapshotBatchBytes >= PUSH_BATCH_MAX_BYTES) {
-                            flushSnapshotBatch()
-                        }
-                    }
-                }
-                flushSnapshotBatch()
-
-                if (pushedRecords == 0 && pushedSnapshots == 0) {
-                    val summary = "所有记录与快照均已同步至 NAS"
-                    _syncStatus.value = _syncStatus.value.copy(
-                        syncing = false,
-                        lastBatchSummary = summary,
-                        lastError = null
-                    )
-                    return@runCatching summary
-                }
-
-                val summary = "同步完成：新增 $totalInserted、合并 $totalMerged、快照 $totalSnaps"
+        val result = runCatching {
+            val device = Build.MODEL?.takeIf { it.isNotBlank() } ?: "android"
+            reconcileStore(store, ledger, onProgress = { progress, updated ->
                 _syncStatus.value = _syncStatus.value.copy(
-                    syncing = false,
-                    lastBatchSummary = summary,
-                    lastError = null
+                    lastSyncAt = updated.lastSyncAt, ackedRecordCount = updated.ackedRecords.size,
+                    lastBatchSummary = progress
                 )
-                runCatching { refreshDashboardStatus(force = true, store = store) }
-                summary
+            }) { records, snapshots ->
+                pushBatchWithRetry(cfg, records, snapshots, device,
+                    beforeAttempt = { checkRun(cfg, forceBypassConditions) })
             }
-            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-            result.onFailure { err ->
-                runCatching { Log.w(TAG, "NAS catchup sync failed", err) }
-                val savedAcked = _syncStatus.value.ackedRecordCount
-                _syncStatus.value = _syncStatus.value.copy(
-                    syncing = false,
-                    lastBatchSummary = if (savedAcked > 0) "同步已中断，断点已保存（已入库 $savedAcked 条）" else "",
-                    lastError = err.message ?: err.javaClass.simpleName
-                )
-            }
-        } finally {
-            runCatching { cursorStore.flush() }
         }
+        val error = result.exceptionOrNull()
+        val latest = ledger.load()
+        _syncStatus.value = _syncStatus.value.copy(
+            syncing = false, lastSyncAt = latest.lastSyncAt, ackedRecordCount = latest.ackedRecords.size,
+            lastBatchSummary = result.getOrNull() ?: "同步未完成，已保留本地数据",
+            lastError = error?.message
+        )
+        if (error is CancellationException) throw error
+        if (error == null || error is NasPartialSyncException) {
+            if (forceBypassConditions || _dashboardState.value.lastCheckedAt > 0L) {
+                runCatching { refreshDashboardStatus(force = true, store = store) }
+            }
+            if (error == null) maybeTriggerWeeklyAutoPruneAsync()
+        }
+        result
+    }
+
+    internal suspend fun reconcileStore(
+        store: BoxStore,
+        ledger: NasSyncStateStore,
+        onProgress: (String, NasSyncCursorState) -> Unit = { _, _ -> },
+        push: suspend (List<ExportRecord>, List<ExportSnapshot>) -> NasPushResponse
+    ): String {
+        val initial = ledger.load()
+        check(!ledger.corruptProtected) { "同步账本损坏，已暂停自动上传，请先恢复账本" }
+        val receipt = NasSyncReceipt(ledger)
+        val records = store.boxFor(UniversalRecord::class.java)
+        val snapshots = store.boxFor(RecordSnapshot::class.java)
+        val total = records.count() + snapshots.count()
+        var scanned = 0L
+        var inserted = 0
+        var merged = 0
+        var newSnapshots = 0
+        val batch = ArrayList<ExportRecord>(PUSH_BATCH_SIZE)
+        val snapBatch = ArrayList<ExportSnapshot>(PUSH_BATCH_SIZE)
+        var bytes = 0L
+        suspend fun flush() {
+            if (batch.isEmpty() && snapBatch.isEmpty()) return
+            val response = push(batch, snapBatch)
+            val updated = receipt.accept(batch, snapBatch, response, CURSOR_FLUSH_INTERVAL)
+            inserted += response.recordsInserted
+            merged += response.recordsMerged
+            newSnapshots += response.snapshotsInserted
+            onProgress("已扫描 $scanned/$total，已确认 ${receipt.recordsAcked} 条记录、${receipt.snapshotsAcked} 份快照", updated)
+            batch.clear()
+            snapBatch.clear()
+            bytes = 0L
+        }
+        try {
+            streamBoxPagesById(records, UniversalRecord_.id, { it.id }) { rec ->
+                scanned++
+                if (initial.needsSync(rec)) {
+                    val item = rec.toExportRecord()
+                    val size = estimateRecordBytes(item)
+                    if (bytes + size > PUSH_BATCH_MAX_BYTES || batch.size >= PUSH_BATCH_SIZE) flush()
+                    batch.add(item)
+                    bytes += size
+                }
+            }
+            flush()
+            streamBoxPagesById(snapshots, RecordSnapshot_.id, { it.id }) { snap ->
+                scanned++
+                if (snap.key !in initial.ackedSnapshotKeys) {
+                    val item = snap.toExportSnapshot()
+                    val size = estimateSnapshotBytes(item)
+                    if (bytes + size > PUSH_BATCH_MAX_BYTES || snapBatch.size >= PUSH_BATCH_SIZE) flush()
+                    snapBatch.add(item)
+                    bytes += size
+                }
+            }
+            flush()
+            receipt.requireComplete()
+        } finally {
+            ledger.flush()
+        }
+        if (receipt.recordsAcked == 0 && receipt.snapshotsAcked == 0) return "未发现待传记录或快照"
+        return "同步完成：新增 $inserted、合并 $merged、快照 $newSnapshots"
     }
 
     internal fun estimateRecordBytes(r: ExportRecord): Long =
@@ -792,6 +704,7 @@ internal object NasSyncManager {
         try {
             var lastId = 0L
             while (true) {
+                currentCoroutineContext().ensureActive()
                 query.setParameter(idProp, lastId)
                 val page = query.find(0L, pageSize)
                 if (page.isEmpty()) break
@@ -863,195 +776,64 @@ internal object NasSyncManager {
         return out
     }
 
-    private suspend fun pushIncrementalRecords(
-        records: List<ExportRecord>,
-        touchedIdentities: Set<RecordIdentity> = records.asSequence()
-            .map { RecordIdentity.of(it.platform, it.platformId) }
-            .filter { it.platform.isNotBlank() && it.contentId.isNotBlank() }
-            .toHashSet()
-    ) = syncMutex.withLock {
+    /** Called under syncMutex. Resolve the latest committed rows instead of replaying stale payloads. */
+    private suspend fun pushIncrementalRecords(ids: Map<String, Long>) {
         val cfg = NasSettings.current()
-        if (!cfg.isConfigured || !cfg.autoSyncEnabled) return@withLock
-        if (!checkSyncConditions(cfg)) {
-            // Re-buffer so records captured off-Wi-Fi/off-charger are not silently dropped
-            requeueFailedIncrementalRecords(records, touchedIdentities, scheduleRetry = false)
-            return@withLock
-        }
-        val cursorStore = stateStore ?: return@withLock
+        if (!canAutoSync(cfg)) return
+        val ledger = stateStore ?: return
+        val cursor = awaitCursorLoaded(ledger)
+        val receipt = NasSyncReceipt(ledger)
         val device = Build.MODEL?.takeIf { it.isNotBlank() } ?: "android"
-
-        _syncStatus.value = _syncStatus.value.copy(syncing = true, lastError = null)
-        val ackedKeysSoFar = HashSet<String>()
-        val pushResult = runCatching {
-            val cursor = awaitCursorLoaded(cursorStore)
-            val relatedSnapshots = runCatching {
-                queryRelatedUnackedSnapshots(touchedIdentities, cursor.ackedSnapshotKeys)
-            }.getOrDefault(emptyList())
-
-            var totalAckedRecords = 0
-            var latestState = cursor
-            val incrementalBackoff = longArrayOf(800L, 2_000L)
-
-            val totalRecordsBytes = records.sumOf { estimateRecordBytes(it) }
-            val totalSnapshotsBytes = relatedSnapshots.sumOf { estimateSnapshotBytes(it) }
-            val canSendCombined = records.size + relatedSnapshots.size <= PUSH_BATCH_SIZE &&
-                totalRecordsBytes + totalSnapshotsBytes <= PUSH_BATCH_MAX_BYTES
-
-            if (canSendCombined) {
-                val resp = pushBatchWithRetry(
-                    cfg = cfg,
-                    records = records,
-                    snapshots = relatedSnapshots,
-                    deviceName = device,
-                    maxRetries = INCREMENTAL_BATCH_RETRIES,
-                    backoffMs = incrementalBackoff,
-                    publishRetryNotice = false
+        val previousError = _syncStatus.value.lastError
+        _syncStatus.value = _syncStatus.value.copy(syncing = true)
+        val result = runCatching {
+            check(!ledger.corruptProtected) { "同步账本损坏，已暂停自动上传，请先恢复账本" }
+            val box = ObjectBox.store.boxFor(UniversalRecord::class.java)
+            suspend fun push(records: List<ExportRecord>, snapshots: List<ExportSnapshot>) {
+                val response = pushBatchWithRetry(
+                    cfg, records, snapshots, device, maxRetries = INCREMENTAL_BATCH_RETRIES,
+                    backoffMs = longArrayOf(800L, 2_000L), publishRetryNotice = false,
+                    beforeAttempt = { checkRun(cfg, manual = false) }
                 )
-                val maxCap = records.maxOfOrNull { it.captureTime } ?: 0L
-                val captureMap = HashMap<String, Long>(records.size)
-                val sigMap = HashMap<String, String>(records.size)
-                for (r in records) {
-                    val key = NasSyncCursorState.recordKey(r.platform, r.platformId)
-                    captureMap[key] = r.captureTime
-                    sigMap[key] = NasSyncCursorState.computeExportRecordSignature(r)
+                receipt.accept(records, snapshots, response, CURSOR_FLUSH_INTERVAL)
+            }
+            for (page in ids.entries.asSequence().chunked(PUSH_BATCH_SIZE)) {
+                val current = page.mapNotNull { (key, id) ->
+                    box.get(id)?.takeIf { NasSyncCursorState.recordKey(it.platform, it.platformId) == key }
                 }
-                latestState = cursorStore.recordAcked(
-                    ackedRecordKeys = resp.ackedRecordKeys,
-                    ackedSnapshotKeys = resp.ackedSnapshotKeys,
-                    maxCaptureTime = maxCap,
-                    persistNow = false,
-                    recordCaptureTimes = captureMap,
-                    recordSignatures = sigMap
-                )
-                ackedKeysSoFar.addAll(resp.ackedRecordKeys)
-                totalAckedRecords += resp.ackedRecordKeys.size
-            } else {
-                for (chunk in chunkItemsByCountAndBytes(records, sizeOf = ::estimateRecordBytes)) {
-                    val resp = pushBatchWithRetry(
-                        cfg = cfg,
-                        records = chunk,
-                        snapshots = emptyList(),
-                        deviceName = device,
-                        maxRetries = INCREMENTAL_BATCH_RETRIES,
-                        backoffMs = incrementalBackoff,
-                        publishRetryNotice = false
-                    )
-                    val maxCap = chunk.maxOfOrNull { it.captureTime } ?: 0L
-                    val captureMap = HashMap<String, Long>(chunk.size)
-                    val sigMap = HashMap<String, String>(chunk.size)
-                    for (r in chunk) {
-                        val key = NasSyncCursorState.recordKey(r.platform, r.platformId)
-                        captureMap[key] = r.captureTime
-                        sigMap[key] = NasSyncCursorState.computeExportRecordSignature(r)
-                    }
-                    latestState = cursorStore.recordAcked(
-                        ackedRecordKeys = resp.ackedRecordKeys,
-                        ackedSnapshotKeys = emptyList(),
-                        maxCaptureTime = maxCap,
-                        persistNow = false,
-                        recordCaptureTimes = captureMap,
-                        recordSignatures = sigMap
-                    )
-                    ackedKeysSoFar.addAll(resp.ackedRecordKeys)
-                    totalAckedRecords += resp.ackedRecordKeys.size
-                    _syncStatus.value = _syncStatus.value.copy(
-                        lastSyncAt = latestState.lastSyncAt,
-                        ackedRecordCount = latestState.ackedRecords.size
-                    )
-                }
-                for (snapChunk in chunkItemsByCountAndBytes(relatedSnapshots, sizeOf = ::estimateSnapshotBytes)) {
-                    val resp = pushBatchWithRetry(
-                        cfg = cfg,
-                        records = emptyList(),
-                        snapshots = snapChunk,
-                        deviceName = device,
-                        maxRetries = INCREMENTAL_BATCH_RETRIES,
-                        backoffMs = incrementalBackoff,
-                        publishRetryNotice = false
-                    )
-                    latestState = cursorStore.recordAcked(
-                        ackedRecordKeys = emptyList(),
-                        ackedSnapshotKeys = resp.ackedSnapshotKeys,
-                        maxCaptureTime = 0L,
-                        persistNow = false
-                    )
+                // Fresh commit events can change content without advancing a legacy v1 timestamp.
+                val records = current.filter {
+                    cursor.signatureOf(it.platform, it.platformId) == null || cursor.needsSync(it)
+                }.map { it.toExportRecord() }
+                val touched = current.mapTo(HashSet()) { it.identity }
+                val snapshots = queryRelatedUnackedSnapshots(touched, ledger.load().ackedSnapshotKeys)
+                if (records.isEmpty() && snapshots.isEmpty()) continue
+                if (records.size + snapshots.size <= PUSH_BATCH_SIZE &&
+                    records.sumOf(::estimateRecordBytes) + snapshots.sumOf(::estimateSnapshotBytes) <= PUSH_BATCH_MAX_BYTES) {
+                    push(records, snapshots)
+                } else {
+                    for (chunk in chunkItemsByCountAndBytes(records, sizeOf = ::estimateRecordBytes)) push(chunk, emptyList())
+                    for (chunk in chunkItemsByCountAndBytes(snapshots, sizeOf = ::estimateSnapshotBytes)) push(emptyList(), chunk)
                 }
             }
-
-            // Debounced single disk flush instead of 2x 10MB fsync per captured record
-            scheduleDebouncedCursorFlush(cursorStore)
-
-            synchronized(incrementalBufferLock) {
-                incrementalRetryRound = 0
-            }
-            _syncStatus.value = _syncStatus.value.copy(
-                syncing = false,
-                lastSyncAt = latestState.lastSyncAt,
-                ackedRecordCount = latestState.ackedRecords.size,
-                lastBatchSummary = "实时同步 +$totalAckedRecords 条",
-                lastError = null
-            )
-            maybeTriggerWeeklyAutoPruneAsync()
+            receipt.requireComplete()
         }
-
-        pushResult.exceptionOrNull()?.let { if (it is CancellationException) throw it }
-        pushResult.onFailure { err ->
+        if (receipt.recordsAcked + receipt.snapshotsAcked > 0) scheduleDebouncedCursorFlush(ledger)
+        val latest = ledger.load()
+        val err = result.exceptionOrNull()
+        _syncStatus.value = _syncStatus.value.copy(
+            syncing = false, lastSyncAt = latest.lastSyncAt, ackedRecordCount = latest.ackedRecords.size,
+            lastBatchSummary = if (err == null) "实时同步已确认 ${receipt.recordsAcked} 条记录、${receipt.snapshotsAcked} 份快照" else "",
+            lastError = err?.message ?: previousError
+        )
+        if (err is CancellationException) throw err
+        if (err != null) {
             resolver.invalidateCache()
-            runCatching { Log.w(TAG, "Incremental NAS push failed; scheduling backoff retry", err) }
-            val unackedRecords = records.filter {
-                NasSyncCursorState.recordKey(it.platform, it.platformId) !in ackedKeysSoFar
-            }
-            if (ackedKeysSoFar.isNotEmpty()) {
-                scheduleDebouncedCursorFlush(cursorStore)
-            }
-            val msg = err.message.orEmpty()
-            val isAuthOrClientErr = msg.contains("HTTP 401") ||
-                msg.contains("HTTP 403") ||
-                msg.contains("HTTP 400") ||
-                msg.contains("HTTP 422")
-            if (unackedRecords.isNotEmpty() && !isAuthOrClientErr) {
-                val unackedIds = unackedRecords.mapTo(HashSet()) { RecordIdentity.of(it.platform, it.platformId) }
-                requeueFailedIncrementalRecords(unackedRecords, unackedIds, scheduleRetry = true)
-            }
-            _syncStatus.value = _syncStatus.value.copy(
-                syncing = false,
-                lastBatchSummary = "",
-                lastError = err.message ?: err.javaClass.simpleName
-            )
-        }
-    }
-
-    private fun requeueFailedIncrementalRecords(
-        records: List<ExportRecord>,
-        identities: Set<RecordIdentity>,
-        scheduleRetry: Boolean
-    ) {
-        val retryDelayMs: Long? = synchronized(incrementalBufferLock) {
-            for (r in records) {
-                val key = NasSyncCursorState.recordKey(r.platform, r.platformId)
-                // Preserve any newer version that arrived while the failed request was in flight
-                if (key !in pendingIncrementalRecords) {
-                    pendingIncrementalRecords[key] = r
-                }
-            }
-            while (pendingIncrementalRecords.size > MAX_PENDING_INCREMENTAL_BUFFER) {
-                val oldestKey = pendingIncrementalRecords.keys.firstOrNull() ?: break
-                pendingIncrementalRecords.remove(oldestKey)
-            }
-            pendingIncrementalIdentities.addAll(identities)
-            if (!scheduleRetry) {
-                null
-            } else if (incrementalRetryRound < MAX_INCREMENTAL_RETRY_ROUNDS) {
-                val delays = longArrayOf(8_000L, 20_000L, 45_000L)
-                val wait = delays[incrementalRetryRound.coerceAtMost(delays.lastIndex)]
-                incrementalRetryRound++
-                wait
-            } else {
-                null
-            }
-        }
-        if (retryDelayMs != null) {
-            scheduleIncrementalFlush(retryDelayMs)
+            if (!isNasClientError(err) && !ledger.corruptProtected) catchup.request()
+        } else if (previousError != null) {
+            catchup.request()
+        } else {
+            maybeTriggerWeeklyAutoPruneAsync()
         }
     }
 
@@ -1084,140 +866,83 @@ internal object NasSyncManager {
         return result
     }
 
-    private fun deleteAckedSnapshotsForEvictedRecords(
-        store: BoxStore,
-        prunedCandidates: List<PruneCandidate>,
-        ackedSnapshotKeys: Set<String>
-    ): List<String> {
-        if (prunedCandidates.isEmpty() || ackedSnapshotKeys.isEmpty()) return emptyList()
-        val recordBox = store.boxFor(UniversalRecord::class.java)
-        val snapshotBox = store.boxFor(RecordSnapshot::class.java)
-
-        val candidateIdentities = prunedCandidates.asSequence()
-            .map { RecordIdentity.of(it.platform, it.platformId) }
-            .filter { it.platform.isNotBlank() && it.contentId.isNotBlank() }
-            .toHashSet()
-        if (candidateIdentities.isEmpty()) return emptyList()
-
-        // Verify which identities still have a live sibling role locally (e.g. twitter tweet/comment or coolapk feed/rating)
-        val remainingLocalIdentities = HashSet<RecordIdentity>()
-        for ((platform, identities) in candidateIdentities.groupBy { it.platform }) {
-            val lookupStorageIds = LinkedHashSet<String>()
-            for (identity in identities) {
-                lookupStorageIds.addAll(identity.storageIds())
-            }
-            for (batch in lookupStorageIds.chunked(SNAPSHOT_QUERY_BATCH_SIZE)) {
-                val q = recordBox.query()
-                    .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
-                    .`in`(UniversalRecord_.platformId, batch.toTypedArray(), StringOrder.CASE_SENSITIVE)
-                    .build()
-                try {
-                    for (alive in q.find()) {
-                        remainingLocalIdentities.add(alive.identity)
-                    }
-                } finally {
-                    q.close()
-                }
-            }
-        }
-
-        val evictedIdentities = candidateIdentities - remainingLocalIdentities
-        if (evictedIdentities.isEmpty()) return emptyList()
-
-        val matchedSnapshots = ArrayList<RecordSnapshot>()
-        for ((platform, identities) in evictedIdentities.groupBy { it.platform }) {
-            val lookupIds = LinkedHashSet<String>()
-            for (identity in identities) {
-                lookupIds.add(identity.contentId)
-                lookupIds.addAll(identity.storageIds())
-            }
-            for (batch in lookupIds.chunked(SNAPSHOT_QUERY_BATCH_SIZE)) {
-                val q = snapshotBox.query()
-                    .equal(RecordSnapshot_.platform, platform, StringOrder.CASE_SENSITIVE)
-                    .`in`(RecordSnapshot_.identityId, batch.toTypedArray(), StringOrder.CASE_SENSITIVE)
-                    .build()
-                try {
-                    matchedSnapshots.addAll(q.find())
-                } finally {
-                    q.close()
-                }
-            }
-        }
-
-        val toDelete = selectPrunableAckedSnapshots(
-            prunedCandidates = prunedCandidates,
-            remainingLocalIdentities = remainingLocalIdentities,
-            candidateSnapshots = matchedSnapshots,
-            ackedSnapshotKeys = ackedSnapshotKeys
-        )
-        if (toDelete.isEmpty()) return emptyList()
-
-        snapshotBox.removeByIds(toDelete.map { it.id })
-        return toDelete.map { it.key }
-    }
-
-    /**
-     * Two-phase safety pruner (eliminates Bug #1 — accidental deletion of unarchived data):
-     * 1. Streams local records via `streamById` (never `box.all`, preventing mobile OOM).
-     * 2. Filters strictly to rows confirmed synced (`cursorState.isRecordSynced(rec)`) AND `captureTime < cutoff`.
-     * 3. Probes NAS liveness first; aborts immediately if offline.
-     * 4. Stratifies verification samples across head/middle/tail and calls `/api/v1/sync/verify`.
-     * 5. Only deletes verified local rows if 100% of sampled items exist on NAS, then purges corresponding
-     *    confirmed-acked RecordSnapshots, local FTS5 & vector indexes, and trims evicted record & snapshot keys from cursor ledger.
-     */
+    /** No data is evicted until every page has passed remote read-back. */
     suspend fun pruneColdRecords(
         retentionDays: Int,
         store: BoxStore = ObjectBox.store,
         nowMillis: Long = System.currentTimeMillis(),
+        automatic: Boolean = false,
         onLocalRecordsRemoved: suspend (List<Long>) -> Unit = { ids ->
             SearchRuntime.removeRecords(ids, reclaimSpace = true)
         }
     ): NasPruneResult = syncMutex.withLock {
         val cfg = NasSettings.current()
         val cursorStore = stateStore ?: return@withLock NasPruneResult(0, "同步状态未初始化")
-        val cursorState = awaitCursorLoaded(cursorStore)
+        val cursor = awaitCursorLoaded(cursorStore)
+        fun stillAllowed(): Boolean {
+            if (NasSettings.current() != cfg || cursorStore.peekCached() !== cursor) return false
+            if (!automatic) return cfg.isConfigured
+            val ctx = appContext ?: return false
+            return cfg.autoPruneEnabled && isWifiConnected(ctx) && isCharging(ctx)
+        }
+        if (cursorStore.corruptProtected || !stillAllowed()) {
+            return@withLock NasPruneResult(0, "当前无法安全核验，已保留本地数据")
+        }
         cancelScheduledCursorFlush()
         cursorStore.flush()
-
+        val safeDays = retentionDays.coerceIn(1, 365)
+        val cutoff = nowMillis - safeDays * 86_400_000L
+        val records = ArrayList<PruneCandidate>()
+        val survivors = HashSet<RecordIdentity>()
         val recordBox = store.boxFor(UniversalRecord::class.java)
-        val safeDays = retentionDays.coerceAtLeast(1)
-        val cutoffMillis = nowMillis - safeDays * 24L * 60L * 60L * 1000L
-
-        val eligibleCandidates = ArrayList<PruneCandidate>()
-        streamBoxPagesById(recordBox, UniversalRecord_.id, { it.id }, SYNC_STREAM_PAGE_SIZE) { rec ->
-            if (cursorState.isRecordSynced(rec) && rec.captureTime > 0L && rec.captureTime < cutoffMillis) {
-                eligibleCandidates.add(
-                    PruneCandidate(
-                        id = rec.id,
-                        platform = rec.platform,
-                        platformId = rec.platformId,
-                        captureTime = rec.captureTime
-                    )
-                )
+        streamBoxPagesById(recordBox, UniversalRecord_.id, { it.id }) { r ->
+            if (r.captureTime in 1 until cutoff && cursor.isRecordSynced(r)) {
+                records.add(PruneCandidate(r.id, r.platform, r.platformId, r.captureTime,
+                    NasArchiveIntegrity.recordDigest(r), NasSyncCursorState.computeRecordSignature(r)))
+            } else {
+                survivors.add(r.identity)
             }
         }
-
-        return@withLock executePruneColdRecords(
-            config = cfg,
-            candidates = eligibleCandidates,
-            retentionDays = safeDays,
-            probeCapabilities = { apiClient.fetchCapabilities(it, forceRefresh = true) },
-            verifySample = { c, sample -> apiClient.verifyArchived(c, sample) },
-            deleteLocalIds = { ids -> recordBox.removeByIds(ids) },
+        if (records.isEmpty()) return@withLock NasPruneResult(0, "没有满足保留期且已确认入库的冷记录")
+        val evicted = records.mapTo(HashSet()) { RecordIdentity.of(it.platform, it.platformId) }
+        evicted.removeAll(survivors)
+        val snapshots = ArrayList<PruneSnapshot>()
+        val snapshotBox = store.boxFor(RecordSnapshot::class.java)
+        streamBoxPagesById(snapshotBox, RecordSnapshot_.id, { it.id }) { s ->
+            val identity = RecordIdentity.of(s.platform, s.identityId)
+            if (identity in evicted && s.key.isNotBlank() && s.key in cursor.ackedSnapshotKeys) {
+                snapshots.add(PruneSnapshot(s.id, s.key, identity, NasArchiveIntegrity.snapshotDigest(s)))
+            }
+        }
+        val job = kotlinx.coroutines.currentCoroutineContext()[Job]
+        fun mayDelete() = job?.isActive != false && stillAllowed()
+        executePruneColdRecords(
+            config = cfg, candidates = records, retentionDays = safeDays,
+            probeCapabilities = {
+                check(mayDelete()) { "清理条件已改变" }
+                apiClient.fetchCapabilities(it, forceRefresh = true).also { caps ->
+                    check(caps.contentVerification == 1) { "请先升级 NAS 容器以支持正文及快照核验" }
+                }
+            },
+            verifyBatch = { c, batch ->
+                check(mayDelete()) { "清理条件已改变" }
+                val pairs = batch.map { it.platform to it.platformId }
+                val hashes = apiClient.fetchContentDigests(c, identities = pairs)
+                NasArchiveIntegrity.requireMatch(batch.map { it.digest }, hashes, "记录")
+                NasVerifyResponse(true, batch.map { NasSyncCursorState.recordKey(it.platform, it.platformId) }, emptyList())
+            },
+            deleteLocalIds = {
+                for (batch in snapshots.asSequence().chunked(NasArchiveIntegrity.BATCH_LIMIT)) {
+                    check(mayDelete()) { "清理条件已改变" }
+                    val hashes = apiClient.fetchContentDigests(cfg, snapshotKeys = batch.map { it.key })
+                    NasArchiveIntegrity.requireMatch(batch.map { it.digest }, hashes, "快照")
+                }
+                NasArchiveIntegrity.deleteVerified(store, records, snapshots, ::mayDelete)
+            },
             onLocalRecordsRemoved = onLocalRecordsRemoved,
-            deleteLocalSnapshots = { prunedCandidates ->
-                deleteAckedSnapshotsForEvictedRecords(
-                    store = store,
-                    prunedCandidates = prunedCandidates,
-                    ackedSnapshotKeys = cursorState.ackedSnapshotKeys
-                )
-            },
-            onPrunedKeysTrimmed = { prunedKeys ->
-                val updated = cursorStore.removeRecordKeys(prunedKeys)
-                _syncStatus.value = _syncStatus.value.copy(ackedRecordCount = updated.ackedRecords.size)
-            },
-            onPrunedRecordsAndSnapshotsTrimmed = { prunedRecordKeys, prunedSnapshotKeys ->
-                val updated = cursorStore.removeKeys(prunedRecordKeys, prunedSnapshotKeys)
+            deleteLocalSnapshots = { snapshots.map { it.key } },
+            onPrunedRecordsAndSnapshotsTrimmed = { recordKeys, snapshotKeys ->
+                val updated = cursorStore.removeKeys(recordKeys, snapshotKeys)
                 _syncStatus.value = _syncStatus.value.copy(ackedRecordCount = updated.ackedRecords.size)
             }
         )
@@ -1228,7 +953,7 @@ internal object NasSyncManager {
         candidates: List<PruneCandidate>,
         retentionDays: Int,
         probeCapabilities: (NasConfigSnapshot) -> NasCapabilities,
-        verifySample: (NasConfigSnapshot, List<Pair<String, String>>) -> NasVerifyResponse,
+        verifyBatch: (NasConfigSnapshot, List<PruneCandidate>) -> NasVerifyResponse,
         deleteLocalIds: (List<Long>) -> Unit,
         onLocalRecordsRemoved: suspend (List<Long>) -> Unit = {},
         onPrunedKeysTrimmed: (List<String>) -> Unit = {},
@@ -1241,7 +966,7 @@ internal object NasSyncManager {
             candidates = candidates,
             retentionDays = retentionDays,
             probeCapabilities = probeCapabilities,
-            verifySample = verifySample,
+            verifyBatch = verifyBatch,
             deleteLocalIds = { ids ->
                 deleteLocalIds(ids)
                 deletedIds.addAll(ids)
@@ -1292,7 +1017,7 @@ internal object NasSyncManager {
         retentionDays: Int,
         nowMillis: Long,
         probeCapabilities: (NasConfigSnapshot) -> NasCapabilities,
-        verifySample: (NasConfigSnapshot, List<Pair<String, String>>) -> NasVerifyResponse,
+        verifyBatch: (NasConfigSnapshot, List<PruneCandidate>) -> NasVerifyResponse,
         deleteLocalIds: (List<Long>) -> Unit,
         onLocalIndexesRemoved: (List<Long>) -> Unit = {}
     ): NasPruneResult {
@@ -1310,7 +1035,7 @@ internal object NasSyncManager {
             candidates = candidates,
             retentionDays = safeDays,
             probeCapabilities = probeCapabilities,
-            verifySample = verifySample,
+            verifyBatch = verifyBatch,
             deleteLocalIds = { ids ->
                 deleteLocalIds(ids)
                 if (ids.isNotEmpty()) {
@@ -1320,29 +1045,12 @@ internal object NasSyncManager {
         )
     }
 
-    internal fun selectStratifiedSample(
-        candidates: List<PruneCandidate>,
-        maxSamples: Int = VERIFY_SAMPLE_SIZE
-    ): List<Pair<String, String>> {
-        if (candidates.size <= maxSamples) {
-            return candidates.map { it.platform to it.platformId }
-        }
-        val pickedIndices = LinkedHashSet<Int>(maxSamples)
-        pickedIndices.add(0)
-        pickedIndices.add(candidates.lastIndex)
-        val step = (candidates.size - 1).toDouble() / (maxSamples - 1).coerceAtLeast(1)
-        for (i in 1 until maxSamples - 1) {
-            pickedIndices.add((i * step).toInt().coerceIn(0, candidates.lastIndex))
-        }
-        return pickedIndices.map { idx -> candidates[idx].platform to candidates[idx].platformId }
-    }
-
     private fun evaluateAndPruneCandidates(
         config: NasConfigSnapshot,
         candidates: List<PruneCandidate>,
         retentionDays: Int,
         probeCapabilities: (NasConfigSnapshot) -> NasCapabilities,
-        verifySample: (NasConfigSnapshot, List<Pair<String, String>>) -> NasVerifyResponse,
+        verifyBatch: (NasConfigSnapshot, List<PruneCandidate>) -> NasVerifyResponse,
         deleteLocalIds: (List<Long>) -> Unit
     ): NasPruneResult {
         if (!config.isConfigured) {
@@ -1355,15 +1063,21 @@ internal object NasSyncManager {
         // Step 1: NAS liveness probe
         val probe = runCatching { probeCapabilities(config) }
         if (probe.isFailure) {
-            return NasPruneResult(0, "NAS 探活失败，为防止数据丢失已中止瘦身：${probe.exceptionOrNull()?.message}")
+            return NasPruneResult(0, "NAS 预检失败，已中止瘦身：${probe.exceptionOrNull()?.message}")
         }
 
-        // Step 2: Stratified head/middle/tail remote readability verification
-        val samplePairs = selectStratifiedSample(candidates, VERIFY_SAMPLE_SIZE)
-        val verify = runCatching { verifySample(config, samplePairs) }.getOrNull()
-        if (verify == null || !verify.allPresent) {
-            val missingCount = verify?.missing?.size ?: samplePairs.size
-            return NasPruneResult(0, "远端抽样核验未通过（缺失 $missingCount 条），已安全跳过瘦身")
+        // Verify every identity before the first deletion. The server accepts up to 200 per call.
+        for (batch in candidates.asSequence().chunked(NasArchiveIntegrity.BATCH_LIMIT)) {
+            val pairs = batch.map { it.platform to it.platformId }
+            val expected = pairs.map { NasSyncCursorState.recordKey(it.first, it.second) }
+            val verify = runCatching { verifyBatch(config, batch) }.getOrElse {
+                return NasPruneResult(0, it.message ?: "无法核实远端内容，已保留本地数据")
+            }
+            if (!verify.allPresent || verify.missing.isNotEmpty() ||
+                verify.found.size != expected.size || verify.found.toSet() != expected.toSet()
+            ) {
+                return NasPruneResult(0, "远端记录未能全部核实，已跳过本次瘦身")
+            }
         }
 
         // Step 3: Safe local eviction (NAS retains full archive + cold detail fallback)
@@ -1373,6 +1087,19 @@ internal object NasSyncManager {
             return NasPruneResult(0, "本地冷记录删除失败，已中止瘦身：$reason")
         }
         return NasPruneResult(candidates.size, null)
+    }
+
+    private fun canAutoSync(cfg: NasConfigSnapshot): Boolean {
+        val ctx = appContext ?: return false
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return cfg.isConfigured && cfg.autoSyncEnabled && cm.activeNetwork != null && checkSyncConditions(cfg)
+    }
+
+    private fun checkRun(cfg: NasConfigSnapshot, manual: Boolean) {
+        val current = NasSettings.current()
+        if (!current.isConfigured || current.lanBaseUrl != cfg.lanBaseUrl ||
+            current.wanBaseUrl != cfg.wanBaseUrl || current.bearerToken != cfg.bearerToken ||
+            (!manual && !canAutoSync(current))) throw NasSyncPaused()
     }
 
     private fun checkSyncConditions(cfg: NasConfigSnapshot): Boolean {
