@@ -168,7 +168,14 @@
     <string name="settings_mode_push">推播</string>
     <string name="settings_mode_read">閱讀</string>
     <string name="settings_section_appearance_desc">主題、語言、多條目預設收起</string>
-    <string name="settings_section_stats_desc">回覆和評論統計口徑</string>
+    <string name="settings_section_stats_desc">統計口徑、圖表維度與每週起始日</string>
+    <string name="settings_stats_chart_metric">圖表統計維度</string>
+    <string name="settings_stats_metric_count">條目數</string>
+    <string name="settings_stats_metric_words">字數</string>
+    <string name="settings_stats_metric_avg_words">平均字數</string>
+    <string name="settings_stats_week_start">每週起始日</string>
+    <string name="settings_stats_week_start_sunday">週日</string>
+    <string name="settings_stats_week_start_monday">週一</string>
     <string name="settings_section_record_desc">各平台記錄形式</string>
     <string name="settings_section_search">搜尋</string>
     <string name="settings_section_search_desc">搜尋索引與圖片搜尋快取</string>
@@ -236,6 +243,8 @@
     <string name="stats_distribution_records">條目統計分佈</string>
     <string name="stats_distribution_records_content_desc">條目分佈</string>
     <string name="stats_distribution_total">總量 %1$d 條</string>
+    <string name="stats_distribution_total_words">總量 %1$s 字</string>
+    <string name="stats_distribution_avg_words">均 %1$s 字/條</string>
     <string name="stats_distribution_time">時段分佈</string>
     <string name="stats_distribution_time_content_desc">時段分佈</string>
     <string name="stats_chart_no_record_period">此時段無閱讀記錄</string>
@@ -243,8 +252,18 @@
     <string name="stats_range_year">近一年</string>
     <string name="stats_range_month">近一月</string>
     <string name="stats_range_week">近一週</string>
+    <string name="stats_range_12_weeks">近12週</string>
     <string name="stats_other_app">其他</string>
     <string name="stats_chart_count_format">%1$s: %2$d 條 (%3$s%%)</string>
+    <string name="stats_chart_words_format">%1$s: %2$s 字 (%3$s%%)</string>
+    <string name="stats_chart_avg_words_format">%1$s: %2$s 字/條 (%3$d 條)</string>
+    <string name="stats_chart_bar_total_format">%1$s · 共 %2$d 條</string>
+    <string name="stats_chart_bar_total_words_format">%1$s · 共 %2$s 字</string>
+    <string name="stats_chart_bar_avg_words_format">%1$s · 均 %2$s 字/條 (%3$d 條)</string>
+    <string name="stats_peak_hour_format">%1$02d:00 - %2$02d:59 (高峰 %3$d 條)</string>
+    <string name="stats_peak_hour_words_format">%1$02d:00 - %2$02d:59 (高峰 %3$s 字)</string>
+    <string name="stats_peak_hour_avg_words_format">%1$02d:00 - %2$02d:59 (最高均值 %3$s 字/條)</string>
+    <string name="stats_peak_hour_none">暫無時段高峰</string>
 
     <!-- Details -->
     <string name="detail_reading_local">正在讀取本地記錄…</string>

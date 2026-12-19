@@ -1,10 +1,6 @@
 package com.melonhu.indexrecord.ui.stats
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Schedule
@@ -27,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.logic.BarData
 import com.melonhu.indexrecord.logic.DistributionRange
+import com.melonhu.indexrecord.logic.StatsChartMetric
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -46,14 +45,40 @@ internal fun DistributionChartSection(
     selectedRange: DistributionRange,
     onRangeSelected: (DistributionRange) -> Unit,
     bars: List<BarData>,
-    maxCount: Int
+    metric: StatsChartMetric,
+    dismissTooltip: Boolean = false
 ) {
-    var selectedBarIndex by remember(bars, selectedRange) {
-        mutableStateOf<Int?>(bars.lastIndex.takeIf { it >= 0 })
+    var selectedBarIndex by remember(bars, selectedRange, metric) {
+        mutableStateOf<Int?>(null)
+    }
+    LaunchedEffect(dismissTooltip) {
+        if (dismissTooltip && selectedBarIndex != null) {
+            selectedBarIndex = null
+        }
     }
 
     val showLabelIndices = remember(bars, selectedRange) {
         distributionLabelIndices(bars, selectedRange)
+    }
+    val maxValue = remember(bars, metric) {
+        bars.maxOfOrNull { it.metricValue(metric) } ?: 0L
+    }
+    val summaryText = when (metric) {
+        StatsChartMetric.RECORD_COUNT -> {
+            stringResource(R.string.stats_distribution_total, bars.sumOf { it.totalCount })
+        }
+        StatsChartMetric.WORD_COUNT -> {
+            stringResource(
+                R.string.stats_distribution_total_words,
+                formatCompactNumber(bars.sumOf { it.totalWords })
+            )
+        }
+        StatsChartMetric.AVG_WORDS_PER_ITEM -> {
+            val totalCount = bars.sumOf { it.totalCount.toLong() }
+            val totalWords = bars.sumOf { it.totalWords }
+            val avg = if (totalCount > 0L) Math.round(totalWords.toDouble() / totalCount.toDouble()) else 0L
+            stringResource(R.string.stats_distribution_avg_words, formatNumber(avg))
+        }
     }
 
     Card(
@@ -88,7 +113,7 @@ internal fun DistributionChartSection(
                 }
 
                 Text(
-                    text = stringResource(R.string.stats_distribution_total, bars.sumOf { it.totalCount }),
+                    text = summaryText,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.outline
                 )
@@ -96,14 +121,18 @@ internal fun DistributionChartSection(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 范围选择 FilterChips (近30天、全年、全部时间)
+            // 范围选择 FilterChips (近一周、近一月、近12周、近一年、全部)
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                DistributionRange.values().forEach { range ->
+                DistributionRange.entries.forEach { range ->
                     val rangeLabel = when (range) {
+                        DistributionRange.LAST_7_DAYS -> stringResource(R.string.stats_range_week)
                         DistributionRange.LAST_30_DAYS -> stringResource(R.string.stats_range_month)
+                        DistributionRange.LAST_12_WEEKS -> stringResource(R.string.stats_range_12_weeks)
                         DistributionRange.FULL_YEAR -> stringResource(R.string.stats_range_year)
                         DistributionRange.ALL_TIME -> stringResource(R.string.stats_range_all)
                     }
@@ -134,33 +163,18 @@ internal fun DistributionChartSection(
             } else {
                 StackedBarChart(
                     bars = bars,
-                    maxCount = maxCount,
+                    maxValue = maxValue,
+                    metric = metric,
                     selectedIndex = selectedBarIndex,
                     onSelectIndex = { selectedBarIndex = it },
                     showLabelIndices = showLabelIndices,
                     chartHeight = 175.dp
                 )
 
-                // 选中详情卡片
-                AnimatedVisibility(
-                    visible = selectedBarIndex != null && selectedBarIndex in bars.indices,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    selectedBarIndex?.let { idx ->
-                        if (idx in bars.indices) {
-                            BarDetailCard(
-                                bar = bars[idx],
-                                onClose = { selectedBarIndex = null }
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // App 图例
-                ChartAppLegend(bars = bars)
+                ChartAppLegend(bars = bars, metric = metric)
             }
         }
     }
@@ -171,16 +185,26 @@ internal fun DistributionChartSection(
 @Composable
 internal fun HourlyDistributionSection(
     bars: List<BarData>,
-    maxCount: Int,
-    peakHourRange: String
+    metric: StatsChartMetric,
+    dismissTooltip: Boolean = false
 ) {
-    var selectedHourIndex by remember(bars) {
-        val peakIdx = bars.indices.maxByOrNull { bars[it].totalCount }
-        mutableStateOf<Int?>(if (peakIdx != null && bars[peakIdx].totalCount > 0) peakIdx else null)
+    val peakIdx = remember(bars, metric) {
+        peakBarIndex(bars, metric)
+    }
+    var selectedHourIndex by remember(bars, metric) {
+        mutableStateOf<Int?>(null)
+    }
+    LaunchedEffect(dismissTooltip) {
+        if (dismissTooltip && selectedHourIndex != null) {
+            selectedHourIndex = null
+        }
     }
 
     val showLabelIndices = remember(bars) {
         setOf(0, 3, 6, 9, 12, 15, 18, 21, 23).filter { it in bars.indices }.toSet()
+    }
+    val maxValue = remember(bars, metric) {
+        bars.maxOfOrNull { it.metricValue(metric) } ?: 0L
     }
 
     Card(
@@ -217,12 +241,37 @@ internal fun HourlyDistributionSection(
 
             Spacer(modifier = Modifier.height(6.dp))
 
+            val peakHourText = if (peakIdx != null) {
+                val peakValue = bars[peakIdx].metricValue(metric)
+                when (metric) {
+                    StatsChartMetric.RECORD_COUNT -> stringResource(
+                        R.string.stats_peak_hour_format,
+                        peakIdx,
+                        peakIdx,
+                        peakValue.toInt()
+                    )
+                    StatsChartMetric.WORD_COUNT -> stringResource(
+                        R.string.stats_peak_hour_words_format,
+                        peakIdx,
+                        peakIdx,
+                        formatCompactNumber(peakValue)
+                    )
+                    StatsChartMetric.AVG_WORDS_PER_ITEM -> stringResource(
+                        R.string.stats_peak_hour_avg_words_format,
+                        peakIdx,
+                        peakIdx,
+                        formatNumber(peakValue)
+                    )
+                }
+            } else {
+                stringResource(R.string.stats_peak_hour_none)
+            }
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
             ) {
                 Text(
-                    text = peakHourRange,
+                    text = peakHourText,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -236,32 +285,17 @@ internal fun HourlyDistributionSection(
             } else {
                 StackedBarChart(
                     bars = bars,
-                    maxCount = maxCount,
+                    maxValue = maxValue,
+                    metric = metric,
                     selectedIndex = selectedHourIndex,
                     onSelectIndex = { selectedHourIndex = it },
                     showLabelIndices = showLabelIndices,
                     chartHeight = 175.dp
                 )
 
-                // 选中详情卡片
-                AnimatedVisibility(
-                    visible = selectedHourIndex != null && selectedHourIndex in bars.indices,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    selectedHourIndex?.let { idx ->
-                        if (idx in bars.indices) {
-                            BarDetailCard(
-                                bar = bars[idx],
-                                onClose = { selectedHourIndex = null }
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.height(12.dp))
 
-                ChartAppLegend(bars = bars)
+                ChartAppLegend(bars = bars, metric = metric)
             }
         }
     }

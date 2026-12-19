@@ -224,7 +224,14 @@
     >Theme, language, collapse multiple items</string>
     <string
         name="settings_section_stats_desc"
-    >Reply and comment counting rules</string>
+    >Scope, chart metric, and week start</string>
+    <string name="settings_stats_chart_metric">Chart Metric</string>
+    <string name="settings_stats_metric_count">Item Count</string>
+    <string name="settings_stats_metric_words">Word Count</string>
+    <string name="settings_stats_metric_avg_words">Avg Words / Item</string>
+    <string name="settings_stats_week_start">Start of Week</string>
+    <string name="settings_stats_week_start_sunday">Sunday</string>
+    <string name="settings_stats_week_start_monday">Monday</string>
     <string
         name="settings_section_record_desc"
     >Recording modes by platform</string>
@@ -326,6 +333,8 @@
         name="stats_distribution_records_content_desc"
     >Record distribution</string>
     <string name="stats_distribution_total">Total %1$d items</string>
+    <string name="stats_distribution_total_words">Total %1$s words</string>
+    <string name="stats_distribution_avg_words">Avg %1$s words/item</string>
     <string name="stats_distribution_time">Hourly Distribution</string>
     <string
         name="stats_distribution_time_content_desc"
@@ -337,8 +346,18 @@
     <string name="stats_range_year">Past Year</string>
     <string name="stats_range_month">Past Month</string>
     <string name="stats_range_week">Past Week</string>
+    <string name="stats_range_12_weeks">Past 12 Weeks</string>
     <string name="stats_other_app">Other</string>
     <string name="stats_chart_count_format">%1$s: %2$d items (%3$s%%)</string>
+    <string name="stats_chart_words_format">%1$s: %2$s words (%3$s%%)</string>
+    <string name="stats_chart_avg_words_format">%1$s: %2$s words/item (%3$d items)</string>
+    <string name="stats_chart_bar_total_format">%1$s · Total %2$d items</string>
+    <string name="stats_chart_bar_total_words_format">%1$s · Total %2$s words</string>
+    <string name="stats_chart_bar_avg_words_format">%1$s · Avg %2$s words/item (%3$d items)</string>
+    <string name="stats_peak_hour_format">%1$02d:00 - %2$02d:59 (Peak %3$d items)</string>
+    <string name="stats_peak_hour_words_format">%1$02d:00 - %2$02d:59 (Peak %3$s words)</string>
+    <string name="stats_peak_hour_avg_words_format">%1$02d:00 - %2$02d:59 (Top avg %3$s words/item)</string>
+    <string name="stats_peak_hour_none">No peak hour yet</string>
 
     <!-- Details -->
     <string name="detail_reading_local">Reading local records…</string>

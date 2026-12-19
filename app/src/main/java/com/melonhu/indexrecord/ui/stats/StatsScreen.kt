@@ -171,9 +171,11 @@ fun StatsScreen(viewModel: StatsViewModel = viewModel()) {
 
             Spacer(modifier = Modifier.height(24.dp))
 
-            // 2. 条目统计分布图 (近30天 / 全年 / 全部时间)
+            // 2. 条目统计分布图 (近7天 / 近30天 / 近12周 / 全年 / 全部时间)
             val currentDistribution = when (uiState.selectedRange) {
+                DistributionRange.LAST_7_DAYS -> stats.distribution7Days
                 DistributionRange.LAST_30_DAYS -> stats.distribution30Days
+                DistributionRange.LAST_12_WEEKS -> stats.distribution12Weeks
                 DistributionRange.FULL_YEAR -> stats.distributionFullYear
                 DistributionRange.ALL_TIME -> stats.distributionAllTime
             }
@@ -182,7 +184,8 @@ fun StatsScreen(viewModel: StatsViewModel = viewModel()) {
                 selectedRange = uiState.selectedRange,
                 onRangeSelected = { viewModel.selectRange(it) },
                 bars = currentDistribution.bars,
-                maxCount = currentDistribution.maxCount
+                metric = uiState.selectedMetric,
+                dismissTooltip = scrollState.isScrollInProgress
             )
 
             Spacer(modifier = Modifier.height(24.dp))
@@ -190,8 +193,8 @@ fun StatsScreen(viewModel: StatsViewModel = viewModel()) {
             // 3. 时段分布 (0-24点)
             HourlyDistributionSection(
                 bars = stats.hourlyDistribution,
-                maxCount = stats.maxHourlyCount,
-                peakHourRange = stats.peakHourRange
+                metric = uiState.selectedMetric,
+                dismissTooltip = scrollState.isScrollInProgress
             )
 
             Spacer(modifier = Modifier.height(24.dp))
