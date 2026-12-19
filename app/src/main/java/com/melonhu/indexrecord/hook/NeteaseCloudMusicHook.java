@@ -51,18 +51,19 @@ public class NeteaseCloudMusicHook implements PlatformHook {
                         String url = urlObj != null ? urlObj.toString() : "";
                         if (isTargetUrl(url)) {
                             HookCaptureClient client = context.getCaptureClient();
-                            if (client != null) client.countHit();
+                            boolean batch = isBatchUrl(url);
+                            if (!batch && client != null) client.countHit();
                             String contentType = (String) ReflectionHelper.callMethod(response, "header", "Content-Type");
                             if (!isJsonOrText(contentType)) {
-                                if (client != null) client.countRejectedContentType();
+                                if (!batch && client != null) client.countRejectedContentType();
                             } else {
                                 Object peekedBody = ReflectionHelper.callMethod(response, "peekBody", MAX_PEEK_BYTES);
                                 byte[] bytes = peekedBody != null
                                     ? (byte[]) ReflectionHelper.callMethod(peekedBody, "bytes")
                                     : null;
                                 if (bytes != null && bytes.length > 0) {
-                                    handleResponse(context, url, contentType, bytes);
-                                } else if (client != null) {
+                                    handleResponse(context, url, contentType, bytes, batch);
+                                } else if (!batch && client != null) {
                                     client.countRejectedEmptyBody();
                                 }
                             }
@@ -79,17 +80,18 @@ public class NeteaseCloudMusicHook implements PlatformHook {
         }
     }
 
-    private void handleResponse(HookContext context, String url, String contentType, byte[] bytes) {
+    private void handleResponse(HookContext context, String url, String contentType, byte[] bytes, boolean batch) {
         long timestamp = System.currentTimeMillis();
         context.getExecutor().submit(() -> {
             try {
                 byte[] decompressed = decompressIfNeeded(bytes);
-                if (isBatchUrl(url) && !containsBytes(decompressed, BATCH_COMMENTS_MARKER)) {
+                if (batch && !containsBytes(decompressed, BATCH_COMMENTS_MARKER)) {
                     return;
                 }
                 context.log("[Capture OK] bytes=" + decompressed.length + " url=" + url);
                 HookCaptureClient client = context.getCaptureClient();
                 if (client != null) {
+                    if (batch) client.countHit();
                     client.enqueue(url, decompressed, contentType, HOST_APP, timestamp);
                     client.sync();
                 }

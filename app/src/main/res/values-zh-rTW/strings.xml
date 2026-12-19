@@ -156,6 +156,10 @@
     <string name="settings_include_replies_stats">統計回覆和評論</string>
     <string name="settings_include_replies_stats_desc">開啟後將回覆和評論納入本地條目、字數、分佈和連續天數統計。</string>
     <string name="settings_section_record">記錄</string>
+    <string name="settings_root_mode">Root 模式</string>
+    <string name="settings_root_mode_desc">開啟後可以更快地拉取資料</string>
+    <string name="settings_root_mode_denied_title">無法開啟 Root 模式</string>
+    <string name="settings_root_mode_denied_message">未取得 Root 權限，請在 Magisk、KernelSU 或 APatch 中授權後重試。</string>
     <string name="settings_tweet_record_mode">記錄推文的形式</string>
     <string name="settings_weibo_record_mode">記錄微博的形式</string>
     <string name="settings_threads_record_mode">記錄 Threads 的形式</string>

@@ -208,6 +208,10 @@
         name="settings_include_replies_stats_desc"
     >Count replies and comments in local records, word counts, distribution, and streaks.</string>
     <string name="settings_section_record">Recording</string>
+    <string name="settings_root_mode">Root mode</string>
+    <string name="settings_root_mode_desc">Pull data faster when enabled</string>
+    <string name="settings_root_mode_denied_title">Cannot enable Root mode</string>
+    <string name="settings_root_mode_denied_message">Root permission was not granted. Authorize this app in Magisk, KernelSU, or APatch and try again.</string>
     <string name="settings_tweet_record_mode">Tweet recording mode</string>
     <string name="settings_weibo_record_mode">Weibo recording mode</string>
     <string name="settings_threads_record_mode">Threads recording mode</string>

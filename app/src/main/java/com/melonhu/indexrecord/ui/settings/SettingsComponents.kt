@@ -82,7 +82,8 @@ internal fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    description: String? = null
+    description: String? = null,
+    enabled: Boolean = true
 ) {
     val appHaptics = rememberAppHapticFeedback()
     Row(
@@ -91,12 +92,14 @@ internal fun SettingsSwitchRow(
             .clip(RoundedCornerShape(12.dp))
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { newValue ->
                     appHaptics.toggle(newValue)
                     onCheckedChange(newValue)
                 }
             )
+            .alpha(if (enabled) 1f else 0.38f)
             .padding(horizontal = 12.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -116,7 +119,7 @@ internal fun SettingsSwitchRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

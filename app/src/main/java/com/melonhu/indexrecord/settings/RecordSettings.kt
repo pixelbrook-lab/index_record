@@ -93,6 +93,9 @@ object RecordSettings {
     private const val THREADS_RECORD_MODE = "threads_record_mode"
     private const val REDDIT_RECORD_MODE = "reddit_record_mode"
     private const val BLUESKY_RECORD_MODE = "bluesky_record_mode"
+    private const val ROOT_MODE_ENABLED = "root_mode_enabled"
+    private val _rootModeEnabled = MutableStateFlow(false)
+    val rootModeEnabled = _rootModeEnabled.asStateFlow()
     private const val INCLUDE_REPLIES_AND_COMMENTS_IN_STATS = "include_replies_and_comments_in_stats"
     private val _includeRepliesAndCommentsInStats = MutableStateFlow(false)
     val includeRepliesAndCommentsInStats = _includeRepliesAndCommentsInStats.asStateFlow()
@@ -132,6 +135,7 @@ object RecordSettings {
         val appContext = context.applicationContext ?: context
         prefs = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
         _collapseMultipleItems.value = prefs.getBoolean(COLLAPSE_MULTIPLE_ITEMS, true)
+        _rootModeEnabled.value = prefs.getBoolean(ROOT_MODE_ENABLED, false)
         _includeRepliesAndCommentsInStats.value = prefs.getBoolean(INCLUDE_REPLIES_AND_COMMENTS_IN_STATS, false)
         _appLanguage.value = AppLanguage.fromCode(prefs.getString(APP_LANGUAGE, ""))
         _semanticAutoIndexMode.value = SemanticAutoIndexMode.fromStoredValue(prefs.all[SEMANTIC_AUTO_INDEX_MODE])
@@ -160,6 +164,13 @@ object RecordSettings {
     fun setAppLanguage(language: AppLanguage) {
         prefs.edit().putString(APP_LANGUAGE, language.code).apply()
         _appLanguage.value = language
+    }
+
+    fun setRootModeEnabled(enabled: Boolean) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putBoolean(ROOT_MODE_ENABLED, enabled).apply()
+        }
+        _rootModeEnabled.value = enabled
     }
 
     fun setIncludeRepliesAndCommentsInStats(enabled: Boolean) {

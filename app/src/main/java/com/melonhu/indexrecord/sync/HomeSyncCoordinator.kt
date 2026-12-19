@@ -21,13 +21,18 @@ import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RawData_
+import com.melonhu.indexrecord.settings.RecordSettings
 
 /** Owns host wake-up and the bounded foreground drain; tied to the caller's lifecycle scope. */
 class HomeSyncCoordinator(
     private val application: Application,
     private val scope: CoroutineScope,
     store: BoxStore = ObjectBox.store,
-    private val drainPending: suspend (retryRetained: Boolean) -> Unit = {}
+    private val drainPending: suspend (retryRetained: Boolean) -> Unit = {},
+    private val isRootModeEnabled: () -> Boolean = { RecordSettings.rootModeEnabled.value },
+    private val pullWithRoot: suspend () -> RootQueueSyncer.SyncResult = {
+        RootQueueSyncer.syncAll(application, store)
+    }
 ) {
     private val rawBox = store.boxFor(RawData::class.java)
     private val refreshMutex = Mutex()
@@ -36,6 +41,11 @@ class HomeSyncCoordinator(
 
     fun start() {
         scope.launch(Dispatchers.IO) {
+            if (isRootModeEnabled()) {
+                val result = pullWithRoot()
+                if (result !is RootQueueSyncer.SyncResult.RootUnavailable) return@launch
+                Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
+            }
             sendSyncBroadcast()
         }
     }
@@ -59,15 +69,6 @@ class HomeSyncCoordinator(
             } catch (e: Exception) {
                 Log.w("HomeSyncCoordinator", "Failed to request sync from $pkg", e)
             }
-        }
-        try {
-            val intent = Intent("com.melonhu.indexrecord.ACTION_SYNC").apply {
-                putExtras(bundle)
-                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-            }
-            application.sendBroadcast(intent, null, options)
-        } catch (e: Exception) {
-            Log.w("HomeSyncCoordinator", "Failed to broadcast sync request", e)
         }
     }
 
@@ -95,6 +96,14 @@ class HomeSyncCoordinator(
         var lastMaxId = 0L
         try {
             withContext(Dispatchers.IO) {
+                if (isRootModeEnabled()) {
+                    val result = pullWithRoot()
+                    if (result !is RootQueueSyncer.SyncResult.RootUnavailable) {
+                        drainPending(true)
+                        return@withContext
+                    }
+                    Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
+                }
                 sendSyncBroadcast()
                 // Retry previously retained active items at most once per refresh.
                 drainPending(true)
