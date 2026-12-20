@@ -1,7 +1,10 @@
 package com.melonhu.indexrecord.share
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -19,6 +22,21 @@ import java.security.MessageDigest
  * Android's Downloads provider, keeping the file name and its real extension.
  */
 internal object SharedDocument {
+    suspend fun send(host: Activity, file: File, fmt: String, asFile: Boolean, label: String) {
+        val contentUri = uri(host.applicationContext, file, fmt, asFile)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = intentType(fmt, asFile)
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            putExtra(Intent.EXTRA_TITLE, file.name)
+            clipData = ClipData.newUri(host.contentResolver, file.name, contentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        host.startActivity(Intent.createChooser(send, label).apply {
+            clipData = send.clipData
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        })
+    }
+
     fun mime(fmt:String)=when(fmt) {
         "pdf" -> "application/pdf"
         "html" -> "text/html"

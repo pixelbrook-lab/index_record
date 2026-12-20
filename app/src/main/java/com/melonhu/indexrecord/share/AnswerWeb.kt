@@ -1,7 +1,8 @@
 package com.melonhu.indexrecord.share
 
 import java.io.File
-import java.io.FilterOutputStream
+import com.melonhu.indexrecord.share.OfflineHtml.escape as esc
+import com.melonhu.indexrecord.share.OfflineHtml.base64
 import java.io.OutputStream
 import java.util.Base64
 
@@ -38,17 +39,6 @@ footer a{color:var(--blue);text-decoration:none}
 @media(min-width:720px){body{font-size:18px}article{padding-top:50px}}
 """
     data class FormulaImage(val bytes:ByteArray,val width:Int)
-    private fun esc(s:String)=s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
-        .replace("\"","&quot;").replace("'","&#39;")
-
-    private fun base64(out:OutputStream, file:File) {
-        val sink=object:FilterOutputStream(out){
-            override fun close(){flush()}
-            override fun write(b:ByteArray,off:Int,len:Int){out.write(b,off,len)}
-        }
-        Base64.getEncoder().wrap(sink).use { encoded -> file.inputStream().use { it.copyTo(encoded) } }
-    }
-
     data class Counts(val missing:Int,val mathFallbacks:Int)
 
     fun write(
