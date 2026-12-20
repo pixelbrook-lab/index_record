@@ -81,8 +81,12 @@ class OcrWorker:
                 from rapidocr_onnxruntime import RapidOCR
 
                 threads = max(1, min(4, int(os.environ.get("OCR_INTRA_THREADS", "2") or "2")))
-                # Disable ONNX Runtime CPU memory arena where supported to prevent multi-GB RSS creep during batch OCR
-                init_kwargs: dict[str, Any] = {"intra_op_num_threads": threads, "inter_op_num_threads": 1}
+                # A short-side minimum can upscale tall screenshots by an order of
+                # magnitude even after thumbnailing. Bound the detector's long edge.
+                init_kwargs: dict[str, Any] = {
+                    "intra_op_num_threads": threads, "inter_op_num_threads": 1,
+                    "det_limit_type": "max", "max_side_len": 1600, "rec_batch_num": 3,
+                }
                 try:
                     self._engine = RapidOCR(**init_kwargs, det_use_cuda=False, cls_use_cuda=False, rec_use_cuda=False)
                 except TypeError:

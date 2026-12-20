@@ -176,15 +176,12 @@ class EmbeddingClient:
             self._model_last_used[f"vimg:{img_id}"] = now
             if img_id in self._onnx_vision_img_models:
                 return self._onnx_vision_img_models[img_id]
-            # Keep peak RAM low: evict text tower if it has been idle for >30s before loading image tower
-            evicted_any = False
-            for tk in list(self._onnx_vision_txt_models.keys()):
-                last_t = self._model_last_used.get(f"vtxt:{tk}", 0.0)
-                if now - last_t >= 30.0:
-                    self._onnx_vision_txt_models.pop(tk, None)
-                    self._model_last_used.pop(f"vtxt:{tk}", None)
-                    evicted_any = True
-            if evicted_any:
+            # Both directions run under _vision_infer_lock. Do not keep two towers
+            # resident when a query and a background image job follow one another.
+            if self._onnx_vision_txt_models:
+                self._onnx_vision_txt_models.clear()
+                for k in [k for k in self._model_last_used if k.startswith("vtxt:")]:
+                    self._model_last_used.pop(k, None)
                 trim_process_memory()
             cache_dir = self._prepare_onnx_cache_dir()
             _ensure_custom_siglip2_int8_registered()
