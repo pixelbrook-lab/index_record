@@ -24,6 +24,8 @@ import { LibraryDesk,SaveFolder } from './components/LibraryDesk';
 import { LibraryReader,Pages } from './components/LibraryReader';
 import type { Reader,Tab } from './api/library';
 import './styles/library.css';
+import { DiscussionReader } from './components/DiscussionReader';
+import { currentDiscussion, type DiscussionTarget } from './api/discussion';
 import { AuthGate } from './components/AuthGate';
 import { CommandSearchModal, type ActiveSearchQuery } from './components/CommandSearchModal';
 import { ControlCenter } from './components/ControlCenter';
@@ -117,7 +119,17 @@ export const App: React.FC = () => {
   const [reader,read] = useState<Reader|null>(null);
   const [libraryTab,setLibraryTab] = useState<Tab>('calendar');
   const [pictureSeed,seed] = useState<number>();
-  const [grouped,setGrouped] = useState(true);
+  const [grouped,setGrouped] = useState<'thread'|'topic'|'single'>('thread');
+  const [discussion, showDiscussion] = useState<DiscussionTarget | null>(currentDiscussion);
+  useEffect(()=>{
+    const follow = () => showDiscussion(currentDiscussion());
+    window.addEventListener('hashchange', follow);
+    return () => window.removeEventListener('hashchange', follow);
+  },[]);
+  function closeDiscussion(){
+    showDiscussion(null);
+    if(currentDiscussion()) history.replaceState(history.state,'',location.pathname+location.search);
+  }
   const [resultPage,setResultPage] = useState(0);
   const pageSize=40;
   function showTab(tab:Tab, media?:number){
@@ -371,7 +383,7 @@ export const App: React.FC = () => {
           onlyStarred: q.onlyStarred,
           author: q.author.trim() || undefined,
           sort: q.sort,
-          limit: pageSize, offset: page * pageSize, webPage:true, groupThreads:group,
+          limit: pageSize, offset: page * pageSize, webPage:true, groupThreads:group==='thread', groupTopics:group==='topic',
         },
         ctrl.signal
       );
@@ -379,7 +391,7 @@ export const App: React.FC = () => {
       const { results, ...meta } = res;
       setSearchHits(results);
       setSearchMeta(meta);
-      if(meta.groupingPending) setGrouped(false);
+      if(meta.groupingPending) setGrouped('single');
       setSearchHighlightTerms(res.highlight_terms || []);
       setSearchError(res.error_message || null);
       if (streamListRef.current) {
@@ -528,6 +540,7 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tagName = (e.target as HTMLElement | null)?.tagName;
       const inInput = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
+      if (discussion) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchModalOpen(true);
@@ -578,6 +591,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     authState.authenticated,
+    discussion,
     activeView,
     focusReading,
     searchModalOpen,
@@ -1048,12 +1062,15 @@ export const App: React.FC = () => {
                       {searchMeta.latency_ms ? ` · ${searchMeta.latency_ms} ms` : ''}
                     </span>
                     <span style={{ color: 'var(--ink-secondary)', fontVariantNumeric: 'tabular-nums' }}>
-                      {searchMeta.matchedCount??searchHits.length} 条命中{grouped?' · '+searchMeta.total+' 组':''}
+                      {searchMeta.matchedCount??searchHits.length} 条命中{grouped!=='single'?' · '+searchMeta.total+' 组':''}
                     </span>
                   </div>
                   <div className="lib-actions lib-search-modes">
-                    <button className={'pill-btn '+(grouped?'active':'')} onClick={()=>executeSearch(activeSearch,0,true)}>按讨论</button>
-                    <button className={'pill-btn '+(!grouped?'active':'')} onClick={()=>executeSearch(activeSearch,0,false)}>逐条</button>
+                    {(['topic','thread','single'] as const).map(mode=>
+                      <button key={mode} className={'pill-btn '+(grouped===mode?'active':'')} aria-pressed={grouped===mode}
+                        onClick={()=>executeSearch(activeSearch,0,mode)}>
+                        {{topic:'按问题 / 主题',thread:'按讨论',single:'逐条'}[mode]}
+                      </button>)}
                     <SaveFolder key={JSON.stringify(activeSearch)} search={activeSearch}/>
                   </div>
                   {searchMeta.windowFull&&<small>当前按前 600 条候选展示，可缩小范围继续查找。</small>}
@@ -1215,8 +1232,10 @@ export const App: React.FC = () => {
                     filteredSearchHits.map((hit, idx) => (
                       <div key={hit.record.id} className="lib-search-unit">
                       {hit.thread&&<div className="lib-search-root">
-                        <button className="lib-inline" onClick={()=>read({type:'thread',id:hit.record.id,terms:searchHighlightTerms})}>
-                          {hit.thread.rooted?'讨论':'关联分支'} · {hit.thread.title}
+                        <button className="lib-inline" onClick={()=>hit.thread?.topicId
+                          ? showDiscussion({platform:hit.record.platform,platformId:hit.record.platformId,terms:searchHighlightTerms})
+                          : read({type:'thread',id:hit.record.id,terms:searchHighlightTerms})}>
+                          {hit.thread.topicId?'主题':hit.thread.rooted?'讨论':'关联分支'} · {hit.thread.title}
                         </button>
                         <span className="lib-tag">{hit.thread.matches.length} 处</span>
                       </div>}
@@ -1243,7 +1262,9 @@ export const App: React.FC = () => {
                       <div className="lib-match-actions">
                         <button className="lib-inline" onClick={()=>read({type:'thread',id:hit.record.id,terms:searchHighlightTerms})}>定位至讨论</button>
                         {hit.thread&&hit.thread.matches.length>1&&<details><summary>展开全部命中（{hit.thread.matches.length}）</summary>
-                          {hit.thread.matches.map(m=><button key={m.id} className="lib-path" onClick={()=>read({type:'thread',id:m.id,terms:searchHighlightTerms})}>
+                          {hit.thread.matches.map(m=><button key={m.id} className="lib-path" onClick={()=>hit.thread?.topicId
+                            ? showDiscussion({platform:hit.record.platform,platformId:m.platformId,terms:searchHighlightTerms,article:true})
+                            : read({type:'thread',id:m.id,terms:searchHighlightTerms})}>
                             <b>{m.author||'匿名'}</b> · {m.text||'配图命中'}</button>)}</details>}
                       </div></div>
                     ))
@@ -1311,6 +1332,7 @@ export const App: React.FC = () => {
           </section>
 
           <RecordDetailPane
+            onDiscussion={showDiscussion}
             onRead={read}
             onSimilar={id=>showTab('pictures',id)}
             recordId={selectedRecordId}
@@ -1364,7 +1386,9 @@ export const App: React.FC = () => {
         <LibraryDesk tab={libraryTab} change={showTab} platforms={summary?.platforms.map(p=>p.platform)||[]}
           similar={pictureSeed} onSimilar={id=>showTab('pictures',id)} read={read}
           search={query=>executeSearch(query)} menu={()=>setMobileMenuOpen(true)}/>}
-      {reader&&<LibraryReader r={reader} close={()=>read(null)} open={jumpToRecord}/>}
+      {reader&&<LibraryReader r={reader} close={()=>read(null)} open={jumpToRecord} onDiscussion={showDiscussion}/>}
+      {discussion&&<DiscussionReader key={discussion.platform+':'+discussion.platformId}
+        seed={discussion} close={closeDiscussion}/>}
       <CommandSearchModal
         open={searchModalOpen}
         initial={activeSearch}

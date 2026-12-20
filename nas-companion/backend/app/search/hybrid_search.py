@@ -51,6 +51,7 @@ class SearchRequestParams:
     sort: str = "relevance"
     web: bool = False
     group_index: Any = None
+    group_topics: bool = False
 
 
 def fuse_rrf(
@@ -518,7 +519,7 @@ class HybridSearchService:
                 )
         matched_count = len(window)
         if req.group_index is not None:
-            window = await asyncio.to_thread(req.group_index.group, window)
+            window = await asyncio.to_thread(req.group_index.group, window, by_topic=req.group_topics)
         total_fused = len(window)
         fused = window[effective_offset : effective_offset + effective_limit]
 

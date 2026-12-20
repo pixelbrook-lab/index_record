@@ -48,7 +48,7 @@ export interface RecordItem {
 }
 
 export interface SearchHitItem {
-  thread?: { rootId:number;rooted:boolean;title:string;matches:{id:number;author:string;text:string;sources:string[]}[] };
+  thread?: { rootId:number;topicId?:string;rooted:boolean;title:string;matches:{id:number;platformId:string;author:string;text:string;sources:string[]}[] };
   record: RecordItem;
   rrfScore: number;
   sources: string[];
@@ -280,6 +280,7 @@ export const api = {
       offset?: number;
       webPage?: boolean;
       groupThreads?: boolean;
+      groupTopics?: boolean;
       platforms?: string[];
       types?: string[];
       startMillis?: number;

@@ -27,7 +27,9 @@ import {
   saveReaderFontSize,
   typeDisplayName,
 } from '../utils/format';
-import { safeRenderSanitizedHtml } from '../utils/sanitize';
+import { DiscussionEntry } from './DiscussionReader';
+import { supportsDirectory, type OpenDiscussion } from '../api/discussion';
+import { SafeHtmlBlock } from './SafeHtmlBlock';
 
 export interface RecordMutationPatch {
   id: number;
@@ -36,6 +38,7 @@ export interface RecordMutationPatch {
 }
 
 interface RecordDetailPaneProps {
+  onDiscussion: OpenDiscussion;
   onRead:(r:import('../api/library').Reader)=>void;
   onSimilar:(id:number)=>void;
   recordId: number | null;
@@ -77,60 +80,14 @@ function renderHighlightedHeading(text: string, terms?: string[]): React.ReactNo
   );
 }
 
-const SafeHtmlBlock: React.FC<{
-  html: string;
-  className?: string;
-  highlightTerms?: string[];
-  onImageClick?: (src: string) => void;
-  onHighlightsReady?: (info: { firstMark: HTMLElement | null; markCount: number }) => void;
-}> = ({ html, className, highlightTerms, onImageClick, onHighlightsReady }) => {
-  const ref = useRef<HTMLDivElement>(null);
-  const clickHandlerRef = useRef(onImageClick);
-  const highlightCbRef = useRef(onHighlightsReady);
-  clickHandlerRef.current = onImageClick;
-  highlightCbRef.current = onHighlightsReady;
-
-  const termsKey = (highlightTerms || []).join('\u0001');
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    let cancelled = false;
-    el.textContent = '';
-
-    const onContainerClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && target.tagName === 'IMG') {
-        const src = target.getAttribute('src');
-        if (src) clickHandlerRef.current?.(src);
-      }
-    };
-    el.addEventListener('click', onContainerClick);
-
-    safeRenderSanitizedHtml(el, html, {
-      isCancelled: () => cancelled,
-      highlightTerms,
-    }).then((info) => {
-      if (cancelled) return;
-      highlightCbRef.current?.(info);
-    });
-
-    return () => {
-      cancelled = true;
-      el.removeEventListener('click', onContainerClick);
-    };
-  }, [html, termsKey]);
-
-  return <div ref={ref} className={className} />;
-};
-
 const CommentTreeNode: React.FC<{
   node: RecordItem;
+  onDiscussion: OpenDiscussion;
   depth: number;
   highlightTerms?: string[];
   onFilterByAuthor: (author: string) => void;
   onImageClick: (src: string, media?: MediaItem[]) => void;
-}> = ({ node, depth, highlightTerms, onFilterByAuthor, onImageClick }) => {
+}> = ({ node, depth, highlightTerms, onFilterByAuthor, onImageClick, onDiscussion }) => {
   const [collapsed, setCollapsed] = useState(false);
   const children = node.children || [];
   const flattenChildren = depth >= 5;
@@ -173,6 +130,8 @@ const CommentTreeNode: React.FC<{
           highlightTerms={highlightTerms}
           onImageClick={(src) => onImageClick(src, node.media)}
         />
+        {supportsDirectory(node) && <button className="lib-inline" style={{marginRight:12}}
+          onClick={()=>onDiscussion({platform:node.platform,platformId:node.platformId,terms:highlightTerms,article:true})}>查看上下文</button>}
         {children.length > 0 && (
           <button
             type="button"
@@ -190,6 +149,7 @@ const CommentTreeNode: React.FC<{
             <CommentTreeNode
               key={child.id}
               node={child}
+              onDiscussion={onDiscussion}
               depth={depth + 1}
               highlightTerms={highlightTerms}
               onFilterByAuthor={onFilterByAuthor}
@@ -203,7 +163,7 @@ const CommentTreeNode: React.FC<{
 };
 
 export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
-  onRead,onSimilar,
+  onRead,onSimilar,onDiscussion,
   recordId,
   highlightTerms,
   focusReading,
@@ -512,12 +472,16 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
               <button className="pill-btn" onClick={()=>onRead({type:'versions',id:detail.record.id})}>查看文本版本</button>
               <button className="pill-btn" onClick={()=>onRead({type:'export',id:detail.record.id})}>离线摘录</button>
             </div>
+            {supportsDirectory(detail.record) && <DiscussionEntry record={detail.record} open={onDiscussion} terms={highlightTerms}/>}
             {detail.relatedParent && (
               <button
                 type="button"
                 className="record-card"
                 style={{ marginBottom: 18, background: 'var(--bg-canvas)' }}
-                onClick={() => onSelectRecordId(detail.relatedParent!.id)}
+                onClick={() => supportsDirectory(detail.record)
+                  ? onDiscussion({platform:detail.relatedParent!.platform,platformId:detail.relatedParent!.platformId,
+                      terms:highlightTerms,article:true})
+                  : onSelectRecordId(detail.relatedParent!.id)}
               >
                 <div style={{ fontSize: 11.5, color: 'var(--accent)', fontWeight: 600, marginBottom: 3 }}>
                   所属主题 / 上级内容 →
@@ -840,6 +804,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
                   <CommentTreeNode
                     key={node.id}
                     node={node}
+                    onDiscussion={onDiscussion}
                     depth={0}
                     highlightTerms={highlightTerms}
                     onFilterByAuthor={onFilterByAuthor}
