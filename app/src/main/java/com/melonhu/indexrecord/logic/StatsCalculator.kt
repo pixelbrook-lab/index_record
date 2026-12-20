@@ -12,9 +12,37 @@ import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
 enum class DistributionRange(val label: String) {
+    LAST_7_DAYS("近7天"),
     LAST_30_DAYS("近30天"),
+    LAST_12_WEEKS("近12周"),
     FULL_YEAR("全年"),
-    ALL_TIME("全部时间")
+    ALL_TIME("全部时间");
+
+    companion object {
+        fun fromStoredValue(value: Any?): DistributionRange =
+            entries.firstOrNull { it.name == value } ?: LAST_30_DAYS
+    }
+}
+
+enum class StatsChartMetric {
+    RECORD_COUNT,
+    WORD_COUNT,
+    AVG_WORDS_PER_ITEM;
+
+    companion object {
+        fun fromStoredValue(value: Any?): StatsChartMetric =
+            entries.firstOrNull { it.name == value } ?: RECORD_COUNT
+    }
+}
+
+enum class StatsWeekStart(val firstDayOfWeek: DayOfWeek) {
+    SUNDAY(DayOfWeek.SUNDAY),
+    MONDAY(DayOfWeek.MONDAY);
+
+    companion object {
+        fun fromStoredValue(value: Any?): StatsWeekStart =
+            entries.firstOrNull { it.name == value } ?: SUNDAY
+    }
 }
 
 data class BarData(
@@ -22,8 +50,19 @@ data class BarData(
     val label: String,
     val fullLabel: String,
     val appCounts: Map<String, Int>,
-    val totalCount: Int
-)
+    val totalCount: Int,
+    val appWords: Map<String, Long> = emptyMap(),
+    val totalWords: Long = 0L
+) {
+    val averageWords: Long
+        get() = if (totalCount > 0) Math.round(totalWords.toDouble() / totalCount.toDouble()) else 0L
+
+    fun metricValue(metric: StatsChartMetric): Long = when (metric) {
+        StatsChartMetric.RECORD_COUNT -> totalCount.toLong()
+        StatsChartMetric.WORD_COUNT -> totalWords
+        StatsChartMetric.AVG_WORDS_PER_ITEM -> averageWords
+    }
+}
 
 data class DistributionChartData(
     val range: DistributionRange,
@@ -44,13 +83,15 @@ data class ComputedStats(
     val currentStreakDays: Int = 0,
     val maxStreakDays: Int = 0,
 
+    val distribution7Days: DistributionChartData = DistributionChartData(DistributionRange.LAST_7_DAYS, emptyList(), 0),
     val distribution30Days: DistributionChartData = DistributionChartData(DistributionRange.LAST_30_DAYS, emptyList(), 0),
+    val distribution12Weeks: DistributionChartData = DistributionChartData(DistributionRange.LAST_12_WEEKS, emptyList(), 0),
     val distributionFullYear: DistributionChartData = DistributionChartData(DistributionRange.FULL_YEAR, emptyList(), 0),
     val distributionAllTime: DistributionChartData = DistributionChartData(DistributionRange.ALL_TIME, emptyList(), 0),
 
     val hourlyDistribution: List<BarData> = emptyList(),
     val maxHourlyCount: Int = 0,
-    val peakHourRange: String = "",
+    val peakHour: Int? = null,
 
     val weeks: Int = 52,
     val columns: List<List<DayCell>> = emptyList(),
@@ -125,7 +166,8 @@ object WordCountUtils {
 internal class StatsAccumulator(
     private val weeks: Int = 52,
     private val today: LocalDate,
-    private val currentMonth: YearMonth
+    private val currentMonth: YearMonth,
+    private val weekStart: StatsWeekStart = StatsWeekStart.SUNDAY
 ) {
     private var recordCount = 0L
     private var todayWordCount = 0L
@@ -134,15 +176,20 @@ internal class StatsAccumulator(
     private val activeDates = HashSet<LocalDate>()
 
     private val hourlyMap = Array(24) { HashMap<String, Int>() }
+    private val hourlyWordsMap = Array(24) { HashMap<String, Long>() }
     private val dailyMap = HashMap<LocalDate, HashMap<String, Int>>()
+    private val dailyWordsMap = HashMap<LocalDate, HashMap<String, Long>>()
     private val monthlyMap = HashMap<YearMonth, HashMap<String, Int>>()
+    private val monthlyWordsMap = HashMap<YearMonth, HashMap<String, Long>>()
     private val perAppTotalAll = HashMap<String, Int>()
 
     private var earliestDate: LocalDate? = null
     private var lastDailyDate: LocalDate? = null
     private var lastDailyMap: HashMap<String, Int>? = null
+    private var lastDailyWordsMap: HashMap<String, Long>? = null
     private var lastMonthlyYm: YearMonth? = null
     private var lastMonthlyMap: HashMap<String, Int>? = null
+    private var lastMonthlyWordsMap: HashMap<String, Long>? = null
 
     fun add(pkg: String, date: LocalDate, hour: Int, ym: YearMonth, words: Long) {
         recordCount++
@@ -160,26 +207,38 @@ internal class StatsAccumulator(
 
         val hMap = hourlyMap[hour]
         hMap[pkg] = (hMap[pkg] ?: 0) + 1
+        val hWordsMap = hourlyWordsMap[hour]
+        hWordsMap[pkg] = (hWordsMap[pkg] ?: 0L) + words
 
-        val dMap = if (date == lastDailyDate) {
-            lastDailyMap!!
+        val dMap: HashMap<String, Int>
+        val dWordsMap: HashMap<String, Long>
+        if (date == lastDailyDate) {
+            dMap = lastDailyMap!!
+            dWordsMap = lastDailyWordsMap!!
         } else {
-            dailyMap.getOrPut(date) { HashMap() }.also {
-                lastDailyDate = date
-                lastDailyMap = it
-            }
+            dMap = dailyMap.getOrPut(date) { HashMap() }
+            dWordsMap = dailyWordsMap.getOrPut(date) { HashMap() }
+            lastDailyDate = date
+            lastDailyMap = dMap
+            lastDailyWordsMap = dWordsMap
         }
         dMap[pkg] = (dMap[pkg] ?: 0) + 1
+        dWordsMap[pkg] = (dWordsMap[pkg] ?: 0L) + words
 
-        val mMap = if (ym == lastMonthlyYm) {
-            lastMonthlyMap!!
+        val mMap: HashMap<String, Int>
+        val mWordsMap: HashMap<String, Long>
+        if (ym == lastMonthlyYm) {
+            mMap = lastMonthlyMap!!
+            mWordsMap = lastMonthlyWordsMap!!
         } else {
-            monthlyMap.getOrPut(ym) { HashMap() }.also {
-                lastMonthlyYm = ym
-                lastMonthlyMap = it
-            }
+            mMap = monthlyMap.getOrPut(ym) { HashMap() }
+            mWordsMap = monthlyWordsMap.getOrPut(ym) { HashMap() }
+            lastMonthlyYm = ym
+            lastMonthlyMap = mMap
+            lastMonthlyWordsMap = mWordsMap
         }
         mMap[pkg] = (mMap[pkg] ?: 0) + 1
+        mWordsMap[pkg] = (mWordsMap[pkg] ?: 0L) + words
     }
 
     fun merge(other: StatsAccumulator) {
@@ -200,24 +259,65 @@ internal class StatsAccumulator(
 
         for (h in 0 until 24) {
             mergeCounts(hourlyMap[h], other.hourlyMap[h])
+            mergeWordCounts(hourlyWordsMap[h], other.hourlyWordsMap[h])
         }
         for ((date, counts) in other.dailyMap) {
             mergeCounts(dailyMap.getOrPut(date) { HashMap() }, counts)
         }
+        for ((date, words) in other.dailyWordsMap) {
+            mergeWordCounts(dailyWordsMap.getOrPut(date) { HashMap() }, words)
+        }
         for ((ym, counts) in other.monthlyMap) {
             mergeCounts(monthlyMap.getOrPut(ym) { HashMap() }, counts)
+        }
+        for ((ym, words) in other.monthlyWordsMap) {
+            mergeWordCounts(monthlyWordsMap.getOrPut(ym) { HashMap() }, words)
         }
         mergeCounts(perAppTotalAll, other.perAppTotalAll)
         lastDailyDate = null
         lastDailyMap = null
+        lastDailyWordsMap = null
         lastMonthlyYm = null
         lastMonthlyMap = null
+        lastMonthlyWordsMap = null
     }
 
     private fun mergeCounts(target: HashMap<String, Int>, source: HashMap<String, Int>) {
         for ((pkg, count) in source) {
             target[pkg] = (target[pkg] ?: 0) + count
         }
+    }
+
+    private fun mergeWordCounts(target: HashMap<String, Long>, source: HashMap<String, Long>) {
+        for ((pkg, words) in source) {
+            target[pkg] = (target[pkg] ?: 0L) + words
+        }
+    }
+
+    private fun buildDailyDistribution(range: DistributionRange, days: Int): DistributionChartData {
+        val start = today.minusDays((days - 1).toLong())
+        val bars = ArrayList<BarData>(days)
+        var maxCount = 0
+        for (i in 0 until days) {
+            val d = start.plusDays(i.toLong())
+            val appCounts = dailyMap[d] ?: emptyMap()
+            val appWords = dailyWordsMap[d] ?: emptyMap()
+            val total = appCounts.values.sum()
+            val totalWords = appWords.values.sum()
+            if (total > maxCount) maxCount = total
+            bars.add(
+                BarData(
+                    key = d.toString(),
+                    label = d.format(StatsCalculator.MM_DD_FORMATTER),
+                    fullLabel = d.format(StatsCalculator.YYYY_MM_DD_FORMATTER),
+                    appCounts = appCounts,
+                    totalCount = total,
+                    appWords = appWords,
+                    totalWords = totalWords
+                )
+            )
+        }
+        return DistributionChartData(range, bars, maxCount)
     }
 
     fun build(): ComputedStats {
@@ -258,26 +358,47 @@ internal class StatsAccumulator(
             prevDate = d
         }
 
-        // 2. 条目统计分布图: 近30天
-        val start30 = today.minusDays(29)
-        val bars30 = ArrayList<BarData>(30)
-        var maxCount30 = 0
-        for (i in 0 until 30) {
-            val d = start30.plusDays(i.toLong())
-            val appCounts = dailyMap[d] ?: emptyMap()
+        val currentWeekStart = today.with(TemporalAdjusters.previousOrSame(weekStart.firstDayOfWeek))
+
+        // 2. 条目统计分布图: 近7天 / 近30天
+        val distribution7Days = buildDailyDistribution(DistributionRange.LAST_7_DAYS, 7)
+        val distribution30Days = buildDailyDistribution(DistributionRange.LAST_30_DAYS, 30)
+
+        // 2. 条目统计分布图: 近12周 (按每周起始日对齐)
+        val start12Weeks = currentWeekStart.minusWeeks(11)
+        val bars12Weeks = ArrayList<BarData>(12)
+        var maxCount12Weeks = 0
+        for (i in 0 until 12) {
+            val ws = start12Weeks.plusWeeks(i.toLong())
+            val we = ws.plusDays(6)
+            val appCounts = HashMap<String, Int>()
+            val appWords = HashMap<String, Long>()
+            for (d in 0 until 7) {
+                val day = ws.plusDays(d.toLong())
+                dailyMap[day]?.let { mergeCounts(appCounts, it) }
+                dailyWordsMap[day]?.let { mergeWordCounts(appWords, it) }
+            }
             val total = appCounts.values.sum()
-            if (total > maxCount30) maxCount30 = total
-            bars30.add(
+            val totalWords = appWords.values.sum()
+            if (total > maxCount12Weeks) maxCount12Weeks = total
+            val endLabel = if (ws.year != we.year) {
+                we.format(StatsCalculator.YYYY_MM_DD_FORMATTER)
+            } else {
+                we.format(StatsCalculator.MM_DD_FORMATTER)
+            }
+            bars12Weeks.add(
                 BarData(
-                    key = d.toString(),
-                    label = d.format(StatsCalculator.MM_DD_FORMATTER),
-                    fullLabel = d.format(StatsCalculator.YYYY_MM_DD_FORMATTER),
+                    key = ws.toString(),
+                    label = ws.format(StatsCalculator.MM_DD_FORMATTER),
+                    fullLabel = "${ws.format(StatsCalculator.YYYY_MM_DD_FORMATTER)} - $endLabel",
                     appCounts = appCounts,
-                    totalCount = total
+                    totalCount = total,
+                    appWords = appWords,
+                    totalWords = totalWords
                 )
             )
         }
-        val distribution30Days = DistributionChartData(DistributionRange.LAST_30_DAYS, bars30, maxCount30)
+        val distribution12Weeks = DistributionChartData(DistributionRange.LAST_12_WEEKS, bars12Weeks, maxCount12Weeks)
 
         // 2. 条目统计分布图: 全年 (近12个月)
         val startFullYear = currentMonth.minusMonths(11)
@@ -286,7 +407,9 @@ internal class StatsAccumulator(
         for (i in 0 until 12) {
             val ym = startFullYear.plusMonths(i.toLong())
             val appCounts = monthlyMap[ym] ?: emptyMap()
+            val appWords = monthlyWordsMap[ym] ?: emptyMap()
             val total = appCounts.values.sum()
+            val totalWords = appWords.values.sum()
             if (total > maxCountFullYear) maxCountFullYear = total
             barsFullYear.add(
                 BarData(
@@ -294,7 +417,9 @@ internal class StatsAccumulator(
                     label = "${ym.monthValue}月",
                     fullLabel = "${ym.year}年${ym.monthValue}月",
                     appCounts = appCounts,
-                    totalCount = total
+                    totalCount = total,
+                    appWords = appWords,
+                    totalWords = totalWords
                 )
             )
         }
@@ -314,7 +439,9 @@ internal class StatsAccumulator(
         for (i in 0 until totalMonthsAllTime) {
             val ym = startAllTime.plusMonths(i.toLong())
             val appCounts = monthlyMap[ym] ?: emptyMap()
+            val appWords = monthlyWordsMap[ym] ?: emptyMap()
             val total = appCounts.values.sum()
+            val totalWords = appWords.values.sum()
             if (total > maxCountAllTime) maxCountAllTime = total
             val showYear = ym.monthValue == 1 || i == 0
             val label = if (showYear) "${ym.year}\n${ym.monthValue}月" else "${ym.monthValue}月"
@@ -324,7 +451,9 @@ internal class StatsAccumulator(
                     label = label,
                     fullLabel = "${ym.year}年${ym.monthValue}月",
                     appCounts = appCounts,
-                    totalCount = total
+                    totalCount = total,
+                    appWords = appWords,
+                    totalWords = totalWords
                 )
             )
         }
@@ -336,7 +465,9 @@ internal class StatsAccumulator(
         var peakHour = -1
         for (h in 0 until 24) {
             val appCounts = hourlyMap[h]
+            val appWords = hourlyWordsMap[h]
             val total = appCounts.values.sum()
+            val totalWords = appWords.values.sum()
             if (total > maxHourlyCount) {
                 maxHourlyCount = total
                 peakHour = h
@@ -347,33 +478,27 @@ internal class StatsAccumulator(
                     label = "$h",
                     fullLabel = String.format("%02d:00 - %02d:59", h, h),
                     appCounts = appCounts,
-                    totalCount = total
+                    totalCount = total,
+                    appWords = appWords,
+                    totalWords = totalWords
                 )
             )
         }
-        val peakHourRange = if (peakHour >= 0 && maxHourlyCount > 0) {
-            String.format("%02d:00 - %02d:59 (高峰 %d 条)", peakHour, peakHour, maxHourlyCount)
-        } else {
-            "暂无时段高峰"
-        }
+        val resolvedPeakHour = peakHour.takeIf { it >= 0 && maxHourlyCount > 0 }
 
-        // 4. 热力图 (最近 52 周)
-        val end = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SATURDAY))
-        val totalDays = weeks * 7
-        val alignedStart = end.minusDays((totalDays - 1).toLong())
+        // 4. 热力图 (最近 52 周，按每周起始日对齐)
+        val alignedStart = currentWeekStart.minusWeeks((weeks - 1).toLong())
 
         var maxTotalPerDay = 0
-        for (m in dailyMap.values) {
-            val total = m.values.sum()
-            if (total > maxTotalPerDay) maxTotalPerDay = total
-        }
-
         val columns = ArrayList<List<DayCell>>(weeks)
         for (w in (weeks - 1) downTo 0) {
             val col = ArrayList<DayCell>(7)
             for (d in 0 until 7) {
                 val date = alignedStart.plusDays((w * 7 + d).toLong())
-                col.add(DayCell(date, dailyMap[date] ?: emptyMap()))
+                val counts = dailyMap[date] ?: emptyMap()
+                val total = counts.values.sum()
+                if (total > maxTotalPerDay) maxTotalPerDay = total
+                col.add(DayCell(date, counts))
             }
             columns.add(col)
         }
@@ -390,12 +515,14 @@ internal class StatsAccumulator(
             totalWordCount = totalWordCount,
             currentStreakDays = currentStreak,
             maxStreakDays = maxStreak,
+            distribution7Days = distribution7Days,
             distribution30Days = distribution30Days,
+            distribution12Weeks = distribution12Weeks,
             distributionFullYear = distributionFullYear,
             distributionAllTime = distributionAllTime,
             hourlyDistribution = hourlyBars,
             maxHourlyCount = maxHourlyCount,
-            peakHourRange = peakHourRange,
+            peakHour = resolvedPeakHour,
             weeks = weeks,
             columns = columns,
             maxTotalPerDay = maxTotalPerDay,
@@ -436,11 +563,12 @@ private class DayTimeCache(private val zone: ZoneId) {
 
 internal class DualStatsAccumulator(
     weeks: Int = 52,
-    zone: ZoneId = ZoneId.systemDefault()
+    zone: ZoneId = ZoneId.systemDefault(),
+    weekStart: StatsWeekStart = StatsWeekStart.SUNDAY
 ) {
     private val timeCache = DayTimeCache(zone)
-    private val primaryOnly = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth)
-    private val withReplies = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth)
+    private val primaryOnly = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth, weekStart)
+    private val withReplies = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth, weekStart)
     private val pkgCache = HashMap<String, String>()
 
     fun addPrecounted(
@@ -502,10 +630,11 @@ object StatsCalculator {
         records: List<UniversalRecord>,
         weeks: Int = 52,
         zone: ZoneId = ZoneId.systemDefault(),
-        includeRepliesAndComments: Boolean = false
+        includeRepliesAndComments: Boolean = false,
+        weekStart: StatsWeekStart = StatsWeekStart.SUNDAY
     ): ComputedStats {
         val timeCache = DayTimeCache(zone)
-        val accumulator = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth)
+        val accumulator = StatsAccumulator(weeks, timeCache.today, timeCache.currentMonth, weekStart)
         val pkgCache = HashMap<String, String>()
 
         for (r in records) {

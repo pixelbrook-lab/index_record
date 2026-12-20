@@ -54,7 +54,7 @@
 
 **本地搜索**支持全文、图片 OCR 和向量检索。文字索引可以设为「仅息屏时」或「息屏且充电时」，图片下载与 OCR 可以设为「息屏且 Wi-Fi」。亮屏后，按息屏条件启动的任务会暂停。
 
-**HyperOS / MIUI** 上，如果小茵长期收不到记录，先检查自启动、关联启动和后台省电限制。系统阻止应用互相唤醒时，小茵可在获得 Root 授权后通过 [RootQueueDrainer](app/src/main/java/com/melonhu/indexrecord/sync/RootQueueDrainer.kt) 读取积压记录。它与宿主共用队列锁，每批最多处理 200 条，写入成功后才清理对应的队列文件。未授权时跳过这一步。
+**HyperOS / MIUI** 上，如果小茵长期收不到记录，先检查自启动、关联启动和后台省电限制。开启「Root 模式」并授权后，小米设备通过 [RootQueueDrainer](app/src/main/java/com/melonhu/indexrecord/sync/RootQueueDrainer.kt) 读取积压记录。它与宿主共用队列锁，每批最多处理 200 条，写入成功后才清理对应的队列文件。其他设备使用上游单会话队列同步。关闭 Root 模式时只使用常规同步。
 
 「设置 → 外观 → 桌面图标」提供圣诞猫帽、经典修女服、晚宴礼服、兔耳睡衣、紫蓝和服和大霸星祭六个图标。
 

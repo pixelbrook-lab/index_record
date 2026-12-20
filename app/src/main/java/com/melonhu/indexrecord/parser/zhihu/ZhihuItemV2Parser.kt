@@ -19,13 +19,15 @@ object ZhihuItemV2Parser {
 
     private val gson = Gson()
 
+    private val SUPPORTED_TYPES = setOf("answer", "article", "pin")
+
     fun parse(
         itemObj: JsonObject,
         raw: RawData,
         defaultType: String? = null
     ): UniversalRecord? {
-        val rawType = itemObj.safeString("type")
-        val effectiveType = rawType.ifBlank { defaultType ?: (if (itemObj.has("question")) "answer" else "article") }
+        val effectiveType = itemObj.safeString("type").ifBlank { defaultType ?: return null }
+        if (effectiveType !in SUPPORTED_TYPES) return null
         val id = itemObj.safeString("id")
         if (id.isBlank()) return null
 
@@ -87,82 +89,83 @@ object ZhihuItemV2Parser {
             if (statsObj.has("favorites") && !statsObj.get("favorites").isJsonNull) extraJson.add("favlists_count", statsObj.get("favorites"))
         }
 
-        if (effectiveType == "pin") {
-            val title = headerObj?.safeString("text").orEmpty()
-                .ifBlank { itemObj.safeString("title") }
-            return UniversalRecord(
-                contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
-                platform = "zhihu",
-                recordType = "pin",
-                sourceApp = raw.hostApp,
-                platformId = "zhihu_pin_$id",
-                title = title,
-                content = content,
-                authorId = authorId,
-                authorName = authorName,
-                authorAvatar = authorAvatar,
-                sourceUrl = "https://www.zhihu.com/pin/$id",
-                publishTime = publishTime,
-                captureTime = raw.timestamp,
-                extraMetadata = gson.toJson(extraJson)
-            )
-        }
-
-        if (effectiveType == "article") {
-            val title = headerObj?.safeString("text")?.ifBlank { itemObj.safeString("title") } ?: "知乎文章 $id"
-            val sourceUrl = if (raw.url.contains("next-render")) "https://zhuanlan.zhihu.com/p/$id" else raw.url
-
-            return UniversalRecord(
-
-                contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
-                platform = "zhihu",
-                recordType = "article",
-                sourceApp = raw.hostApp,
-                platformId = "zhihu_article_$id",
-                title = title,
-                content = content,
-                authorId = authorId,
-                authorName = authorName,
-                authorAvatar = authorAvatar,
-                sourceUrl = sourceUrl,
-                parentId = "",
-                publishTime = publishTime,
-                captureTime = raw.timestamp,
-                extraMetadata = gson.toJson(extraJson)
-            )
-        } else {
-            val questionObj = itemObj.safeObject("question")
-            val questionId = questionObj?.safeString("id") ?: ""
-            val questionTitle = questionObj?.safeString("title")
-                ?.ifBlank { headerObj?.safeString("text") }
-                ?: (headerObj?.safeString("text") ?: "知乎回答 $id")
-
-            if (questionId.isNotBlank()) extraJson.addProperty("question_id", questionId)
-
-            val sourceUrl = if (raw.url.contains("next-render") && questionId.isNotBlank()) {
-                "https://www.zhihu.com/question/$questionId/answer/$id"
-            } else {
-                raw.url
+        return when (effectiveType) {
+            "pin" -> {
+                val title = headerObj?.safeString("text").orEmpty()
+                    .ifBlank { itemObj.safeString("title") }
+                UniversalRecord(
+                    contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
+                    platform = "zhihu",
+                    recordType = "pin",
+                    sourceApp = raw.hostApp,
+                    platformId = "zhihu_pin_$id",
+                    title = title,
+                    content = content,
+                    authorId = authorId,
+                    authorName = authorName,
+                    authorAvatar = authorAvatar,
+                    sourceUrl = "https://www.zhihu.com/pin/$id",
+                    publishTime = publishTime,
+                    captureTime = raw.timestamp,
+                    extraMetadata = gson.toJson(extraJson)
+                )
             }
+            "article" -> {
+                val title = headerObj?.safeString("text")?.ifBlank { itemObj.safeString("title") } ?: "知乎文章 $id"
+                val sourceUrl = if (raw.url.contains("next-render")) "https://zhuanlan.zhihu.com/p/$id" else raw.url
 
-            return UniversalRecord(
+                UniversalRecord(
+                    contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
+                    platform = "zhihu",
+                    recordType = "article",
+                    sourceApp = raw.hostApp,
+                    platformId = "zhihu_article_$id",
+                    title = title,
+                    content = content,
+                    authorId = authorId,
+                    authorName = authorName,
+                    authorAvatar = authorAvatar,
+                    sourceUrl = sourceUrl,
+                    parentId = "",
+                    publishTime = publishTime,
+                    captureTime = raw.timestamp,
+                    extraMetadata = gson.toJson(extraJson)
+                )
+            }
+            "answer" -> {
+                val questionObj = itemObj.safeObject("question")
+                val questionId = questionObj?.safeString("id") ?: ""
+                val questionTitle = questionObj?.safeString("title")
+                    ?.ifBlank { headerObj?.safeString("text") }
+                    ?: (headerObj?.safeString("text") ?: "知乎回答 $id")
 
-                contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
-                platform = "zhihu",
-                recordType = "answer",
-                sourceApp = raw.hostApp,
-                platformId = "zhihu_answer_$id",
-                title = questionTitle,
-                content = content,
-                authorId = authorId,
-                authorName = authorName,
-                authorAvatar = authorAvatar,
-                sourceUrl = sourceUrl,
-                parentId = "",
-                publishTime = publishTime,
-                captureTime = raw.timestamp,
-                extraMetadata = gson.toJson(extraJson)
-            )
+                if (questionId.isNotBlank()) extraJson.addProperty("question_id", questionId)
+
+                val sourceUrl = if (raw.url.contains("next-render") && questionId.isNotBlank()) {
+                    "https://www.zhihu.com/question/$questionId/answer/$id"
+                } else {
+                    raw.url
+                }
+
+                UniversalRecord(
+                    contentFormat = RecordBodyFormat.MARKDOWN_MATH.storageValue,
+                    platform = "zhihu",
+                    recordType = "answer",
+                    sourceApp = raw.hostApp,
+                    platformId = "zhihu_answer_$id",
+                    title = questionTitle,
+                    content = content,
+                    authorId = authorId,
+                    authorName = authorName,
+                    authorAvatar = authorAvatar,
+                    sourceUrl = sourceUrl,
+                    parentId = "",
+                    publishTime = publishTime,
+                    captureTime = raw.timestamp,
+                    extraMetadata = gson.toJson(extraJson)
+                )
+            }
+            else -> null
         }
     }
 

@@ -3,12 +3,17 @@ package com.melonhu.indexrecord.viewmodel
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.logic.StatsChartMetric
+import com.melonhu.indexrecord.logic.StatsWeekStart
+import com.melonhu.indexrecord.sync.RootQueueSyncer
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.ui.theme.ThemeColor
@@ -84,6 +89,53 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setIncludeRepliesAndCommentsInStats(enabled: Boolean) {
         RecordSettings.setIncludeRepliesAndCommentsInStats(enabled)
+    }
+
+    val statsChartMetric: StateFlow<StatsChartMetric> = RecordSettings.statsChartMetric
+
+    fun setStatsChartMetric(metric: StatsChartMetric) {
+        RecordSettings.setStatsChartMetric(metric)
+    }
+
+    val statsWeekStart: StateFlow<StatsWeekStart> = RecordSettings.statsWeekStart
+
+    fun setStatsWeekStart(weekStart: StatsWeekStart) {
+        RecordSettings.setStatsWeekStart(weekStart)
+    }
+
+    val rootModeEnabled: StateFlow<Boolean> = RecordSettings.rootModeEnabled
+
+    private val _isCheckingRoot = MutableStateFlow(false)
+    val isCheckingRoot: StateFlow<Boolean> = _isCheckingRoot.asStateFlow()
+
+    private val _rootModeDenied = MutableStateFlow(false)
+    val rootModeDenied: StateFlow<Boolean> = _rootModeDenied.asStateFlow()
+
+    fun setRootModeEnabled(enabled: Boolean) {
+        if (!enabled) {
+            RecordSettings.setRootModeEnabled(false)
+            _rootModeDenied.value = false
+            return
+        }
+        if (_isCheckingRoot.value) return
+        _isCheckingRoot.value = true
+        _rootModeDenied.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (RootQueueSyncer.probeRoot()) {
+                    RecordSettings.setRootModeEnabled(true)
+                } else {
+                    RecordSettings.setRootModeEnabled(false)
+                    _rootModeDenied.value = true
+                }
+            } finally {
+                _isCheckingRoot.value = false
+            }
+        }
+    }
+
+    fun dismissRootModeDenied() {
+        _rootModeDenied.value = false
     }
 
     val collapseMultipleItems: StateFlow<Boolean> = RecordSettings.collapseMultipleItems

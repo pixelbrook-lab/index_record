@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.map
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.data.model.RawData_
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
 import com.melonhu.indexrecord.presentation.HomeQueryFilter
@@ -71,9 +72,18 @@ class HomeRecordRepository(private val store: BoxStore = ObjectBox.store) {
         }.distinct().sortedBy(RecordContentPolicy::filterTypeLabel)
     }
 
+    private fun activeRawPendingCount(): Long {
+        val query = rawBox.query(RawData_.isParsed.equal(false)).build()
+        return try {
+            query.count()
+        } finally {
+            query.close()
+        }
+    }
+
     val rawPendingCount: Flow<Long> = callbackFlow {
-        val subscription = store.subscribe(RawData::class.java).observer { trySend(rawBox.count()) }
-        trySend(rawBox.count())
+        val subscription = store.subscribe(RawData::class.java).observer { trySend(activeRawPendingCount()) }
+        trySend(activeRawPendingCount())
         awaitClose { subscription.cancel() }
     }.flowOn(Dispatchers.IO)
 }

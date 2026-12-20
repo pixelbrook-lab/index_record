@@ -2,6 +2,9 @@ package com.melonhu.indexrecord.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.melonhu.indexrecord.logic.DistributionRange
+import com.melonhu.indexrecord.logic.StatsChartMetric
+import com.melonhu.indexrecord.logic.StatsWeekStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -93,9 +96,21 @@ object RecordSettings {
     private const val THREADS_RECORD_MODE = "threads_record_mode"
     private const val REDDIT_RECORD_MODE = "reddit_record_mode"
     private const val BLUESKY_RECORD_MODE = "bluesky_record_mode"
+    private const val ROOT_MODE_ENABLED = "root_mode_enabled"
+    private val _rootModeEnabled = MutableStateFlow(false)
+    val rootModeEnabled = _rootModeEnabled.asStateFlow()
     private const val INCLUDE_REPLIES_AND_COMMENTS_IN_STATS = "include_replies_and_comments_in_stats"
     private val _includeRepliesAndCommentsInStats = MutableStateFlow(false)
     val includeRepliesAndCommentsInStats = _includeRepliesAndCommentsInStats.asStateFlow()
+    private const val STATS_DISTRIBUTION_RANGE = "stats_distribution_range"
+    private val _statsDistributionRange = MutableStateFlow(DistributionRange.LAST_30_DAYS)
+    val statsDistributionRange = _statsDistributionRange.asStateFlow()
+    private const val STATS_CHART_METRIC = "stats_chart_metric"
+    private val _statsChartMetric = MutableStateFlow(StatsChartMetric.RECORD_COUNT)
+    val statsChartMetric = _statsChartMetric.asStateFlow()
+    private const val STATS_WEEK_START = "stats_week_start"
+    private val _statsWeekStart = MutableStateFlow(StatsWeekStart.SUNDAY)
+    val statsWeekStart = _statsWeekStart.asStateFlow()
     private const val COLLAPSE_MULTIPLE_ITEMS = "collapse_multiple_items"
     private val _collapseMultipleItems = MutableStateFlow(true)
     val collapseMultipleItems = _collapseMultipleItems.asStateFlow()
@@ -132,7 +147,11 @@ object RecordSettings {
         val appContext = context.applicationContext ?: context
         prefs = appContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
         _collapseMultipleItems.value = prefs.getBoolean(COLLAPSE_MULTIPLE_ITEMS, true)
+        _rootModeEnabled.value = prefs.getBoolean(ROOT_MODE_ENABLED, false)
         _includeRepliesAndCommentsInStats.value = prefs.getBoolean(INCLUDE_REPLIES_AND_COMMENTS_IN_STATS, false)
+        _statsDistributionRange.value = DistributionRange.fromStoredValue(prefs.all[STATS_DISTRIBUTION_RANGE])
+        _statsChartMetric.value = StatsChartMetric.fromStoredValue(prefs.all[STATS_CHART_METRIC])
+        _statsWeekStart.value = StatsWeekStart.fromStoredValue(prefs.all[STATS_WEEK_START])
         _appLanguage.value = AppLanguage.fromCode(prefs.getString(APP_LANGUAGE, ""))
         _semanticAutoIndexMode.value = SemanticAutoIndexMode.fromStoredValue(prefs.all[SEMANTIC_AUTO_INDEX_MODE])
         _imageAutoIndexMode.value = ImageAutoIndexMode.fromStoredValue(prefs.all[IMAGE_AUTO_INDEX_MODE])
@@ -162,9 +181,37 @@ object RecordSettings {
         _appLanguage.value = language
     }
 
+    fun setRootModeEnabled(enabled: Boolean) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putBoolean(ROOT_MODE_ENABLED, enabled).apply()
+        }
+        _rootModeEnabled.value = enabled
+    }
+
     fun setIncludeRepliesAndCommentsInStats(enabled: Boolean) {
         prefs.edit().putBoolean(INCLUDE_REPLIES_AND_COMMENTS_IN_STATS, enabled).apply()
         _includeRepliesAndCommentsInStats.value = enabled
+    }
+
+    fun setStatsDistributionRange(range: DistributionRange) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(STATS_DISTRIBUTION_RANGE, range.name).apply()
+        }
+        _statsDistributionRange.value = range
+    }
+
+    fun setStatsChartMetric(metric: StatsChartMetric) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(STATS_CHART_METRIC, metric.name).apply()
+        }
+        _statsChartMetric.value = metric
+    }
+
+    fun setStatsWeekStart(weekStart: StatsWeekStart) {
+        if (::prefs.isInitialized) {
+            prefs.edit().putString(STATS_WEEK_START, weekStart.name).apply()
+        }
+        _statsWeekStart.value = weekStart
     }
 
     fun setCollapseMultipleItems(enabled: Boolean) {

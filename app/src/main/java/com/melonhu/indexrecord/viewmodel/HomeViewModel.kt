@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
@@ -33,12 +34,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val syncCoordinator = HomeSyncCoordinator(
         application = application,
         scope = viewModelScope,
-        drainPending = DataProcessor::processPendingData
+        drainPending = { retryRetained -> DataProcessor.processPendingData(retryRetained) }
     )
 
     init {
-        DataProcessor.requestProcessing()
+        DataProcessor.requestProcessing(retryRetained = true)
         syncCoordinator.start()
+    }
+
+    fun dismissPendingRawData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            DataProcessor.dismissPendingRawData()
+        }
     }
 
     private val _filter = MutableStateFlow(HomeFilter())

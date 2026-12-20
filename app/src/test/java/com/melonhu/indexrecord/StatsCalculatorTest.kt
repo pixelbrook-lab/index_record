@@ -3,12 +3,23 @@ package com.melonhu.indexrecord
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.logic.DistributionRange
 import com.melonhu.indexrecord.logic.StatsCalculator
+import com.melonhu.indexrecord.logic.StatsChartMetric
+import com.melonhu.indexrecord.logic.StatsWeekStart
 import com.melonhu.indexrecord.logic.WordCountUtils
+import com.melonhu.indexrecord.ui.stats.BarChartTooltipPositionProvider
+import com.melonhu.indexrecord.ui.stats.aggregateChartAppSummaries
+import com.melonhu.indexrecord.ui.stats.peakBarIndex
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
 
 class StatsCalculatorTest {
 
@@ -186,7 +197,186 @@ class StatsCalculatorTest {
         assertEquals(2, stats.hourlyDistribution[15].totalCount)
         assertEquals(1, stats.hourlyDistribution[15].appCounts["com.zhihu.android"])
         assertEquals(1, stats.hourlyDistribution[15].appCounts["com.douban.frodo"])
-        assertTrue(stats.peakHourRange.contains("15:00"))
+        assertEquals(15, stats.peakHour)
+        assertNull(StatsCalculator.computeState(emptyList(), weeks = 52, zone = zone).peakHour)
+    }
+
+    @Test
+    fun heatmapMaxTotalPerDayIgnoresSpikesOutsideWindow() {
+        val zone = ZoneId.of("UTC")
+        val today = LocalDate.now(zone)
+        fun noon(day: LocalDate) = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+
+        val inWindow = listOf(
+            UniversalRecord(id = 1, platform = "zhihu", recordType = "answer", captureTime = noon(today)),
+            UniversalRecord(id = 2, platform = "zhihu", recordType = "answer", captureTime = noon(today))
+        )
+        val oldSpikeDay = today.minusWeeks(60)
+        val outOfWindowSpike = (1..10).map { i ->
+            UniversalRecord(id = 10L + i, platform = "zhihu", recordType = "answer", captureTime = noon(oldSpikeDay))
+        }
+
+        val stats = StatsCalculator.computeState(inWindow + outOfWindowSpike, weeks = 52, zone = zone)
+        assertEquals(2, stats.maxTotalPerDay)
+        // Newest week is the first column so horizontal scroll position 0 shows today.
+        assertTrue(stats.columns.first().any { it.date == today })
+    }
+
+    @Test
+    fun distributionRangeFromStoredValueFallsBackToLast30Days() {
+        assertEquals(DistributionRange.LAST_30_DAYS, DistributionRange.fromStoredValue("LAST_30_DAYS"))
+        assertEquals(DistributionRange.FULL_YEAR, DistributionRange.fromStoredValue("FULL_YEAR"))
+        assertEquals(DistributionRange.ALL_TIME, DistributionRange.fromStoredValue("ALL_TIME"))
+        assertEquals(DistributionRange.LAST_30_DAYS, DistributionRange.fromStoredValue("UNKNOWN"))
+        assertEquals(DistributionRange.LAST_30_DAYS, DistributionRange.fromStoredValue(null))
+        assertEquals(DistributionRange.LAST_30_DAYS, DistributionRange.fromStoredValue(1))
+        assertEquals(DistributionRange.LAST_7_DAYS, DistributionRange.fromStoredValue("LAST_7_DAYS"))
+        assertEquals(DistributionRange.LAST_12_WEEKS, DistributionRange.fromStoredValue("LAST_12_WEEKS"))
+    }
+
+    @Test
+    fun statsSettingsEnumsFromStoredValueFallBackToDefaults() {
+        assertEquals(StatsChartMetric.RECORD_COUNT, StatsChartMetric.fromStoredValue(null))
+        assertEquals(StatsChartMetric.RECORD_COUNT, StatsChartMetric.fromStoredValue("INVALID"))
+        assertEquals(StatsChartMetric.WORD_COUNT, StatsChartMetric.fromStoredValue("WORD_COUNT"))
+        assertEquals(StatsChartMetric.AVG_WORDS_PER_ITEM, StatsChartMetric.fromStoredValue("AVG_WORDS_PER_ITEM"))
+        assertEquals(StatsWeekStart.SUNDAY, StatsWeekStart.fromStoredValue(null))
+        assertEquals(StatsWeekStart.SUNDAY, StatsWeekStart.fromStoredValue("FRIDAY"))
+        assertEquals(StatsWeekStart.MONDAY, StatsWeekStart.fromStoredValue("MONDAY"))
+    }
+
+    @Test
+    fun dailyWeeklyAndHourlyChartsTrackWordsAverageAndWeekStart() {
+        val zone = ZoneId.of("UTC")
+        val today = LocalDate.now(zone)
+        val sundayStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+        val mondayStart = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+        fun at(day: LocalDate, hour: Int) = day.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()
+
+        // Put one long article on hour 10 and two short tweets on hour 15.
+        val longZhihu = UniversalRecord(
+            id = 1, platform = "zhihu", recordType = "article",
+            content = "一二三四五六七八九十", // 10 words
+            captureTime = at(today, 10)
+        )
+        val shortTweet1 = UniversalRecord(
+            id = 2, platform = "twitter", recordType = "tweet",
+            content = "hi", // 1 word
+            captureTime = at(today, 15)
+        )
+        val shortTweet2 = UniversalRecord(
+            id = 3, platform = "twitter", recordType = "tweet",
+            content = "yo me", // 2 words
+            captureTime = at(today.minusDays(1), 15)
+        )
+        val records = listOf(longZhihu, shortTweet1, shortTweet2)
+
+        val sundayStats = StatsCalculator.computeState(records, weeks = 52, zone = zone, weekStart = StatsWeekStart.SUNDAY)
+        val mondayStats = StatsCalculator.computeState(records, weeks = 52, zone = zone, weekStart = StatsWeekStart.MONDAY)
+
+        // 7-day daily distribution
+        assertEquals(7, sundayStats.distribution7Days.bars.size)
+        val todayBar = sundayStats.distribution7Days.bars.last()
+        assertEquals(today.toString(), todayBar.key)
+        assertEquals(2, todayBar.totalCount)
+        assertEquals(11L, todayBar.totalWords)
+        assertEquals(6L, todayBar.averageWords) // round(11 / 2) = 6
+        assertEquals(10L, todayBar.appWords["com.zhihu.android"])
+        assertEquals(1L, todayBar.appWords["com.twitter.android"])
+        assertEquals(2L, todayBar.metricValue(StatsChartMetric.RECORD_COUNT))
+        assertEquals(11L, todayBar.metricValue(StatsChartMetric.WORD_COUNT))
+        assertEquals(6L, todayBar.metricValue(StatsChartMetric.AVG_WORDS_PER_ITEM))
+
+        // 12-week distribution & heatmap align to weekStart
+        assertEquals(12, sundayStats.distribution12Weeks.bars.size)
+        assertEquals(sundayStart.toString(), sundayStats.distribution12Weeks.bars.last().key)
+        assertEquals(DayOfWeek.SUNDAY, sundayStats.columns.first().first().date.dayOfWeek)
+        assertEquals(DayOfWeek.SATURDAY, sundayStats.columns.first().last().date.dayOfWeek)
+
+        assertEquals(12, mondayStats.distribution12Weeks.bars.size)
+        assertEquals(mondayStart.toString(), mondayStats.distribution12Weeks.bars.last().key)
+        assertEquals(DayOfWeek.MONDAY, mondayStats.columns.first().first().date.dayOfWeek)
+        assertEquals(DayOfWeek.SUNDAY, mondayStats.columns.first().last().date.dayOfWeek)
+
+        // A Sunday record belongs to the newer week under SUNDAY start, but the previous week under MONDAY start.
+        val thisSunday = sundayStart
+        val sundayRecord = UniversalRecord(
+            id = 4, platform = "douban", recordType = "note",
+            content = "甲乙丙丁", captureTime = at(thisSunday, 12)
+        )
+        val sunBased = StatsCalculator.computeState(listOf(sundayRecord), zone = zone, weekStart = StatsWeekStart.SUNDAY)
+        val monBased = StatsCalculator.computeState(listOf(sundayRecord), zone = zone, weekStart = StatsWeekStart.MONDAY)
+        assertEquals(1, sunBased.distribution12Weeks.bars.last().totalCount)
+        if (today == thisSunday) {
+            assertEquals(1, monBased.distribution12Weeks.bars.last().totalCount)
+        } else {
+            assertEquals(0, monBased.distribution12Weeks.bars.last().totalCount)
+            assertEquals(1, monBased.distribution12Weeks.bars[10].totalCount)
+        }
+
+        // Peak hour differs by metric: count -> 15 (2 items), words -> 10 (10 words), avg -> 10 (10 words/item)
+        assertEquals(15, peakBarIndex(sundayStats.hourlyDistribution, StatsChartMetric.RECORD_COUNT))
+        assertEquals(10, peakBarIndex(sundayStats.hourlyDistribution, StatsChartMetric.WORD_COUNT))
+        assertEquals(10, peakBarIndex(sundayStats.hourlyDistribution, StatsChartMetric.AVG_WORDS_PER_ITEM))
+
+        // App legend summaries sort by active metric
+        val byCount = aggregateChartAppSummaries(sundayStats.hourlyDistribution, StatsChartMetric.RECORD_COUNT)
+        val byWords = aggregateChartAppSummaries(sundayStats.hourlyDistribution, StatsChartMetric.WORD_COUNT)
+        val byAvg = aggregateChartAppSummaries(sundayStats.hourlyDistribution, StatsChartMetric.AVG_WORDS_PER_ITEM)
+        assertEquals("com.twitter.android", byCount.first().pkg)
+        assertEquals("com.zhihu.android", byWords.first().pkg)
+        assertEquals("com.zhihu.android", byAvg.first().pkg)
+    }
+
+    @Test
+    fun tooltipPositionProviderPlacesRightFlipsLeftAndClampsToWindow() {
+        val provider = BarChartTooltipPositionProvider(
+            selectedIndex = 0,
+            barCount = 10,
+            barHeightRatio = 1f,
+            labelAreaHeightPx = 25,
+            topBarPaddingPx = 8,
+            minBarWidthPx = 3f,
+            maxBarWidthPx = 22f,
+            gapPx = 8,
+            marginPx = 12
+        )
+        val anchor = IntRect(left = 30, top = 100, right = 330, bottom = 300)
+        val window = IntSize(width = 360, height = 640)
+        val popup = IntSize(width = 160, height = 90)
+
+        val leftBarPos = provider.calculatePosition(anchor, window, LayoutDirection.Ltr, popup)
+        // Bar 0 center = 45, halfW = 10 (round(19.5/2)), rightX = 45 + 10 + 8 = 63
+        assertEquals(63, leftBarPos.x)
+        // Full height bar top = 108, preferredY = 108 - 45 = 63
+        assertEquals(63, leftBarPos.y)
+
+        val rightProvider = BarChartTooltipPositionProvider(
+            selectedIndex = 9,
+            barCount = 10,
+            barHeightRatio = 0f,
+            labelAreaHeightPx = 25,
+            topBarPaddingPx = 8,
+            minBarWidthPx = 3f,
+            maxBarWidthPx = 22f,
+            gapPx = 8,
+            marginPx = 12
+        )
+        val rightBarPos = rightProvider.calculatePosition(anchor, window, LayoutDirection.Ltr, popup)
+        // Bar 9 center = 315, halfW = 10, flips left -> 315 - 10 - 8 - 160 = 137
+        assertEquals(137, rightBarPos.x)
+        // Empty bar bottom = 275, preferredY = 275 - 45 = 230
+        assertEquals(230, rightBarPos.y)
+
+        val narrowWindowPos = rightProvider.calculatePosition(
+            anchorBounds = IntRect(left = 0, top = 0, right = 120, bottom = 200),
+            windowSize = IntSize(width = 120, height = 80),
+            layoutDirection = LayoutDirection.Ltr,
+            popupContentSize = popup
+        )
+        // Clamps safely to marginPx when popup exceeds window size
+        assertEquals(12, narrowWindowPos.x)
+        assertEquals(12, narrowWindowPos.y)
     }
 
     @Test

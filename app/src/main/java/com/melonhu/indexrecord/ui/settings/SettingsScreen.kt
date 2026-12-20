@@ -35,12 +35,14 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,6 +127,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val nasConfig by com.melonhu.indexrecord.nas.NasSettings.config.collectAsState()
     val nasSyncStatus by com.melonhu.indexrecord.nas.NasSyncManager.syncStatus.collectAsState()
     val nasDashboard by com.melonhu.indexrecord.nas.NasSyncManager.dashboardState.collectAsState()
+    val rootModeEnabled by viewModel.rootModeEnabled.collectAsState()
+    val isCheckingRoot by viewModel.isCheckingRoot.collectAsState()
+    val rootModeDenied by viewModel.rootModeDenied.collectAsState()
     val subPageStates = rememberSaveableStateHolder()
     var selectedSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
     var lastSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
@@ -166,9 +171,14 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                 ) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LsposedStatusCard(status = lsposedStatus)
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LsposedStatusCard(
+                        status = lsposedStatus,
+                        rootModeEnabled = rootModeEnabled,
+                        isCheckingRoot = isCheckingRoot,
+                        onRootModeChange = viewModel::setRootModeEnabled
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     SettingsSubPage.entries.forEach { subPage ->
                         val defaultSubtitle = stringResource(subPage.subtitleRes)
                         val effectiveSubtitle = if (subPage == SettingsSubPage.NAS_SYNC) {
@@ -228,6 +238,19 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    if (rootModeDenied) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRootModeDenied,
+            title = { Text(stringResource(R.string.settings_root_mode_denied_title)) },
+            text = { Text(stringResource(R.string.settings_root_mode_denied_message)) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissRootModeDenied) {
+                    Text(stringResource(R.string.common_confirm))
+                }
+            }
+        )
     }
 }
 

@@ -67,6 +67,7 @@ internal fun DataSettingsScreen(
     val isBusy = operationState.isBusy
     val isActionLocked = isBusy || operationState is DataBackupOperationState.ReadyToSave
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var showClearFailedConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshOverview()
@@ -229,6 +230,18 @@ internal fun DataSettingsScreen(
             onCheckedChange = viewModel::setAutoBackupEnabled
         )
 
+        val failedRawCount = overview?.rawDataCount ?: 0L
+        DataActionRow(
+            title = stringResource(R.string.data_clear_failed_title),
+            description = if (failedRawCount > 0L) {
+                stringResource(R.string.data_clear_failed_desc, failedRawCount)
+            } else {
+                stringResource(R.string.data_clear_failed_empty)
+            },
+            enabled = !isActionLocked && failedRawCount > 0L,
+            onClick = { showClearFailedConfirmDialog = true }
+        )
+
         Spacer(modifier = Modifier.height(24.dp))
         DangerWarningActionCard(
             title = stringResource(R.string.data_clear_title),
@@ -241,6 +254,35 @@ internal fun DataSettingsScreen(
             onClick = { showClearConfirmDialog = true }
         )
         Spacer(modifier = Modifier.height(24.dp))
+    }
+
+    if (showClearFailedConfirmDialog) {
+        val failedRawCount = overview?.rawDataCount ?: 0L
+        AlertDialog(
+            onDismissRequest = { showClearFailedConfirmDialog = false },
+            title = { Text(stringResource(R.string.data_clear_failed_confirm_title)) },
+            text = {
+                Text(
+                    text = stringResource(R.string.data_clear_failed_confirm_message, failedRawCount),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearFailedConfirmDialog = false
+                        viewModel.clearFailedRawData()
+                    }
+                ) {
+                    Text(stringResource(R.string.common_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearFailedConfirmDialog = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            }
+        )
     }
 
     if (showClearConfirmDialog) {
@@ -385,6 +427,20 @@ internal fun DataSettingsScreen(
                             state.result.recordsSkipped
                         )
                     )
+                },
+                confirmButton = {
+                    TextButton(onClick = viewModel::dismissResult) {
+                        Text(stringResource(R.string.common_confirm))
+                    }
+                }
+            )
+        }
+        is DataBackupOperationState.FailedRawCleared -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissResult,
+                title = { Text(stringResource(R.string.data_clear_failed_success_title)) },
+                text = {
+                    Text(stringResource(R.string.data_clear_failed_success_message, state.count))
                 },
                 confirmButton = {
                     TextButton(onClick = viewModel::dismissResult) {

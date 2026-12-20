@@ -1,13 +1,17 @@
 package com.melonhu.indexrecord.sync;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
@@ -31,6 +35,26 @@ public final class CaptureQueue {
 
     interface Sender {
         boolean send(Entry entry) throws Exception;
+    }
+
+    public static final class Metadata {
+
+        public final String url;
+        public final String hostApp;
+        public final String contentType;
+        public final long timestamp;
+
+        public Metadata(
+            String url,
+            String hostApp,
+            String contentType,
+            long timestamp
+        ) {
+            this.url = url;
+            this.hostApp = hostApp;
+            this.contentType = contentType;
+            this.timestamp = timestamp;
+        }
     }
 
     static final class Entry {
@@ -115,15 +139,51 @@ public final class CaptureQueue {
         return value == null ? "" : value.replace('\n', ' ').replace('\r', ' ');
     }
 
+    public static Metadata parseMeta(String token, byte[] bytes)
+        throws IOException {
+        List<String> lines = new ArrayList<>();
+        try (
+            BufferedReader reader = new BufferedReader(
+                new InputStreamReader(
+                    new ByteArrayInputStream(bytes),
+                    StandardCharsets.UTF_8.newDecoder()
+                )
+            )
+        ) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lines.add(line);
+            }
+        }
+        return parseMetaLines(token, lines, token);
+    }
+
     static Entry readMeta(File meta) throws IOException {
         List<String> lines = Files.readAllLines(
             meta.toPath(),
             StandardCharsets.UTF_8
         );
-        if (lines.size() < 2) throw new IOException(
-            "Invalid capture metadata: " + meta
-        );
         String token = meta.getName().substring(0, meta.getName().length() - 5);
+        Metadata metadata = parseMetaLines(token, lines, meta.toString());
+        return new Entry(
+            token,
+            meta,
+            new File(meta.getParentFile(), token + ".bin"),
+            metadata.url,
+            metadata.hostApp,
+            metadata.contentType,
+            metadata.timestamp
+        );
+    }
+
+    private static Metadata parseMetaLines(
+        String token,
+        List<String> lines,
+        String sourceLabel
+    ) throws IOException {
+        if (lines.size() < 2) throw new IOException(
+            "Invalid capture metadata: " + sourceLabel
+        );
         long timestamp =
             lines.size() >= 4 ? positiveLong(lines.get(3).trim()) : 0;
         if (timestamp == 0) {
@@ -133,10 +193,7 @@ public final class CaptureQueue {
             );
         }
         if (timestamp == 0) timestamp = System.currentTimeMillis();
-        return new Entry(
-            token,
-            meta,
-            new File(meta.getParentFile(), token + ".bin"),
+        return new Metadata(
             lines.get(0),
             lines.get(1),
             lines.size() >= 3 ? lines.get(2) : "",

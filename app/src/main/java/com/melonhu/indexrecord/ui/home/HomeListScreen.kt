@@ -45,6 +45,7 @@ fun PullToRefreshListScreen(
     listState: LazyListState,
     rawPendingCount: Long,
     syncProgress: DataProcessor.SyncProgress,
+    onDismissPending: () -> Unit,
     onItemClick: (UniversalRecord) -> Unit
 ) {
     val listItems = remember(records) { groupRecordsForHome(records) }
@@ -69,6 +70,7 @@ fun PullToRefreshListScreen(
             rawPendingCount = rawPendingCount,
             syncProgress = syncProgress,
             onRefresh = onRefresh,
+            onDismissPending = onDismissPending,
             modifier = Modifier.padding(padding),
             suppressSyncUi = false,
             observedItemIds = recordIds,

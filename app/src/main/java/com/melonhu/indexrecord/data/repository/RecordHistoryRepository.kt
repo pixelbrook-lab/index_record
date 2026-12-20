@@ -31,6 +31,7 @@ import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.data.model.toRecord
 import com.melonhu.indexrecord.logic.ComputedStatsBundle
 import com.melonhu.indexrecord.logic.DualStatsAccumulator
+import com.melonhu.indexrecord.logic.StatsWeekStart
 import com.melonhu.indexrecord.logic.WordCountUtils
 import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
 import java.time.ZoneId
@@ -59,8 +60,12 @@ internal class RecordHistoryRepository(private val store: BoxStore = ObjectBox.s
     }
 
     /** Stream snapshots and uncovered legacy indexes in bounded chunks without retaining payloads in heap. */
-    fun observeStatsResult(zone: ZoneId = ZoneId.systemDefault(), weeks: Int = 52): Flow<Result<ComputedStatsBundle>> = observeHistory {
-        val builder = HistoricalStatsBuilder(weeks = weeks, zone = zone)
+    fun observeStatsResult(
+        zone: ZoneId = ZoneId.systemDefault(),
+        weeks: Int = 52,
+        weekStart: StatsWeekStart = StatsWeekStart.SUNDAY
+    ): Flow<Result<ComputedStatsBundle>> = observeHistory {
+        val builder = HistoricalStatsBuilder(weeks = weeks, zone = zone, weekStart = weekStart)
         val snapshotBox = store.boxFor(RecordSnapshot::class.java)
         val snapshotIds = snapshotBox.query().build().use { it.findIds() }
 
@@ -76,7 +81,7 @@ internal class RecordHistoryRepository(private val store: BoxStore = ObjectBox.s
                 val channel = Channel<List<RecordSnapshot>>(capacity = workerCount)
                 val workers = List(workerCount) {
                     async(Dispatchers.Default) {
-                        val local = HistoricalStatsBuilder(weeks = weeks, zone = zone)
+                        val local = HistoricalStatsBuilder(weeks = weeks, zone = zone, weekStart = weekStart)
                         for (chunk in channel) {
                             for (snapshot in chunk) {
                                 local.addSnapshot(snapshot)
@@ -182,8 +187,8 @@ private inline fun <T> forEachByIdChunks(
     }
 }
 
-private class HistoricalStatsBuilder(weeks: Int, zone: ZoneId) {
-    private val accumulator = DualStatsAccumulator(weeks = weeks, zone = zone)
+private class HistoricalStatsBuilder(weeks: Int, zone: ZoneId, weekStart: StatsWeekStart) {
+    private val accumulator = DualStatsAccumulator(weeks = weeks, zone = zone, weekStart = weekStart)
     private val coveredByPlatform = HashMap<String, HashSet<String>>()
     private val platformCache = HashMap<String, String>()
 
@@ -230,9 +235,10 @@ internal fun computeHistoricalStatsBundle(
     snapshots: Sequence<RecordSnapshot>,
     indexes: Sequence<UniversalRecord>,
     zone: ZoneId = ZoneId.systemDefault(),
-    weeks: Int = 52
+    weeks: Int = 52,
+    weekStart: StatsWeekStart = StatsWeekStart.SUNDAY
 ): ComputedStatsBundle {
-    val builder = HistoricalStatsBuilder(weeks = weeks, zone = zone)
+    val builder = HistoricalStatsBuilder(weeks = weeks, zone = zone, weekStart = weekStart)
     snapshots.forEach(builder::addSnapshot)
     indexes.forEach(builder::addLegacyIndexIfUncovered)
     return builder.build()

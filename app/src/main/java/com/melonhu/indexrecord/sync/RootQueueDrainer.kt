@@ -172,7 +172,7 @@ class RootQueueDrainer(
         }
     }
 
-    private fun isRootAvailable(forceRecheck: Boolean): Boolean {
+    internal fun isRootAvailable(forceRecheck: Boolean): Boolean {
         val cached = rootAvailability
         if (cached != null && !forceRecheck) return cached
         val res = shell.execRoot("id -u", PROBE_TIMEOUT_MS)

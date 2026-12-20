@@ -281,4 +281,44 @@ class ZhihuCardModeTest {
         assertEquals("https://www.zhihu.com/question/656790296/answer/3514967325", first.sourceUrl)
         assertTrue(first.content.isNotBlank())
     }
+
+    @Test
+    fun testNextRenderSkipsUnsupportedAndUntypedItems() {
+        val raw = RawData(
+            id = 42,
+            url = "https://api.zhihu.com/next-render?id=2113274957069406836&type=answer&scenes=recommend&context_expand=1&is_native=1",
+            json = """
+                {
+                    "paging": {"is_end": false},
+                    "data": [
+                        {
+                            "id": "0",
+                            "type": "related_query",
+                            "related_queries": {"queries": [{"display_query": "gta6 销量"}]}
+                        },
+                        {
+                            "id": "3935733",
+                            "type": "ad"
+                        },
+                        {
+                            "id": "1234567890",
+                            "question": {"id": "1", "title": "不应被猜测为回答"}
+                        },
+                        {
+                            "id": "2117416074111210639",
+                            "type": "answer",
+                            "question": {"id": "99", "title": "正常问题"},
+                            "author": {"fullname": "正常作者", "id": "u1"},
+                            "excerpt": "正常正文"
+                        }
+                    ]
+                }
+            """.trimIndent(),
+            hostApp = "com.zhihu.android",
+            timestamp = 1797630791798L
+        )
+        val records = DataProcessor.parseZhihuNextRender(raw, "https://api.zhihu.com/next-render")
+        assertEquals(1, records.size)
+        assertEquals("zhihu_answer_2117416074111210639", records.single().platformId)
+    }
 }
