@@ -18,5 +18,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "web-recorder"
 include(":app")
+include(":backup-drop")
 
 
