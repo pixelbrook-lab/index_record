@@ -3,7 +3,7 @@
   <h1>小茵记录 · Index Record</h1>
   <p>
     <a href="https://github.com/pixelbrook-lab/index_record/releases/latest"><img alt="Android 版本" src="https://img.shields.io/github/v/release/pixelbrook-lab/index_record?label=Android"></a>
-    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.3.0"><img alt="NAS 1.3.0" src="https://img.shields.io/badge/NAS-1.3.0-2496ED"></a>
+    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.4.0"><img alt="NAS 1.4.0" src="https://img.shields.io/badge/NAS-1.4.0-2496ED"></a>
     <a href="https://github.com/pixelbrook-lab/index_record/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/pixelbrook-lab/index_record/total"></a>
     <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/github/license/pixelbrook-lab/index_record"></a>
     <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
@@ -15,13 +15,24 @@
 
 本分支基于 [zimya/index_record](https://github.com/zimya/index_record)，增加了小红书和 Stage1st 适配、知乎回答分享、息屏索引和 HyperOS 离线队列补传。另附一套可选的 [NAS 服务](nas-companion/README.md)，用 Docker Compose 部署，提供原图归档、远程检索和 Web 阅览室。手机端可以独立使用。
 
-**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.3.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.3.0) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
+**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.4.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.4.0) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
 
 ## 安装 Android 模块
 
 1. Android 客户端和模块共用一个 APK，要求 Android 8.0 或以上版本。64 位 ARM 设备选 `arm64-v8a`，不确定架构时选 `universal`。从其他发行版迁移前请先备份，签名不同的 APK 无法直接覆盖安装。
 2. 安装后，在支持 LibXposed API 102 的框架中启用「小茵记录」，例如 LSPosed Next 或 JingMatrix Vector。只勾选需要记录的应用。
 3. 完全退出并重新打开勾选的应用。浏览内容后，打开小茵查看收录结果。更新模块后也需要重启对应应用。
+
+## 手机与 NAS 联合搜索
+
+从 0.14.0 起，输入关键词后，小茵先查手机上保留的记录，同时向已配对的 NAS 查询。正文、图片文字、语义和画面匹配分阶段返回。刚保存但尚未同步的帖子仍能参与搜索，NAS 返回空列表不会清掉手机命中。更换关键词时会取消上一轮网络请求。
+
+- **结果**　点「按讨论」归并同一主题下的命中，展开后可打开对应回答、评论或楼层。点「逐条」恢复列表。无可靠关联的记录保留原有入口。
+- **筛选**　可限定平台、类型、作者、时间及是否有图。平台和类型来自本机与已连接的资料库。作者支持昵称关键词或完整作者 ID。
+- **只搜本机**　搜索页顶端的开关只控制检索，开启后不向 NAS 发送搜索词。自动同步使用独立设置。只在 NAS 保存的内容需要联网才能取回。
+- **连接异常**　网络超时或 NAS 繁忙时会保留可用结果并给出重试入口。授权失效时请检查配对信息。图片和语义能力取决于当前设备或 NAS 的模型及索引状态。
+
+新版本保留未上传的本机记录，并针对近期尚未完成全文索引的条目做小范围补查。搜索结果按平台与原始内容编号去重，不拼接两套数据库的自增编号。
 
 ## 讨论导航
 
@@ -111,11 +122,12 @@
 
 ### 手机与 NAS 如何同步
 
-配对后，手机按设置增量上传记录和快照。可以同时填写局域网地址和外网 HTTPS 地址。切换网络时客户端重新探测可用地址，拒绝公网明文 HTTP 和降级重定向。打开远程搜索后，小茵优先查 NAS，服务不可用时可查手机上仍保留的记录。
+配对后，手机按设置上传新增和更新的记录、快照。可同时填写局域网地址和外网 HTTPS 地址，切换网络时重新探测。自动上传可限制为仅 Wi-Fi 或仅充电，这两项不限制主动搜索。手动「立即补传待办」会使用当前网络。
 
-- **断点补传**　应用启动、网络恢复或接通电源时，客户端按 Wi-Fi 和充电条件检查待传项目。未确认的记录留在手机。「设置 → NAS 伴生协同」显示同步进度、原图和索引队列、磁盘余量。
-- **原图直传**　NAS 无法下载需要登录的附件时，可以开启「手机端旁路直传原图至 NAS」。模块从宿主已加载的图片中筛选原图，先批量查询 NAS 是否已有文件，再上传缺少的图片。直传不附带宿主的登录 Cookie。尚未关联帖子的图片暂不参与 OCR 和视觉索引。
-- **清理手机存储**　客户端先调用 `/api/v1/sync/verify-content`，分批核对正文、版本和快照摘要，再在本地事务中复查。NAS 缺少记录、版本不符或核验失败都会中止清理。此功能需要 Android 0.12.1 和 NAS 1.0.1 或更高版本。
+- **后台补传**　手机分别登记正文和快照的待传项目，按服务器逐项回执更新进度。应用启动、恢复网络或接通电源时会尝试补传。Android 系统任务为进程回收和设备重启提供后续执行机会，实际时间受系统调度、电量和厂商后台限制影响。强行停止过应用时，请先重新打开。
+- **核对资料库**　在「设置 → NAS 伴生协同」查看正文、快照、图片和模型队列。首次从旧版升级会核对已有同步进度。内外网访问同一份资料库时继续使用原来的确认记录。若更换资料库或恢复到较早状态，会暂停上传和清理。点「核对差异」查看缺项，确认目标后按原条件继续，也可手动补传。只能补回手机仍保留的资料。
+- **原图直传**　按需开启「手机端旁路直传原图至 NAS」。手机从宿主已加载的图片中筛选原图，先查询 NAS 是否已有文件，再上传缺少的图片。直传不附带宿主的登录 Cookie。图片使用独立的暂存空间和上传条件。
+- **清理手机存储**　0.14.0 的冷数据清理需要 NAS 1.4.0 或更高版本。客户端先核对资料库身份和内容摘要，再在本地事务中复查。内容缺失、版本不符或核验失败时保留本机数据。
 
 ### Web 阅览室
 
