@@ -62,7 +62,8 @@ internal data class NasDashboardState(
     val countsReliable: Boolean = true,
     val remoteStatus: NasRemoteStatus? = null,
     val lastCheckedAt: Long = 0L,
-    val probeError: String? = null
+    val probeError: String? = null,
+    val archiveCondition: ArchiveCondition = ArchiveCondition.UNKNOWN
 )
 
 internal data class NasPruneResult(
@@ -136,6 +137,10 @@ internal object NasSyncManager {
     internal var apiClient: NasApiClient = NasApiClient(resolver)
         private set
 
+    internal lateinit var archives: NasArchiveWorkflow
+        private set
+    private val archiveProbeMutex = Mutex()
+
     private val _syncStatus = MutableStateFlow(NasSyncStatus())
     val syncStatus: StateFlow<NasSyncStatus> = _syncStatus.asStateFlow()
 
@@ -189,7 +194,30 @@ internal object NasSyncManager {
         appContext = ctx
         NasSettings.init(ctx)
         resolver = NasEndpointResolver(isWifiProvider = { isWifiConnected(ctx) })
-        apiClient = NasApiClient(resolver)
+        val binding = NasArchiveBinding(File(ctx.filesDir, "nas_archive_binding.json")) {
+            NasDetailFallback.clearCache()
+            NasSearchAccess.invalidate()
+        }
+        apiClient = NasApiClient(resolver, binding = binding)
+        archives = NasArchiveWorkflow(binding, apiClient)
+        NasSearchAccess.allowed = binding::allowsRead
+        NasSearchAccess.header = binding::readId
+        scope.launch {
+            var formerlyReady = false
+            binding.state.collect { state ->
+                _dashboardState.update { dashboard ->
+                    val latest = dashboard.remoteStatus
+                    val updated = if (latest != null && state.canWrite && state.remote != null) latest.copy(
+                        recordsCount = state.remote.records.toInt(), snapshotsCount = state.remote.snapshots.toInt(),
+                        archive = state.remote
+                    ) else latest
+                    dashboard.copy(archiveCondition = state.condition, remoteStatus = updated)
+                }
+                if (state.condition == ArchiveCondition.RECHECK) probeArchiveAsync()
+                if (state.canWrite && !formerlyReady) NasMediaRelayManager.kickUpload()
+                formerlyReady = state.canWrite
+            }
+        }
         val store = NasSyncStateStore(
             File(ctx.filesDir, "nas_sync_cursor.json"),
             NasOutbox(File(ctx.filesDir, "nas_sync_outbox.sqlite"))
@@ -221,6 +249,7 @@ internal object NasSyncManager {
                 ackedRecordCount = loaded.ackedRecords.size
             )
             loadDeferred.complete(loaded)
+            probeArchiveAsync()
             val cfg = NasSettings.current()
             if (cfg.isConfigured) {
                 if (!canAutoSync(cfg)) refreshQueue(ObjectBox.store, store)
@@ -271,7 +300,79 @@ internal object NasSyncManager {
         lastKnownWifiState = isWifiConnected(context)
         resolver.invalidateCache()
         if (!networkAvailable) return
+        probeArchiveAsync()
         catchup.request()
+    }
+
+    private fun probeArchiveAsync() {
+        val cfg = NasSettings.current()
+        val ledger = stateStore ?: return
+        if (!cfg.isConfigured) return
+        scope.launch {
+            if (!archiveProbeMutex.tryLock()) return@launch
+            try {
+                val snapshot = awaitCursorLoaded(ledger)
+                if (ledger.corruptProtected || !cfg.sameArchiveConfig(NasSettings.current())) return@launch
+                archives.probe(cfg, snapshot)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep local reads available. The next network event or manual retry probes again.
+                _dashboardState.update { it.copy(lastCheckedAt = 0L) }
+            } finally {
+                archiveProbeMutex.unlock()
+            }
+        }
+    }
+
+    private suspend fun installArchivePlan(cfg: NasConfigSnapshot, plan: NasArchivePlan) {
+        check(cfg.sameArchiveConfig(NasSettings.current())) { "配对信息已经变化，请重新核对" }
+        val ledger = checkNotNull(stateStore)
+        archives.binding.rebind(cfg, plan.diff.target) {
+            ledger.replaceVerified(plan.confirmed)
+        }
+        NasMediaRelayManager.resetArchiveCache()
+        handleRebasedQueue()
+    }
+
+    private suspend fun handleRebasedQueue() {
+        try {
+            onArchiveRebased()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            reportQueueFailure()
+            throw e
+        }
+    }
+
+    fun checkArchiveAsync() = reviewArchive(null)
+    fun confirmArchiveAsync(diff: NasArchiveDiff) = reviewArchive(diff)
+
+    private fun reviewArchive(confirm: NasArchiveDiff?) {
+        val cfg = NasSettings.current()
+        val ledger = stateStore ?: return
+        if (!cfg.isConfigured || archives.review.value.running) return
+        scope.launch {
+            syncMutex.withLock {
+                if (!cfg.sameArchiveConfig(NasSettings.current())) return@withLock
+                try {
+                    awaitCursorLoaded(ledger)
+                    if (confirm == null) {
+                        archives.compare(cfg, ledger, ObjectBox.store, automatic = false,
+                            stillAllowed = { checkRun(cfg, manual = true) },
+                            install = { installArchivePlan(cfg, it) })
+                    } else {
+                        archives.confirm(cfg, confirm) { installArchivePlan(cfg, it) }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _syncStatus.update { it.copy(lastError = e.message ?: "核对失败，已保留手机数据") }
+                }
+            }
+            refreshDashboardStatus(force = true)
+        }
     }
 
     private fun requestDrain() {
@@ -343,7 +444,13 @@ internal object NasSyncManager {
     fun onConfigChanged() {
         resolver.invalidateCache()
         NasDetailFallback.clearCache()
-        _dashboardState.update { it.copy(lastCheckedAt = 0L, probeError = null) }
+        val cfg = NasSettings.current()
+        if (!archives.binding.isFor(cfg)) {
+            archives.reset()
+            _dashboardState.update { it.copy(archiveCondition = ArchiveCondition.UNKNOWN, remoteStatus = null,
+                online = false, lastCheckedAt = 0L, probeError = null) }
+        } else _dashboardState.update { it.copy(lastCheckedAt = 0L, probeError = null) }
+        probeArchiveAsync()
         scope.launch {
             appContext?.let { NasSyncJobs.request(it, NasSyncJobs.PERIODIC) }
             val ledger = stateStore
@@ -407,10 +514,19 @@ internal object NasSyncManager {
         }
         try {
             stateStore?.let { refreshQueue(store, it) }
-            val remote = runCatching { apiClient.fetchSyncStatus(cfg, forceRefresh = force) }
+            val remote = runCatching {
+                val revision = archives.binding.revision
+                val response = apiClient.fetchSyncStatus(cfg, forceRefresh = force)
+                val ledger = checkNotNull(stateStore)
+                val cursor = awaitCursorLoaded(ledger)
+                check(!ledger.corruptProtected) { "同步账本损坏，已保留手机数据" }
+                archives.observe(cfg, response.archive ?: response.asLegacy(cfg), cursor, revision)
+                response
+            }
             remote.exceptionOrNull()?.let { if (it is CancellationException) throw it }
             if (cfg == NasSettings.current()) _dashboardState.update {
                 it.copy(loading = false, online = remote.isSuccess,
+                    archiveCondition = archives.binding.state.value.condition,
                     remoteStatus = remote.getOrNull() ?: it.remoteStatus,
                     lastCheckedAt = System.currentTimeMillis(),
                     probeError = remote.exceptionOrNull()?.let { error -> error.message ?: error.javaClass.simpleName })
@@ -491,6 +607,10 @@ internal object NasSyncManager {
     ): String {
         if (!cfg.enabled) return defaultDesc
         if (!cfg.isConfigured) return "已开启 · 待完成地址与令牌配置"
+        val archive = dashboard.archiveCondition
+        if (archive !in setOf(ArchiveCondition.UNKNOWN, ArchiveCondition.READY, ArchiveCondition.LEGACY)) {
+            return archive.message
+        }
         if (sync.syncing) {
             val total = dashboard.localTotalRecords
             return if (total > 0L) {
@@ -508,8 +628,12 @@ internal object NasSyncManager {
             if (dashboard.pendingLocalSnapshots > 0L) {
                 return "在线 · 待传 $pending 条记录、${dashboard.pendingLocalSnapshots} 份快照"
             }
+            if (remote.recordsCount.toLong() < (dashboard.localTotalRecords - pending).coerceAtLeast(0L))
+                return "资料库记录数量异常，请核对差异"
+            if (archive == ArchiveCondition.LEGACY) return "旧版 NAS · 待传 $pending 条，资料库身份未核验"
+            if (archive == ArchiveCondition.UNKNOWN) return "正在确认资料库身份"
             return if (pending == 0L) {
-                "在线 · 已全部同步（NAS ${remote.recordsCount} 条）$shadowTag"
+                "在线 · 正文和快照已确认（NAS ${remote.recordsCount} 条）$shadowTag"
             } else {
                 "在线 · 剩余 $pending 条待同步$shadowTag"
             }
@@ -601,6 +725,9 @@ internal object NasSyncManager {
         _syncStatus.update { it.copy(syncing = true, lastBatchSummary = "正在处理待传记录和快照…", lastError = null) }
         val result = runCatching {
             awaitCursorLoaded(ledger)
+            archives.beforeSync(cfg, ledger, store,
+                stillAllowed = { checkRun(cfg, forceBypassConditions) },
+                install = { installArchivePlan(cfg, it) })
             val device = Build.MODEL?.takeIf { it.isNotBlank() } ?: "android"
             var reportedAt = 0L
             NasOutboxSync(store, ledger).sync(forceBypassConditions, progress = { progress, updated ->
@@ -630,6 +757,7 @@ internal object NasSyncManager {
         runCatching {
             val delay = when {
                 error == null || error is NasSyncPaused || error is CancellationException -> 0L
+                error is NasArchiveHoldException -> 0L
                 isNasClientError(error) || ledger.corruptProtected -> 60 * 60_000L
                 error is NasPartialSyncException -> 5 * 60_000L
                 else -> 60_000L
@@ -832,7 +960,16 @@ internal object NasSyncManager {
         val cfg = NasSettings.current()
         val cursorStore = stateStore ?: return@withLock NasPruneResult(0, "同步状态未初始化")
         val cursor = awaitCursorLoaded(cursorStore)
+        if (!cfg.isConfigured || cursorStore.corruptProtected) return@withLock NasPruneResult(0, "同步状态未就绪")
+        try {
+            archives.probe(cfg, cursor, force = true)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return@withLock NasPruneResult(0, "资料库身份暂时无法确认，已保留本地内容")
+        }
         fun stillAllowed(): Boolean {
+            if (!archives.binding.canPrune(cfg)) return false
             if (NasSettings.current() != cfg || cursorStore.peekCached() !== cursor) return false
             if (!automatic) return cfg.isConfigured
             val ctx = appContext ?: return false
@@ -873,6 +1010,7 @@ internal object NasSyncManager {
             probeCapabilities = {
                 check(mayDelete()) { "清理条件已改变" }
                 apiClient.fetchCapabilities(it, forceRefresh = true).also { caps ->
+                    check(caps.archive?.id == archives.binding.requireWrite(cfg).id) { "目标资料库已变化，已中止清理" }
                     check(caps.contentVerification == 1) { "请先升级 NAS 容器以支持正文及快照核验" }
                 }
             },

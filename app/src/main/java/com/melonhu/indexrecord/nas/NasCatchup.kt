@@ -51,4 +51,4 @@ internal class NasCatchup(
 }
 
 internal fun isNasClientError(error: Throwable): Boolean =
-    listOf(400, 401, 403, 404, 413, 422).any { error.message.orEmpty().contains("HTTP $it") }
+    error is NasArchiveHoldException || listOf(400, 401, 403, 404, 409, 413, 422).any { error.message.orEmpty().contains("HTTP $it") }

@@ -41,7 +41,9 @@ internal data class NasCapabilities(
     val baseUrl: String,
     val latencyMs: Long,
     val contentVerification: Int = 0,
-    val discussionTopology: Int = 0
+    val discussionTopology: Int = 0,
+    val archive: NasArchiveIdentity? = null,
+    val verifyBatchLimit: Int = NasArchiveIntegrity.BATCH_LIMIT
 )
 
 internal data class NasPushResponse(
@@ -52,7 +54,10 @@ internal data class NasPushResponse(
     val ackedSnapshotKeys: List<String>,
     val serverTime: Long,
     val recordsRejected: List<Int> = emptyList(),
-    val snapshotsRejected: List<Int> = emptyList()
+    val snapshotsRejected: List<Int> = emptyList(),
+    val archive: NasArchiveIdentity? = null,
+    val snapshotsReceived: Int? = null,
+    val snapshotsSkipped: Int = 0
 )
 
 internal data class NasVerifyResponse(
@@ -71,6 +76,16 @@ internal sealed interface NasDetailFetchResult {
     data class Found(val detail: NasRemoteDetail) : NasDetailFetchResult
     data object NotFound : NasDetailFetchResult
     data class Error(val message: String, val cause: Throwable? = null) : NasDetailFetchResult
+}
+
+internal data class NasBatchReceipt(
+    val received: Int, val snapshots: Int?, val added: Int, val skipped: Int?, val rejected: Int?
+) {
+    fun summary(): String = when (snapshots) {
+        null -> "收到 $received 条记录，新增 $added 份快照。旧版未记录快照接收量。"
+        0 -> "收到 $received 条记录。这一批未携带快照。"
+        else -> "收到 $received 条记录和 $snapshots 份快照。快照新增 $added 份，已有 ${skipped ?: 0} 份，拒收 ${rejected ?: 0} 份。"
+    }
 }
 
 internal data class NasRemoteStatus(
@@ -111,7 +126,9 @@ internal data class NasRemoteStatus(
     val route: NasResolvedEndpoint.Route,
     val baseUrl: String,
     val latencyMs: Long,
-    val mediaFailureSummary: String = ""
+    val mediaFailureSummary: String = "",
+    val receipt: NasBatchReceipt? = null,
+    val archive: NasArchiveIdentity? = null
 ) {
     val totalFailedCount: Int
         get() = mediaFailed + ocrFailed + vectorFailed
@@ -168,9 +185,40 @@ internal class NasApiClient(
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .callTimeout(25, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val binding: NasArchiveBinding? = null
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    fun fetchArchiveIdentity(config: NasConfigSnapshot, forceRefresh: Boolean = false): NasArchiveIdentity {
+        val endpoint = resolver.resolve(config, forceRefresh = forceRefresh)
+            ?: throw IOException("暂时无法连接资料库")
+        val request = Request.Builder().url(endpoint.baseUrl + "/api/v1/sync/identity")
+            .header("Authorization", "Bearer " + config.bearerToken).build()
+        searchClient.newCall(request).execute().use { resp ->
+            if (resp.code != 404 && resp.code != 405) {
+                if (!resp.isSuccessful) throw IOException("核对资料库失败 (HTTP " + resp.code + ")")
+                val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                return NasArchiveIdentity.parse(obj) ?: throw IOException("无法确认资料库身份")
+            }
+        }
+        // Do not mistake a proxy's 404 or an unauthenticated error page for an old server.
+        val status = fetchSyncStatus(config)
+        return status.archive ?: status.asLegacy(config)
+    }
+
+    private fun Request.Builder.guard(mark: NasArchiveIdentity?) = apply {
+        if (mark != null && !mark.legacy) {
+            header("X-Archive-Id", mark.id)
+            header("X-Archive-Min-Generation", mark.generation.toString())
+        }
+    }
+
+    private fun checkBoundary(cfg: NasConfigSnapshot, code: Int) {
+        if (code != 409) return
+        binding?.rejected(cfg)
+        throw NasArchiveHoldException(ArchiveCondition.RECHECK.message)
+    }
 
     fun fetchCapabilities(config: NasConfigSnapshot, forceRefresh: Boolean = true): NasCapabilities {
         val endpoint = resolver.resolve(config, forceRefresh = forceRefresh)
@@ -201,6 +249,8 @@ internal class NasApiClient(
                 vectorReady = obj.boolOrDefault("vectorReady", false),
                 contentVerification = obj.intOrDefault("contentVerification", 0),
                 discussionTopology = obj.intOrDefault("discussionTopology", 0),
+                archive = NasArchiveIdentity.parse(obj),
+                verifyBatchLimit = obj.intOrDefault("verifyBatchLimit", 200).coerceIn(1, 1000),
                 route = endpoint.route,
                 baseUrl = endpoint.baseUrl,
                 latencyMs = latency
@@ -231,7 +281,7 @@ internal class NasApiClient(
         val endpoint = resolver.resolve(config, forceRefresh = true)
             ?: throw IOException("NAS 地址不可用")
         val payload = JsonObject().apply { addProperty("queue", queue) }
-        val req = Request.Builder()
+        val req = Request.Builder().guard(binding?.requireWrite(config))
             .url("${endpoint.baseUrl}/api/v1/sync/retry-failed")
             .header("Authorization", "Bearer ${config.bearerToken}")
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -257,6 +307,7 @@ internal class NasApiClient(
         snapshots: List<ExportSnapshot>,
         deviceName: String = "android"
     ): NasPushResponse {
+        val expected = binding?.requireWrite(config)
         val endpoint = resolver.resolve(config)
             ?: throw IOException("NAS 地址不可用")
         val gzBytes = buildGzipPushPayload(records, snapshots, deviceName)
@@ -265,15 +316,21 @@ internal class NasApiClient(
             .header("Authorization", "Bearer ${config.bearerToken}")
             .header("Content-Encoding", "gzip")
             .header("X-Device-Name", deviceName)
+            .guard(expected)
             .post(gzBytes.toRequestBody(jsonMediaType))
             .build()
 
         syncClient.newCall(req).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
+            checkBoundary(config, resp.code)
             if (!resp.isSuccessful) {
                 throw IOException("NAS 同步推送失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
-            return parsePushResponse(bodyStr)
+            val answer = parsePushResponse(bodyStr)
+            if (expected != null) binding?.acceptPush(config, expected, answer.archive)
+            if (answer.snapshotsReceived != null && answer.snapshotsReceived != snapshots.size)
+                throw IOException("快照批次计数不一致，等待重新核对")
+            return answer
         }
     }
 
@@ -306,9 +363,12 @@ internal class NasApiClient(
     fun fetchContentDigests(
         config: NasConfigSnapshot,
         identities: List<Pair<String, String>> = emptyList(),
-        snapshotKeys: List<String> = emptyList()
+        snapshotKeys: List<String> = emptyList(),
+        target: NasArchiveIdentity? = null
     ): List<String?> {
-        require(identities.size + snapshotKeys.size in 1..NasArchiveIntegrity.BATCH_LIMIT)
+        val expected = target ?: binding?.requireWrite(config)
+        val limit = if (expected != null && !expected.legacy) 1000 else NasArchiveIntegrity.BATCH_LIMIT
+        require(identities.size + snapshotKeys.size in 1..limit)
         val endpoint = resolver.resolve(config) ?: throw IOException("无法连接 NAS 核对内容")
         val body = JsonObject().apply {
             add("identities", JsonArray().apply {
@@ -321,10 +381,12 @@ internal class NasApiClient(
         }
         val req = Request.Builder()
             .url("${endpoint.baseUrl}/api/v1/sync/verify-content")
+            .guard(expected)
             .header("Authorization", "Bearer ${config.bearerToken}")
             .post(body.toString().toRequestBody(jsonMediaType))
             .build()
         syncClient.newCall(req).execute().use { resp ->
+            checkBoundary(config, resp.code)
             if (!resp.isSuccessful) throw IOException("NAS 内容核验失败 (HTTP ${resp.code})")
             val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
             check(obj.boolOrDefault("ok", false) && obj.intOrDefault("version", 0) == 1)
@@ -350,7 +412,7 @@ internal class NasApiClient(
                 }
             })
         }
-        val req = Request.Builder()
+        val req = Request.Builder().guard(binding?.requireWrite(config))
             .url("${endpoint.baseUrl}/api/v1/sync/verify")
             .header("Authorization", "Bearer ${config.bearerToken}")
             .post(body.toString().toRequestBody(jsonMediaType))
@@ -435,9 +497,14 @@ internal class NasApiClient(
     ): NasDetailFetchResult {
         val endpoint = resolver.resolve(config)
             ?: return NasDetailFetchResult.Error("NAS 地址未配置或不可用")
+        val targetArchive = try {
+            binding?.requireRead(config)
+        } catch (e: NasArchiveHoldException) {
+            return NasDetailFetchResult.Error(e.message.orEmpty(), e)
+        }
         val pEnc = URLEncoder.encode(platform, "UTF-8")
         val idEnc = URLEncoder.encode(platformId, "UTF-8")
-        val req = Request.Builder()
+        val req = Request.Builder().guard(targetArchive)
             .url("${endpoint.baseUrl}/api/v1/records/by-identity?platform=$pEnc&platform_id=$idEnc")
             .header("Authorization", "Bearer ${config.bearerToken}")
             .get()
@@ -445,6 +512,9 @@ internal class NasApiClient(
 
         return try {
             detailClient.newCall(req).execute().use { resp ->
+                checkBoundary(config, resp.code)
+                if (targetArchive != null && binding?.requireRead(config)?.id != targetArchive.id)
+                    throw NasArchiveHoldException("资料库已变更")
                 if (resp.code == 404) return NasDetailFetchResult.NotFound
                 val bodyStr = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
@@ -476,11 +546,15 @@ internal class NasApiClient(
         page: Int
     ): DiscussionPage? {
         val endpoint = resolver.resolve(config) ?: throw IOException("NAS 地址不可用")
-        val request = Request.Builder()
+        val expected = binding?.requireRead(config)
+        val request = Request.Builder().guard(expected)
             .url(discussionUrl(endpoint.baseUrl, target, filter, page))
             .header("Authorization", "Bearer ${config.bearerToken}")
             .build()
         return detailClient.newCall(request).execute().use { response ->
+            checkBoundary(config, response.code)
+            if (expected != null && binding?.requireRead(config)?.id != expected.id)
+                throw NasArchiveHoldException("资料库已变更")
             if (response.code == 404) return null
             if (!response.isSuccessful) throw IOException("讨论目录返回 HTTP ${response.code}")
             parseDiscussionPage(response.body?.string().orEmpty(), target, page)
@@ -491,6 +565,7 @@ internal class NasApiClient(
 
     fun checkMediaExists(config: NasConfigSnapshot, urls: List<String>): Set<String> {
         if (urls.isEmpty()) return emptySet()
+        val mark = binding?.requireWrite(config)
         val endpoint = resolver.resolve(config)
             ?: throw IOException("NAS 地址不可用")
         val arr = JsonArray()
@@ -498,10 +573,12 @@ internal class NasApiClient(
         val payload = JsonObject().apply { add("urls", arr) }
         val req = Request.Builder()
             .url("${endpoint.baseUrl}/api/v1/media/exists")
+            .guard(mark)
             .header("Authorization", "Bearer ${config.bearerToken}")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
         mediaRelayClient.newCall(req).execute().use { resp ->
+            checkBoundary(config, resp.code)
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
                 throw IOException("NAS 媒体去重预检失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
@@ -517,6 +594,7 @@ internal class NasApiClient(
         file: File,
         contentType: String
     ): NasMediaUploadResult {
+        val mark = binding?.requireWrite(config)
         val endpoint = resolver.resolve(config)
             ?: throw IOException("NAS 地址不可用")
         val encodedUrl = URLEncoder.encode(imageUrl, "UTF-8")
@@ -527,10 +605,12 @@ internal class NasApiClient(
             ?: "application/octet-stream".toMediaType()
         val req = Request.Builder()
             .url("${endpoint.baseUrl}/api/v1/media/upload?url=$encodedUrl")
+            .guard(mark)
             .header("Authorization", "Bearer ${config.bearerToken}")
             .post(file.asRequestBody(safeMediaType))
             .build()
         mediaRelayClient.newCall(req).execute().use { resp ->
+            checkBoundary(config, resp.code)
             val bodyStr = resp.body?.string().orEmpty()
             if (resp.isSuccessful) {
                 val obj = runCatching { JsonParser.parseString(bodyStr).asJsonObject }.getOrNull()
@@ -564,7 +644,10 @@ internal class NasApiClient(
                 ackedSnapshotKeys = obj.stringList("ackedSnapshotKeys"),
                 serverTime = obj.longOrDefault("serverTime", System.currentTimeMillis()),
                 recordsRejected = obj.rejectedIndices("recordsRejected"),
-                snapshotsRejected = obj.rejectedIndices("snapshotsRejected")
+                snapshotsRejected = obj.rejectedIndices("snapshotsRejected"),
+                archive = NasArchiveIdentity.parse(obj),
+                snapshotsReceived = if (obj.has("snapshotsReceived")) obj.intOrDefault("snapshotsReceived", -1) else null,
+                snapshotsSkipped = obj.intOrDefault("snapshotsSkipped", 0)
             )
         }
 
@@ -582,6 +665,12 @@ internal class NasApiClient(
             return NasRemoteStatus(
                 version = obj.stringOrEmpty("version"),
                 uptimeSeconds = obj.longOrDefault("uptimeSeconds", 0L),
+                archive = NasArchiveIdentity.parse(obj),
+                receipt = obj.get("lastBatch")?.takeIf { it.isJsonObject }?.asJsonObject?.let { b ->
+                    fun count(k: String) = b.get(k)?.takeIf { it.isJsonPrimitive }?.asInt
+                    NasBatchReceipt(count("records_received") ?: 0, count("snapshots_received"),
+                        count("snapshots_inserted") ?: 0, count("snapshots_skipped"), count("snapshots_rejected"))
+                },
                 overallStatus = obj.stringOrEmpty("overallStatus").ifBlank { "ok" },
                 recordsCount = obj.intOrDefault("recordsCount", 0),
                 snapshotsCount = obj.intOrDefault("snapshotsCount", 0),
