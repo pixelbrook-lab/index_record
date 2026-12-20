@@ -268,35 +268,48 @@ def inspect_and_make_thumbnail(
                 if ext not in ALLOWED_MEDIA_EXTS:
                     ext, mime = "jpg", "image/jpeg"
 
-                # Transpose EXIF orientation BEFORE mode conversion (convert() strips EXIF metadata)
-                transposed = ImageOps.exif_transpose(img)
-                width, height = transposed.size
                 final_orig = raw_bytes
-                need_reencode = fmt in ("HEIF", "HEIC", "AVIF")
+                oversized = width * height > max_pixels
+                if fmt == "JPEG" and not oversized:
+                    # Record the full oriented size BEFORE libjpeg reduces the decode.
+                    # draft() affects the thumbnail only, never the original bytes.
+                    if img.getexif().get(274) in (5, 6, 7, 8):
+                        width, height = height, width
+                    # libjpeg chooses the coarsest reduction satisfying *both* axes.
+                    # A square request would miss all reduction for narrow screenshots.
+                    ratio = min(1.0, thumb_max_side / max(img.size))
+                    img.draft("RGB", tuple(max(1, round(px * ratio)) for px in img.size))
+                    ImageOps.exif_transpose(img, in_place=True)
+                else:
+                    ImageOps.exif_transpose(img, in_place=True)
+                    width, height = img.size
 
-                if width * height > max_pixels:
+                # Start with one owner. Release superseded full-size pixel buffers immediately.
+                frame = img
+                if oversized:
                     scale = math.sqrt((max_pixels * 0.98) / float(width * height))
-                    new_w = max(1, int(width * scale))
-                    new_h = max(1, int(height * scale))
-                    transposed = transposed.resize((new_w, new_h), Image.Resampling.LANCZOS)
-                    width, height = transposed.size
-                    need_reencode = True
+                    width, height = max(1, int(width * scale)), max(1, int(height * scale))
+                    frame = img.resize((width, height), Image.Resampling.LANCZOS)
+                    img.close()
 
-                if need_reencode:
-                    if transposed.mode == "RGBA" and fmt == "PNG":
-                        orig_buf = io.BytesIO()
-                        transposed.save(orig_buf, format="PNG", optimize=True)
-                        final_orig = orig_buf.getvalue()
+                if oversized or fmt in ("HEIF", "HEIC", "AVIF"):
+                    orig_buf = io.BytesIO()
+                    if frame.mode == "RGBA" and fmt == "PNG":
+                        frame.save(orig_buf, format="PNG", optimize=True)
                         ext, mime = "png", "image/png"
                     else:
-                        rgb_full = transposed.convert("RGB")
-                        orig_buf = io.BytesIO()
-                        rgb_full.save(orig_buf, format="JPEG", quality=92, optimize=True)
-                        final_orig = orig_buf.getvalue()
+                        if frame.mode != "RGB":
+                            rgb = frame.convert("RGB")
+                            frame.close()
+                            frame = rgb
+                        frame.save(orig_buf, format="JPEG", quality=92, optimize=True)
                         ext, mime = "jpg", "image/jpeg"
+                    final_orig = orig_buf.getvalue()
 
-                frame = transposed.convert("RGB") if transposed.mode not in ("RGB", "RGBA") else transposed.copy()
+                # thumbnail() mutates the working image after the original is finalized.
                 frame.thumbnail((thumb_max_side, thumb_max_side), Image.Resampling.LANCZOS)
+                if frame.mode not in ("RGB", "RGBA"):
+                    frame = frame.convert("RGB")
                 thumb_buf = io.BytesIO()
                 frame.save(thumb_buf, format="WEBP", quality=82, method=4)
                 return ext, mime, int(width), int(height), final_orig, thumb_buf.getvalue()

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from app.config import DataPaths
 from app.db.archive_db import ArchiveDB
@@ -19,6 +19,26 @@ from app.search.embedder import trim_process_memory
 from app.security import safe_media_path
 
 logger = logging.getLogger("index_record_nas.ocr_worker")
+
+
+def _ocr_input(image_path: Path) -> str | np.ndarray:
+    """Bound large inputs before colour conversion and return an owned BGR array."""
+    with Image.open(image_path) as img:
+        orientation = img.getexif().get(274, 1)
+        # Size constraints apply after EXIF rotation. Resize in the source axes
+        # first so a 90-degree rotation never needs a full-size second buffer.
+        bounds = (3072, 2048) if orientation in (5, 6, 7, 8) else (2048, 3072)
+        if img.width <= bounds[0] and img.height <= bounds[1] and orientation == 1:
+            return str(image_path)
+        if img.format == "JPEG":
+            ratio = min(1.0, bounds[0] / img.width, bounds[1] / img.height)
+            img.draft("RGB", tuple(max(1, round(px * ratio)) for px in img.size))
+        img.thumbnail(bounds, Image.Resampling.BILINEAR)
+        ImageOps.exif_transpose(img, in_place=True)
+        if img.mode == "RGB":
+            return np.asarray(img)[:, :, ::-1].copy()
+        with img.convert("RGB") as rgb:
+            return np.asarray(rgb)[:, :, ::-1].copy()
 
 
 class OcrWorker:
@@ -44,6 +64,7 @@ class OcrWorker:
         self._engine_error = ""
         self._last_used: float = 0.0
         self._processed_since_reset: int = 0
+        self._running = 0
         self._reset_every_n: int = max(30, int(os.environ.get("OCR_RESET_EVERY_N", "120") or "120"))
         self.on_alert = on_alert
 
@@ -101,7 +122,7 @@ class OcrWorker:
     def evict_idle(self, idle_seconds: float = 180.0) -> bool:
         """Release RapidOCR ONNX sessions after idle period to minimize standby RAM."""
         with self._engine_lock:
-            if self._engine is None:
+            if self._engine is None or self._running:
                 return False
             if self._last_used > 0.0 and (time.monotonic() - self._last_used) >= idle_seconds:
                 self._engine = None
@@ -115,36 +136,31 @@ class OcrWorker:
     def _run_sync(self, image_path: Path) -> str:
         if self._custom_runner is not None:
             return (self._custom_runner(image_path) or "").strip()
+        with self._engine_lock:
+            self._running += 1
+        try:
+            # Keep the engine, image buffers and results out of this frame when trimming.
+            return self._recognize(image_path)
+        finally:
+            should_recycle = False
+            with self._engine_lock:
+                self._running -= 1
+                if self._engine is not None:
+                    self._last_used = time.monotonic()
+                    self._processed_since_reset += 1
+                    if not self._running and self._processed_since_reset >= self._reset_every_n:
+                        self._engine = None
+                        self._processed_since_reset = 0
+                        should_recycle = True
+            if should_recycle:
+                trim_process_memory()
+                logger.info("Recycled RapidOCR engine after %d images to cap ONNX arena memory", self._reset_every_n)
+
+    def _recognize(self, image_path: Path) -> str:
         engine = self._ensure_engine_loaded()
         if not self._engine_available or engine is None:
             raise RuntimeError(self._engine_error or "RapidOCR 不可用")
-        # Cap oversized screenshots before OCR so a single 4000x12000 long image never starves CPU
-        ocr_input: Any = str(image_path)
-        try:
-            with Image.open(image_path) as im:
-                w, h = im.size
-                max_w, max_h = 2048, 3072
-                if w > max_w or h > max_h:
-                    scale = min(max_w / float(w), max_h / float(h))
-                    nw = max(1, int(w * scale))
-                    nh = max(1, int(h * scale))
-                    im = im.convert("RGB").resize((nw, nh), Image.Resampling.BILINEAR)
-                    # RapidOCR expects BGR ndarray (OpenCV convention)
-                    ocr_input = np.asarray(im)[:, :, ::-1].copy()
-        except Exception:
-            ocr_input = str(image_path)
-        result, _ = engine(ocr_input)
-        should_recycle = False
-        with self._engine_lock:
-            self._last_used = time.monotonic()
-            self._processed_since_reset += 1
-            if self._processed_since_reset >= self._reset_every_n:
-                self._engine = None
-                self._processed_since_reset = 0
-                should_recycle = True
-        if should_recycle:
-            trim_process_memory()
-            logger.info("Recycled RapidOCR engine after %d images to cap ONNX arena memory", self._reset_every_n)
+        result, _ = engine(_ocr_input(image_path))
         if not result:
             return ""
         lines: list[str] = []
