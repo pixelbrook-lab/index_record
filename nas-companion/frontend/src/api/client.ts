@@ -127,6 +127,9 @@ export interface LastSyncInfo {
   records_inserted?: number;
   records_merged?: number;
   snapshots_inserted?: number;
+  snapshots_received?: number | null;
+  snapshots_skipped?: number | null;
+  snapshots_rejected?: number | null;
   created_at?: number;
   [key: string]: unknown;
 }
@@ -136,7 +139,7 @@ export interface HealthReport {
   checks: { id: string; label: string; status: 'ok' | 'warn' | 'error' | 'idle'; detail: string }[];
   queues: {
     paused: { media: boolean; ocr: boolean; vector: boolean };
-    ingest: { records: number; snapshots: number; last_sync: LastSyncInfo | null };
+    ingest: { archive_id?: string; records: number; snapshots: number; last_sync: LastSyncInfo | null };
     media: { total: number; done: number; pending: number; failed: number; gone: number; bytes: number };
     ocr: { done: number; pending: number; failed: number };
     vector: {

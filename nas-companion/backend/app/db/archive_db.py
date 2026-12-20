@@ -1112,6 +1112,7 @@ class ArchiveDB:
                 "snapshots_received, snapshots_skipped, snapshots_rejected, created_at FROM sync_audit ORDER BY id DESC LIMIT 1"
             ).fetchone()
             return {
+                "archive_id": identity["archiveId"],
                 "records": rec_count,
                 "snapshots": snap_count,
                 "media": {

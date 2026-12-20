@@ -44,6 +44,14 @@ function formatProtocolSegment(lastSync: LastSyncInfo | null | undefined): strin
   return `协议 v${num}，`;
 }
 
+function snapshotReceipt(batch: LastSyncInfo): string {
+  const added = Number(batch.snapshots_inserted || 0);
+  if (batch.snapshots_received == null) return '新增 ' + added + ' 份快照，旧版未记录收到的份数';
+  if (batch.snapshots_received === 0) return '这批没有携带快照，快照可分批送达';
+  return '收到 ' + batch.snapshots_received + ' 份快照，新增 ' + added +
+    ' 份，已有 ' + Number(batch.snapshots_skipped || 0) + ' 份，拒收 ' + Number(batch.snapshots_rejected || 0) + ' 份';
+}
+
 export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, onDataImported }) => {
   const [tab, setTab] = useState<ControlTab>('models');
   const [settings, setSettings] = useState<Record<string, any> | null>(null);
@@ -1303,6 +1311,11 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
                   </div>
                 )}
 
+                {health?.queues.ingest.archive_id && (
+                  <p style={{ color: 'var(--ink-secondary)', fontSize: 13 }}>
+                    资料库标识 · <code>{health.queues.ingest.archive_id.slice(0, 8)}</code>
+                  </p>
+                )}
                 {health?.queues.ingest.last_sync && (
                   <div
                     style={{
@@ -1314,13 +1327,10 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
                       color: 'var(--ink-secondary)',
                     }}
                   >
-                    <strong>最近一次同步回执：</strong>
-                    设备「{String(health.queues.ingest.last_sync.device_name || '未知')}」于{' '}
-                    {formatTime(Number(health.queues.ingest.last_sync.created_at || 0))} 完成入库（
-                    {formatProtocolSegment(health.queues.ingest.last_sync)}新增{' '}
-                    {Number(health.queues.ingest.last_sync.records_inserted || 0)} 条，合并{' '}
-                    {Number(health.queues.ingest.last_sync.records_merged || 0)} 条，快照{' '}
-                    {Number(health.queues.ingest.last_sync.snapshots_inserted || 0)} 份）
+                    <strong>最近一批同步</strong>
+                    <div>{String(health.queues.ingest.last_sync.device_name || '未知设备')} · {formatTime(Number(health.queues.ingest.last_sync.created_at || 0))}</div>
+                    <div>{formatProtocolSegment(health.queues.ingest.last_sync)}收到 {Number(health.queues.ingest.last_sync.records_received || 0)} 条记录，新增 {Number(health.queues.ingest.last_sync.records_inserted || 0)} 条，合并 {Number(health.queues.ingest.last_sync.records_merged || 0)} 条</div>
+                    <div>{snapshotReceipt(health.queues.ingest.last_sync)}</div>
                   </div>
                 )}
               </div>

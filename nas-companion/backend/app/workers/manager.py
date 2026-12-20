@@ -518,6 +518,7 @@ class WorkerManager:
             "queues": {
                 "paused": dict(self._paused),
                 "ingest": {
+                    "archive_id": counts.get("archive_id", ""),
                     "records": counts["records"],
                     "snapshots": counts["snapshots"],
                     "last_sync": counts["last_sync"],
@@ -594,6 +595,7 @@ class WorkerManager:
             "overallStatus": overall,
             "recordsCount": int(counts["records"]),
             "snapshotsCount": int(counts["snapshots"]),
+            "lastBatch": last_sync,
             "lastSyncAt": int(last_sync["created_at"]) if isinstance(last_sync, dict) and last_sync.get("created_at") else 0,
             "lastSyncDevice": str(last_sync.get("device_name") or "") if isinstance(last_sync, dict) else "",
             "paused": dict(self._paused),
