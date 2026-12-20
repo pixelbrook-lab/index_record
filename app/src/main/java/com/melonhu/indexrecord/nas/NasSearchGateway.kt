@@ -1,159 +1,183 @@
 package com.melonhu.indexrecord.nas
 
-import android.util.Log
 import com.melonhu.indexrecord.ObjectBox
-import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.data.model.UniversalRecord_
 import com.melonhu.indexrecord.search.HybridSearchEngine
 import com.melonhu.indexrecord.search.HybridSearchOutput
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchMatchSource
-import io.objectbox.query.QueryBuilder.StringOrder
+import com.melonhu.indexrecord.search.SearchTokenizer
+import com.melonhu.indexrecord.search.mergeSearchHits
+import com.melonhu.indexrecord.search.withThreadContexts
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Thin search routing gateway sitting above HybridSearchEngine:
- * - Local mode: straight pass-through to local engine.
- * - NAS mode: calls NAS 4-way hybrid search with short 2.5s/5s timeout and publishes latency badge.
- * - Network failure/offline: silently degrades to local FTS5 exact search and publishes a gentle degraded badge.
- */
+internal enum class SearchIssue {
+    LIBRARY_CHANGED, PAIRING, BUSY, TIMEOUT, OFFLINE, REMOTE_ERROR, REMOTE_MODEL, LOCAL_ERROR
+}
+
+internal fun searchIssue(error: Throwable): SearchIssue = when (error) {
+    is SearchHttpFailure -> when (error.code) {
+        409 -> SearchIssue.LIBRARY_CHANGED
+        401, 403 -> SearchIssue.PAIRING
+        408, 504 -> SearchIssue.TIMEOUT
+        429, 502, 503 -> SearchIssue.BUSY
+        else -> SearchIssue.REMOTE_ERROR
+    }
+    is InterruptedIOException -> SearchIssue.TIMEOUT
+    is UnknownHostException, is ConnectException, is NoRouteToHostException -> SearchIssue.OFFLINE
+    else -> SearchIssue.REMOTE_ERROR
+}
+
+/** The notice belongs to this query; a previous HTTP callback cannot publish to a global badge. */
+internal data class SearchProgress(
+    val output: HybridSearchOutput,
+    val pending: Boolean,
+    val issue: SearchIssue? = null
+)
+
+internal typealias SearchProvider = suspend (String, SearchFilter, Int) -> HybridSearchOutput
+
 internal object NasSearchGateway {
-    private const val TAG = "NasSearchGateway"
     internal const val LOCAL_SEARCH_DEBOUNCE_MS = 180L
     internal const val REMOTE_SEARCH_DEBOUNCE_MS = 350L
+    private const val MODEL_SEARCH_DEBOUNCE_MS = 700L
+    private val exact = setOf(SearchMatchSource.TEXT_EXACT, SearchMatchSource.OCR_EXACT)
 
-    private val _lastSearchNotice = MutableStateFlow<String?>(null)
-    val lastSearchNotice: StateFlow<String?> = _lastSearchNotice.asStateFlow()
-
-    private val _lastSearchDegraded = MutableStateFlow(false)
-    val lastSearchDegraded: StateFlow<Boolean> = _lastSearchDegraded.asStateFlow()
-
-    /**
-     * Adaptive search input debounce:
-     * - Local search keeps 180ms for instant feel.
-     * - NAS remote search raises debounce to 350ms to cut redundant HTTP requests while typing.
-     */
-    internal fun searchDebounceMillis(config: NasConfigSnapshot = NasSettings.current()): Long =
-        if (config.isConfigured && config.remoteSearchEnabled) REMOTE_SEARCH_DEBOUNCE_MS else LOCAL_SEARCH_DEBOUNCE_MS
-
-    fun clearNotice() {
-        _lastSearchNotice.value = null
-        _lastSearchDegraded.value = false
-    }
-
-    suspend fun search(
-        query: String,
-        filter: SearchFilter,
-        limit: Int,
-        localEngineProvider: suspend () -> HybridSearchEngine?
-    ): HybridSearchOutput {
-        val cfg = NasSettings.current()
-        return searchWithProvidersDetailed(
-            query = query,
-            filter = filter,
-            limit = limit,
-            config = cfg,
-            remoteSearch = { q, f, lim ->
-                withContext(Dispatchers.IO) {
-                    NasSyncManager.apiClient.searchDetailed(
-                        config = cfg,
-                        query = q,
-                        filter = f,
-                        limit = lim,
-                        localIdResolver = ::findLocalRecordId
-                    )
-                }
-            },
-            localSearch = { q, f, lim ->
-                localEngineProvider()?.search(q, filter = f, limit = lim)
-                    ?: HybridSearchOutput(query = q.trim(), highlightTerms = emptyList(), results = emptyList(), usedVectorSearch = false)
-            }
-        )
-    }
-
-    internal suspend fun searchWithProviders(
+    fun search(
         query: String,
         filter: SearchFilter,
         limit: Int,
         config: NasConfigSnapshot,
-        remoteSearch: suspend (String, SearchFilter, Int) -> HybridSearchOutput,
-        localSearch: suspend (String, SearchFilter, Int) -> HybridSearchOutput
-    ): HybridSearchOutput = searchWithProvidersDetailed(
-        query = query,
-        filter = filter,
-        limit = limit,
-        config = config,
-        remoteSearch = { q, f, lim ->
-            val started = System.nanoTime()
-            val out = remoteSearch(q, f, lim)
-            val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-            NasSearchExecution(output = out, serverLatencyMs = elapsed, clientLatencyMs = elapsed, embeddingModel = "")
+        immediate: Boolean,
+        localEngineProvider: suspend () -> HybridSearchEngine?
+    ): Flow<SearchProgress> = searchWithProviders(
+        query, filter, limit, config, immediate,
+        localSearch = { q, f, lim ->
+            localEngineProvider()?.search(q, filter = f, limit = lim)
+                ?: error("手机索引暂时不可用")
         },
-        localSearch = localSearch
+        remoteSearch = { q, f, lim ->
+            val out = NasSyncManager.apiClient.searchDetailed(config, q, f, lim).output
+            // Older servers lack context. Reconstruct only verifiable parent paths on this device.
+            val records = if (out.results.any { it.thread == null || it.thread.partial }) {
+                out.results.withThreadContexts(ObjectBox.store)
+            } else out.results
+            out.copy(results = records)
+        }
     )
 
-    internal suspend fun searchWithProvidersDetailed(
+    private data class Stage(val remote: Boolean, val model: Boolean, val sources: Set<SearchMatchSource>)
+    private data class Response(val stage: Stage, val output: HybridSearchOutput?, val issue: SearchIssue? = null,
+                                val cancelled: CancellationException? = null)
+
+    internal fun searchWithProviders(
         query: String,
         filter: SearchFilter,
         limit: Int,
         config: NasConfigSnapshot,
-        remoteSearch: suspend (String, SearchFilter, Int) -> NasSearchExecution,
-        localSearch: suspend (String, SearchFilter, Int) -> HybridSearchOutput
-    ): HybridSearchOutput {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
-            clearNotice()
-            return HybridSearchOutput(query = "", highlightTerms = emptyList(), results = emptyList(), usedVectorSearch = false)
+        immediate: Boolean = true,
+        remoteSearch: SearchProvider,
+        localSearch: SearchProvider,
+        exactTimeout: Long = 5_000,
+        modelTimeout: Long = 15_000
+    ): Flow<SearchProgress> = flow {
+        val text = query.trim()
+        val empty = HybridSearchOutput(text, SearchTokenizer.extractHighlightTerms(text), emptyList(), false)
+        if (text.isEmpty() || filter.sources.isEmpty()) {
+            emit(SearchProgress(empty, false))
+            return@flow
         }
-
-        if (!config.isConfigured || !config.remoteSearchEnabled) {
-            clearNotice()
-            return localSearch(trimmed, filter, limit)
-        }
-
-        val remoteResult = runCatching { remoteSearch(trimmed, filter, limit) }
-        val err = remoteResult.exceptionOrNull()
-        if (err is CancellationException) throw err
-        if (remoteResult.isSuccess) {
-            val exec = remoteResult.getOrThrow()
-            val latencyMs = (if (exec.serverLatencyMs > 0L) exec.serverLatencyMs else exec.clientLatencyMs).coerceAtLeast(1L)
-            val engineLabel = when {
-                exec.output.usedVectorSearch && exec.embeddingModel.isNotBlank() ->
-                    "NAS 语义检索 (${exec.embeddingModel})"
-                exec.output.usedVectorSearch -> "NAS 语义混合检索"
-                else -> "NAS 精确检索"
+        val requested = config.isConfigured && config.remoteSearchEnabled
+        val remote = requested && NasSearchAccess.allowed(config)
+        val localSources = filter.sources.intersect(exact)
+        val modelSources = filter.sources - localSources
+        val stages = buildList {
+            if (localSources.isNotEmpty()) {
+                add(Stage(false, false, localSources))
+                if (remote) add(Stage(true, false, localSources))
             }
-            _lastSearchDegraded.value = false
-            _lastSearchNotice.value = "$engineLabel · ${latencyMs}ms"
-            return exec.output
+            // No duplicate model pass, and image-only queries never turn into text queries.
+            if (modelSources.isNotEmpty()) add(Stage(remote, true, modelSources))
         }
-
-        // Offline / weak WAN graceful degradation -> local exact FTS5 without freezing UI
-        runCatching { Log.w(TAG, "NAS search unavailable, falling back to local FTS5: ${err?.message}") }
-        _lastSearchDegraded.value = true
-        _lastSearchNotice.value = "NAS 离线 · 已自动降级手机本地检索"
-
-        val localSafeSources = filter.sources
-            .filterTo(LinkedHashSet()) { it == SearchMatchSource.TEXT_EXACT || it == SearchMatchSource.OCR_EXACT }
-            .ifEmpty { setOf(SearchMatchSource.TEXT_EXACT) }
-        return localSearch(trimmed, filter.copy(sources = localSafeSources), limit)
-    }
-
-    private fun findLocalRecordId(platform: String, platformId: String): Long? = runCatching {
-        val box = ObjectBox.store.boxFor(UniversalRecord::class.java)
-        val q = box.query()
-            .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
-            .equal(UniversalRecord_.platformId, platformId, StringOrder.CASE_SENSITIVE)
-            .build()
-        try {
-            q.findFirst()?.id
-        } finally {
-            q.close()
+        var issue = if (requested && !remote) SearchIssue.LIBRARY_CHANGED else null
+        var pending = stages.size
+        var local = empty
+        var combined = empty
+        var modelError: String? = null
+        val localReady = CompletableDeferred<Unit>()
+        val jobs = stages.map { stage ->
+            flow {
+                if (!immediate) delay(when {
+                    stage.model -> MODEL_SEARCH_DEBOUNCE_MS
+                    !stage.remote -> LOCAL_SEARCH_DEBOUNCE_MS
+                    else -> REMOTE_SEARCH_DEBOUNCE_MS
+                })
+                val result = try {
+                    val scoped = filter.copy(sources = stage.sources)
+                    if (stage.remote) {
+                        val out = withTimeoutOrNull(if (stage.model) modelTimeout else exactTimeout) {
+                            remoteSearch(text, scoped, limit)
+                        }
+                        Response(stage, out, when {
+                            out == null -> SearchIssue.TIMEOUT
+                            !out.errorMessage.isNullOrBlank() -> if (stage.model) SearchIssue.REMOTE_MODEL else SearchIssue.REMOTE_ERROR
+                            else -> null
+                        })
+                    } else Response(stage, localSearch(text, scoped, limit))
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    Response(stage, null, cancelled = cancelled)
+                } catch (failure: Exception) {
+                    Response(stage, null, if (stage.remote) searchIssue(failure) else SearchIssue.LOCAL_ERROR)
+                }
+                // A cold local index cannot hold up a ready server for more than one short grace period.
+                if ((stage.remote || stage.model) && localSources.isNotEmpty()) {
+                    withTimeoutOrNull(90) { localReady.await() }
+                }
+                emit(result)
+            }
         }
-    }.getOrNull()
+        jobs.merge().collect { response ->
+            currentCoroutineContext().ensureActive()
+            response.cancelled?.let { throw it }
+            pending--
+            val stage = response.stage
+            val incoming = response.output
+            if (response.issue != null && (issue == null || response.issue.ordinal < issue!!.ordinal)) {
+                issue = response.issue
+            }
+            if (incoming != null) {
+                if (!stage.remote) {
+                    if (!incoming.errorMessage.isNullOrBlank()) modelError = incoming.errorMessage
+                    local = local.copy(
+                        results = mergeSearchHits(local.results, incoming.results),
+                        usedVectorSearch = local.usedVectorSearch || incoming.usedVectorSearch
+                    )
+                }
+                combined = combined.copy(
+                    results = mergeSearchHits(combined.results, incoming.results),
+                    highlightTerms = (combined.highlightTerms + incoming.highlightTerms).distinct(),
+                    usedVectorSearch = combined.usedVectorSearch || incoming.usedVectorSearch
+                )
+            }
+            if (issue == SearchIssue.LIBRARY_CHANGED || issue == SearchIssue.PAIRING) combined = local
+            val terminal = pending == 0
+            val error = modelError.takeIf { terminal && combined.results.isEmpty() && issue == null }
+            emit(SearchProgress(combined.copy(errorMessage = error), !terminal, issue))
+            if (!stage.remote && !stage.model) localReady.complete(Unit)
+        }
+    }.flowOn(Dispatchers.IO)
 }

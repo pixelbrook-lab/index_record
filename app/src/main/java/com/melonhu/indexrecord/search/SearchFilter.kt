@@ -8,10 +8,13 @@ internal data class SearchFilter(
     val endMillis: Long? = null,
     val platforms: Set<String> = emptySet(),
     val types: Set<String> = emptySet(),
-    val sources: Set<SearchMatchSource> = SearchMatchSource.entries.toSet()
+    val sources: Set<SearchMatchSource> = SearchMatchSource.entries.toSet(),
+    val author: String = "",
+    val onlyWithImages: Boolean = false
 ) {
     val hasMetadataFilter: Boolean
-        get() = startMillis != null || endMillis != null || platforms.isNotEmpty() || types.isNotEmpty()
+        get() = startMillis != null || endMillis != null || platforms.isNotEmpty() || types.isNotEmpty() ||
+            author.isNotBlank() || onlyWithImages
 
     val hasSemanticSource: Boolean
         get() = SearchMatchSource.TEXT_SEMANTIC in sources || SearchMatchSource.IMAGE_VISUAL in sources

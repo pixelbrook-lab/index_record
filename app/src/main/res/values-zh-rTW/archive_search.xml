@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="archive_search_local_only">只搜本機</string>
+    <string name="archive_search_author_title">篩選作者</string>
+    <string name="archive_search_author_hint">暱稱關鍵字或完整作者 ID</string>
+    <string name="archive_search_author">作者</string>
+    <string name="archive_search_images">僅含圖</string>
+    <string name="archive_search_pairing">NAS 授權失效，請重新配對</string>
+    <string name="archive_search_changed">資料庫已變更，請在 NAS 設定中確認</string>
+    <string name="archive_search_busy">資料庫暫時忙碌，已保留可用結果</string>
+    <string name="archive_search_timeout">NAS 查詢逾時，已保留可用結果</string>
+    <string name="archive_search_offline">無法連接 NAS，已保留可用結果</string>
+    <string name="archive_search_model">NAS 模型暫時無法使用</string>
+    <string name="archive_search_remote_error">未能讀取 NAS 搜尋結果</string>
+    <string name="archive_search_local_error">未能讀取本機搜尋索引</string>
+    <string name="archive_search_previous">上一筆搜尋結果</string>
+    <string name="archive_search_by_hit">逐筆 · %1$d</string>
+    <string name="archive_search_by_thread">依討論 · %1$d</string>
+    <string name="archive_search_show_more">顯示另外 %1$d 筆命中</string>
+    <string name="archive_search_untitled">未收錄標題</string>
+    <string name="archive_search_matches">命中 %1$d 筆</string>
+    <string name="archive_search_partial">部分上下文未收錄</string>
+    <string name="archive_search_collapse">收起命中記錄</string>
+    <string name="archive_search_expand">展開命中記錄</string>
+    <string name="archive_search_recent">剛剛檢視 · %1$s</string>
+    <string name="archive_search_open_as">以%1$s開啟</string>
+</resources>

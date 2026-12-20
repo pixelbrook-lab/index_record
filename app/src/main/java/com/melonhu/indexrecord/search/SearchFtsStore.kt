@@ -106,7 +106,8 @@ internal data class RecordTextInput(
     val captureTime: Long = 0L,
     val platform: String = "",
     val recordType: String = "",
-    val sourceApp: String = ""
+    val sourceApp: String = "",
+    val authorId: String = ""
 )
 
 internal data class RecordMetadataUpdate(
@@ -114,7 +115,9 @@ internal data class RecordMetadataUpdate(
     val captureTime: Long,
     val platform: String,
     val recordType: String,
-    val sourceApp: String
+    val sourceApp: String,
+    val author: String = "",
+    val authorId: String = ""
 )
 
 internal class SearchFtsStore(
@@ -175,6 +178,9 @@ internal class SearchFtsStore(
                 platform TEXT NOT NULL DEFAULT '',
                 record_type TEXT NOT NULL DEFAULT '',
                 source_app TEXT NOT NULL DEFAULT '',
+                author_name TEXT,
+                author_id TEXT,
+                has_images INTEGER,
                 updated_at INTEGER NOT NULL
             );
             """.trimIndent()
@@ -279,6 +285,10 @@ internal class SearchFtsStore(
         if ("source_app" !in existingCols) {
             connection.exec("ALTER TABLE record_index_state ADD COLUMN source_app TEXT NOT NULL DEFAULT '';")
         }
+        // Existing indexes need metadata backfill, not another OCR/vector pass.
+        if ("author_name" !in existingCols) connection.exec("ALTER TABLE record_index_state ADD COLUMN author_name TEXT;")
+        if ("author_id" !in existingCols) connection.exec("ALTER TABLE record_index_state ADD COLUMN author_id TEXT;")
+        if ("has_images" !in existingCols) connection.exec("ALTER TABLE record_index_state ADD COLUMN has_images INTEGER;")
     }
 
     private fun ensureDownloadStatusColumn() {
@@ -304,7 +314,7 @@ internal class SearchFtsStore(
     fun recordIdsNeedingMetadata(limit: Int): List<Long> = synchronized(lock) {
         val ids = ArrayList<Long>(limit)
         connection.prepare(
-            "SELECT record_id FROM record_index_state WHERE platform = '' LIMIT ?"
+            "SELECT record_id FROM record_index_state WHERE platform = '' OR author_name IS NULL OR author_id IS NULL LIMIT ?"
         ).use { stmt ->
             stmt.bindLong(1, limit.toLong())
             while (stmt.step()) {
@@ -321,7 +331,7 @@ internal class SearchFtsStore(
                 connection.prepare(
                     """
                     UPDATE record_index_state
-                    SET capture_time = ?, platform = ?, record_type = ?, source_app = ?
+                    SET capture_time = ?, platform = ?, record_type = ?, source_app = ?, author_name = ?, author_id = ?
                     WHERE record_id = ?
                     """.trimIndent()
                 ).use { stmt ->
@@ -331,7 +341,9 @@ internal class SearchFtsStore(
                         stmt.bindText(2, u.platform)
                         stmt.bindText(3, u.recordType)
                         stmt.bindText(4, u.sourceApp)
-                        stmt.bindLong(5, u.recordId)
+                        stmt.bindText(5, u.author)
+                        stmt.bindText(6, u.authorId)
+                        stmt.bindLong(7, u.recordId)
                         stmt.step()
                     }
                 }
@@ -409,15 +421,19 @@ internal class SearchFtsStore(
             connection.prepare(
                 """
                 INSERT INTO record_index_state(
-                    record_id, text_hash, text_vec_status, capture_time, platform, record_type, source_app, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    record_id, text_hash, text_vec_status, capture_time, platform, record_type, source_app,
+                    updated_at, author_name, author_id, has_images
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(record_id) DO UPDATE SET
                     text_hash = excluded.text_hash,
-                    text_vec_status = ?,
+                    text_vec_status = excluded.text_vec_status,
                     capture_time = excluded.capture_time,
                     platform = excluded.platform,
                     record_type = excluded.record_type,
                     source_app = excluded.source_app,
+                    author_name = excluded.author_name,
+                    author_id = excluded.author_id,
+                    has_images = excluded.has_images,
                     updated_at = excluded.updated_at
                 """.trimIndent()
             ).use { stmt ->
@@ -429,14 +445,17 @@ internal class SearchFtsStore(
                 stmt.bindText(6, item.recordType)
                 stmt.bindText(7, item.sourceApp)
                 stmt.bindLong(8, now)
-                stmt.bindLong(9, IndexStatus.PENDING.toLong())
+                stmt.bindText(9, item.author)
+                stmt.bindText(10, item.authorId)
+                stmt.bindLong(11, if (item.imageUrls.any { it.isNotBlank() }) 1L else 0L)
                 stmt.step()
             }
         } else if (item.platform.isNotEmpty()) {
             connection.prepare(
                 """
                 UPDATE record_index_state
-                SET capture_time = ?, platform = ?, record_type = ?, source_app = ?
+                SET capture_time = ?, platform = ?, record_type = ?, source_app = ?,
+                    author_name = ?, author_id = ?, has_images = ?
                 WHERE record_id = ?
                 """.trimIndent()
             ).use { stmt ->
@@ -444,7 +463,10 @@ internal class SearchFtsStore(
                 stmt.bindText(2, item.platform)
                 stmt.bindText(3, item.recordType)
                 stmt.bindText(4, item.sourceApp)
-                stmt.bindLong(5, item.recordId)
+                stmt.bindText(5, item.author)
+                stmt.bindText(6, item.authorId)
+                stmt.bindLong(7, if (item.imageUrls.any { it.isNotBlank() }) 1L else 0L)
+                stmt.bindLong(8, item.recordId)
                 stmt.step()
             }
         }
@@ -1190,6 +1212,18 @@ internal class SearchFtsStore(
                     idx
                 }
             }
+        }
+        if (filter.author.isNotBlank()) {
+            val author = filter.author.trim()
+            conditions.add("(instr(lower($alias.author_name), lower(?)) > 0 OR lower($alias.author_id) = lower(?))")
+            binders.add { stmt, start ->
+                stmt.bindText(start, author)
+                stmt.bindText(start + 1, author)
+                start + 2
+            }
+        }
+        if (filter.onlyWithImages) {
+            conditions.add("coalesce($alias.has_images, EXISTS (SELECT 1 FROM image_index_state img WHERE img.record_id = $alias.record_id)) = 1")
         }
         if (conditions.isEmpty()) return null
         val joined = conditions.joinToString(" AND ")

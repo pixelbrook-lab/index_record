@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="archive_search_local_only">只搜本机</string>
+    <string name="archive_search_author_title">筛选作者</string>
+    <string name="archive_search_author_hint">昵称关键词或完整作者 ID</string>
+    <string name="archive_search_author">作者</string>
+    <string name="archive_search_images">仅含图</string>
+    <string name="archive_search_pairing">NAS 授权失效，请重新配对</string>
+    <string name="archive_search_changed">资料库已变化，请在 NAS 设置中确认</string>
+    <string name="archive_search_busy">资料库暂时繁忙，已保留可用结果</string>
+    <string name="archive_search_timeout">NAS 查询超时，已保留可用结果</string>
+    <string name="archive_search_offline">无法连接 NAS，已保留可用结果</string>
+    <string name="archive_search_model">NAS 模型暂时不可用</string>
+    <string name="archive_search_remote_error">未能读取 NAS 搜索结果</string>
+    <string name="archive_search_local_error">未能读取本机搜索索引</string>
+    <string name="archive_search_previous">上一条搜索结果</string>
+    <string name="archive_search_by_hit">逐条 · %1$d</string>
+    <string name="archive_search_by_thread">按讨论 · %1$d</string>
+    <string name="archive_search_show_more">显示另外 %1$d 条命中</string>
+    <string name="archive_search_untitled">未收录标题</string>
+    <string name="archive_search_matches">命中 %1$d 条</string>
+    <string name="archive_search_partial">部分上下文未收录</string>
+    <string name="archive_search_collapse">收起命中记录</string>
+    <string name="archive_search_expand">展开命中记录</string>
+    <string name="archive_search_recent">刚刚查看 · %1$s</string>
+    <string name="archive_search_open_as">以%1$s打开</string>
+</resources>

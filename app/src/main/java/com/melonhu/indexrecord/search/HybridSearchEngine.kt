@@ -34,7 +34,9 @@ internal data class SearchResultItem(
     val textSemanticSnippet: String? = null,
     val textSimilarity: Float? = null,
     val matchedOcrItems: List<MatchedOcrItem> = emptyList(),
-    val matchedVisualItems: List<MatchedVisualItem> = emptyList()
+    val matchedVisualItems: List<MatchedVisualItem> = emptyList(),
+    val thread: SearchThread? = null,
+    val alternateRoles: List<UniversalRecord> = emptyList()
 ) {
     val matchedOcrSnippet: String?
         get() = matchedOcrItems.firstOrNull()?.snippet
@@ -172,7 +174,8 @@ internal class HybridSearchEngine(
     private val ftsStore: SearchFtsStore,
     private val vectorStore: VectorIndexStore,
     private val modelManager: EmbeddingModelManager,
-    private val store: BoxStore = ObjectBox.store
+    private val store: BoxStore = ObjectBox.store,
+    private val recent: RecentSearchWindow = RecentSearchWindow()
 ) {
     suspend fun search(
         query: String,
@@ -197,7 +200,10 @@ internal class HybridSearchEngine(
         val runTextSemantic = SearchMatchSource.TEXT_SEMANTIC in filter.sources
         val runImageVisual = SearchMatchSource.IMAGE_VISUAL in filter.sources
 
-        coroutineScope {
+        val recentHits = recent.search(terms, filter, effectiveLimit) {
+            store.boxFor(UniversalRecord::class.java).get(it)
+        }
+        val indexed = coroutineScope {
             // Route A: Exact word-frequency FTS5 search (with SQL metadata filtering)
             val textExactDeferred = async {
                 if (runTextExact) ftsStore.searchTextExact(trimmed, routeLimit, filter) else emptyList()
@@ -347,6 +353,8 @@ internal class HybridSearchEngine(
                 usedVectorSearch = vectorTriple != null
             )
         }
+        val hits = mergeSearchHits(recentHits, indexed.results).take(effectiveLimit)
+        indexed.copy(results = hits.withThreadContexts(store))
     }
 
     private fun extractSemanticSnippet(

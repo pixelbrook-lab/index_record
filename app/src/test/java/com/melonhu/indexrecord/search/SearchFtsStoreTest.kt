@@ -319,6 +319,16 @@ class SearchFtsStoreTest {
         try {
             assertFalse(migratedStore.isTextChunkMigrationDone())
 
+            // The existing metadata loop also repairs pre-author indexes without resetting vectors.
+            assertEquals(setOf(1L, 2L), migratedStore.recordIdsNeedingMetadata(50).toSet())
+            migratedStore.updateRecordMetadataBatch(listOf(
+                RecordMetadataUpdate(1, 100, "twitter", "tweet", "com.twitter.android", "用户甲", "U-1"),
+                RecordMetadataUpdate(2, 200, "zhihu", "article", "com.zhihu.android", "用户乙", "U-2")
+            ))
+            assertTrue(migratedStore.recordIdsNeedingMetadata(50).isEmpty())
+            assertEquals(listOf(2L), migratedStore.getMatchingRecordIds(SearchFilter(author = "u-2")))
+            assertEquals(listOf(1L), migratedStore.getMatchingRecordIds(SearchFilter(author = "甲")))
+
             val batch = migratedStore.nextLegacyDoneTextRecordIds(0L, 10)
             assertEquals(listOf(1L, 2L), batch)
 

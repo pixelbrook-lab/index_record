@@ -20,6 +20,9 @@ import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.TextChunk
 import com.melonhu.indexrecord.search.VectorIndexStore
 import com.melonhu.indexrecord.viewmodel.SearchQuerySignal
+import com.melonhu.indexrecord.viewmodel.SearchRequest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.last
 import com.melonhu.indexrecord.viewmodel.SearchUiState
 import com.melonhu.indexrecord.viewmodel.SearchViewModel
 import kotlinx.coroutines.CancellationException
@@ -235,13 +238,13 @@ class NasCompanionTest {
                     usedVectorSearch = false
                 )
             }
-        )
+        ).last()
 
-        assertEquals("架构设计", out.query)
+        assertEquals("架构设计", out.output.query)
         assertNotNull(observedLocalFilter)
         // Local fallback strips heavy semantic/visual sources so offline exact FTS5 always responds instantly
         assertEquals(setOf(SearchMatchSource.TEXT_EXACT, SearchMatchSource.OCR_EXACT), observedLocalFilter!!.sources)
-        assertTrue(NasSearchGateway.lastSearchNotice.value.orEmpty().contains("降级"))
+        assertEquals(SearchIssue.REMOTE_ERROR, out.issue)
     }
 
     @Test
@@ -564,76 +567,38 @@ class NasCompanionTest {
     }
 
     @Test
-    fun searchDebounceAdaptsBetweenLocal180msAndNasRemote350ms() {
-        assertEquals(
-            NasSearchGateway.LOCAL_SEARCH_DEBOUNCE_MS,
-            NasSearchGateway.searchDebounceMillis(NasConfigSnapshot(enabled = false))
-        )
-        assertEquals(
-            180L,
-            NasSearchGateway.searchDebounceMillis(
-                NasConfigSnapshot(enabled = true, lanBaseUrl = "http://192.168.1.9:8787", bearerToken = "", remoteSearchEnabled = true)
-            )
-        )
-        assertEquals(
-            180L,
-            NasSearchGateway.searchDebounceMillis(
-                NasConfigSnapshot(enabled = true, lanBaseUrl = "http://192.168.1.9:8787", bearerToken = "tok", remoteSearchEnabled = false)
-            )
-        )
-        assertEquals(
-            350L,
-            NasSearchGateway.searchDebounceMillis(
-                NasConfigSnapshot(enabled = true, lanBaseUrl = "http://192.168.1.9:8787", bearerToken = "tok", remoteSearchEnabled = true)
-            )
-        )
+    fun localExactAndArchiveUseDifferentTypingIntervals() {
+        assertEquals(180L, NasSearchGateway.LOCAL_SEARCH_DEBOUNCE_MS)
+        assertEquals(350L, NasSearchGateway.REMOTE_SEARCH_DEBOUNCE_MS)
     }
+
 
     @Test
-    fun searchQueryFlowAppliesAdaptiveDebounceAndEliminatesSubmitOrHistoryRace() = runBlocking {
-        var debounceMs = NasSearchGateway.REMOTE_SEARCH_DEBOUNCE_MS
-        val signals = MutableStateFlow(SearchQuerySignal("", immediate = true, seq = 0L))
-        val emitted = ArrayList<String>()
+    fun typingThenSubmittingReplacesThePendingDebounce() = runBlocking {
+        val cfg = NasConfigSnapshot(enabled = true, wanBaseUrl = "https://nas.example.com", bearerToken = "demo")
+        fun input(text: String, immediate: Boolean = false) = SearchRequest(
+            SearchQuerySignal(text, immediate), SearchFilter(sources = setOf(SearchMatchSource.TEXT_EXACT)), 20, cfg, 0L
+        )
+        val signals = MutableStateFlow(input("量"))
+        val sent = java.util.concurrent.CopyOnWriteArrayList<String>()
         val collector = launch {
-            SearchViewModel.debouncedQueryFlow(signals) { debounceMs }.collect { sig ->
-                emitted.add(sig.text)
-            }
+            SearchViewModel.buildSearchUiFlow(signals) { request ->
+                NasSearchGateway.searchWithProviders(request.signal.text, request.filter, request.limit, cfg,
+                    immediate = request.signal.immediate,
+                    remoteSearch = { q, _, _ -> sent.add(q); HybridSearchOutput(q, emptyList(), emptyList(), false) },
+                    localSearch = { q, _, _ -> HybridSearchOutput(q, emptyList(), emptyList(), false) })
+            }.collect {}
         }
         try {
-            // Initial blank emits immediately
-            delay(50)
-            assertEquals(listOf(""), emitted)
-
-            // Remote 350ms typing: rapid updates within 120ms collapse to final query only
-            signals.value = SearchQuerySignal("量", immediate = false, seq = 0L)
-            delay(120)
-            signals.value = SearchQuerySignal("量子", immediate = false, seq = 0L)
-            delay(200)
-            assertEquals(listOf(""), emitted) // still debouncing at 200ms < 350ms
-            delay(250)
-            assertEquals(listOf("", "量子"), emitted)
-
-            // Clicking history item / submitSearch MUST emit immediately with ZERO stale query or duplicate 350ms emission
-            signals.value = SearchQuerySignal("历史词", immediate = true, seq = 1L)
-            delay(80)
-            assertEquals(listOf("", "量子", "历史词"), emitted)
-            delay(420)
-            assertEquals(listOf("", "量子", "历史词"), emitted)
-
-            // Clearing query emits immediately without waiting 350ms
-            signals.value = SearchQuerySignal("", immediate = true, seq = 1L)
-            delay(80)
-            assertEquals(listOf("", "量子", "历史词", ""), emitted)
-
-            // Local 180ms mode emits faster than remote 350ms
-            debounceMs = NasSearchGateway.LOCAL_SEARCH_DEBOUNCE_MS
-            signals.value = SearchQuerySignal("本地", immediate = false, seq = 1L)
-            delay(260)
-            assertEquals(listOf("", "量子", "历史词", "", "本地"), emitted)
-        } finally {
-            collector.cancel()
-        }
+            delay(40)
+            signals.value = input("量子")
+            delay(40)
+            signals.value = input("提交", immediate = true)
+            delay(550)
+            assertEquals(listOf("提交"), sent.toList())
+        } finally { collector.cancel() }
     }
+
 
     @Test
     fun imageProxyInterceptorFallsBackToNasOn404AndSkipsOwnNasUrls() {
@@ -831,7 +796,7 @@ class NasCompanionTest {
             val verifyResp = client.verifyArchived(cfg, listOf("zhihu" to "zh_e2e"))
             assertTrue(verifyResp.allPresent)
 
-            val searchOut = client.search(cfg, "测试", SearchFilter(), 20)
+            val searchOut = runBlocking { client.searchDetailed(cfg, "测试", SearchFilter(), 20).output }
             assertEquals(1, searchOut.results.size)
             assertEquals(-77L, searchOut.results[0].record.id)
 
@@ -994,44 +959,29 @@ class NasCompanionTest {
     }
 
     @Test
-    fun searchGatewayEmitsLatencyAndModelBadgeAndDegradesCleanly() = runBlocking {
-        val cfg = NasConfigSnapshot(enabled = true, wanBaseUrl = "https://nas.example.com:8888", bearerToken = "irnas_tok", remoteSearchEnabled = true)
-        val okOut = HybridSearchOutput(query = "语义测试", highlightTerms = listOf("语义"), results = emptyList(), usedVectorSearch = true)
-        NasSearchGateway.searchWithProvidersDetailed(
-            query = "语义测试",
-            filter = SearchFilter(),
-            limit = 20,
-            config = cfg,
-            remoteSearch = { _, _, _ -> NasSearchExecution(okOut, serverLatencyMs = 48L, clientLatencyMs = 62L, embeddingModel = "bge-m3") },
-            localSearch = { _, _, _ -> error("should not hit local") }
-        )
-        assertFalse(NasSearchGateway.lastSearchDegraded.value)
-        assertEquals("NAS 语义检索 (bge-m3) · 48ms", NasSearchGateway.lastSearchNotice.value)
-
-        // Offline degradation
-        NasSearchGateway.searchWithProvidersDetailed(
-            query = "语义测试",
-            filter = SearchFilter(),
-            limit = 20,
-            config = cfg,
-            remoteSearch = { _, _, _ -> throw IOException("unreachable") },
-            localSearch = { q, _, _ -> HybridSearchOutput(q, emptyList(), emptyList(), false) }
-        )
-        assertTrue(NasSearchGateway.lastSearchDegraded.value)
-        assertTrue(NasSearchGateway.lastSearchNotice.value.orEmpty().contains("降级"))
-
-        // Blank query clears notice
-        NasSearchGateway.searchWithProvidersDetailed(
-            query = "   ",
-            filter = SearchFilter(),
-            limit = 20,
-            config = cfg,
-            remoteSearch = { _, _, _ -> error("unused") },
-            localSearch = { _, _, _ -> error("unused") }
-        )
-        assertNull(NasSearchGateway.lastSearchNotice.value)
-        assertFalse(NasSearchGateway.lastSearchDegraded.value)
+    fun noticesBelongToOneQueryAndBlankTextSkipsAllProviders() = runBlocking {
+        val cfg = NasConfigSnapshot(enabled = true, wanBaseUrl = "https://nas.example.com", bearerToken = "demo")
+        val ok = HybridSearchOutput("结果", listOf("结果"), emptyList(), false)
+        val failed = NasSearchGateway.searchWithProviders(
+            "结果", SearchFilter(), 20, cfg,
+            remoteSearch = { _, _, _ -> throw SearchHttpFailure(503) },
+            localSearch = { _, _, _ -> ok }
+        ).last()
+        assertEquals(SearchIssue.BUSY, failed.issue)
+        assertFalse(failed.pending)
+        val ready = NasSearchGateway.searchWithProviders(
+            "结果", SearchFilter(), 20, cfg,
+            remoteSearch = { _, _, _ -> ok }, localSearch = { _, _, _ -> ok }
+        ).last()
+        assertNull(ready.issue)
+        val blank = NasSearchGateway.searchWithProviders(
+            "   ", SearchFilter(), 20, cfg,
+            remoteSearch = { _, _, _ -> error("unexpected") }, localSearch = { _, _, _ -> error("unexpected") }
+        ).last()
+        assertNull(blank.issue)
+        assertTrue(blank.output.results.isEmpty())
     }
+
 
     @Test
     fun pruneColdRecordsSelectsOnlyAckedSnapshotsOfEvictedIdentitiesAndTrimsCursorLedger() = runBlocking {
@@ -1381,61 +1331,42 @@ class NasCompanionTest {
 
     @Test
     fun searchGatewayAndViewModelRethrowCancellationAndKeepPreviousResultsDuringTyping() = runBlocking {
-        val cfg = NasConfigSnapshot(enabled = true, lanBaseUrl = "http://192.168.1.9:8787", bearerToken = "tok", remoteSearchEnabled = true)
-        NasSearchGateway.clearNotice()
-        var localCalled = false
+        val cfg = NasConfigSnapshot(enabled = true, wanBaseUrl = "https://nas.example.com", bearerToken = "demo")
         var caughtCancellation = false
         try {
-            NasSearchGateway.searchWithProvidersDetailed(
-                query = "取消测试",
-                filter = SearchFilter(),
-                limit = 20,
-                config = cfg,
+            NasSearchGateway.searchWithProviders("取消测试", SearchFilter(), 20, cfg,
                 remoteSearch = { _, _, _ -> throw CancellationException("typed next char") },
-                localSearch = { _, _, _ ->
-                    localCalled = true
-                    HybridSearchOutput("取消测试", emptyList(), emptyList(), false)
-                }
-            )
+                localSearch = { q, _, _ -> HybridSearchOutput(q, emptyList(), emptyList(), false) }
+            ).last()
         } catch (_: CancellationException) {
             caughtCancellation = true
         }
         assertTrue(caughtCancellation)
-        assertFalse(localCalled)
-        assertFalse(NasSearchGateway.lastSearchDegraded.value)
-        assertNull(NasSearchGateway.lastSearchNotice.value)
-
-        // SearchViewModel.buildSearchUiFlow preserves previous results while loading the next query (no blank flash)
         val firstRecord = UniversalRecord(id = 1L, platform = "zhihu", platformId = "p1", title = "结果1")
         val firstItem = com.melonhu.indexrecord.search.SearchResultItem(
-            record = firstRecord,
-            rrfScore = 1.0,
-            sources = setOf(SearchMatchSource.TEXT_EXACT)
+            firstRecord, 1.0, setOf(SearchMatchSource.TEXT_EXACT)
         )
-        val requests = MutableStateFlow(Triple("第一词", SearchFilter(), 20))
-        val stateHolder = MutableStateFlow(SearchUiState())
+        val requests = MutableStateFlow(SearchRequest(SearchQuerySignal("第一词"), SearchFilter(), 20, cfg, 0L))
         val emissions = ArrayList<SearchUiState>()
         val job = launch {
-            SearchViewModel.buildSearchUiFlow(
-                requests = requests,
-                stateHolder = stateHolder,
-                executeSearch = { q, _, _ ->
-                    delay(40)
-                    HybridSearchOutput(q, listOf(q), listOf(firstItem), false)
+            SearchViewModel.buildSearchUiFlow(requests) { request ->
+                flow {
+                    delay(35)
+                    val term = request.signal.text
+                    emit(SearchProgress(HybridSearchOutput(term, listOf(term), listOf(firstItem), false), false))
                 }
-            ).collect { emissions.add(it) }
+            }.collect { emissions.add(it) }
         }
         try {
-            delay(100)
-            requests.value = Triple("第二词", SearchFilter(), 20)
-            delay(100)
-            val loadingSecond = emissions.first { it.query == "第二词" && it.isSearching }
-            assertEquals(1, loadingSecond.results.size)
-            assertEquals(1L, loadingSecond.results.single().record.id)
-        } finally {
-            job.cancel()
-        }
+            delay(120)
+            requests.value = requests.value.copy(signal = SearchQuerySignal("第二词"))
+            delay(120)
+            val loading = emissions.first { it.query == "第二词" && it.isSearching }
+            assertTrue(loading.previous)
+            assertEquals(1L, loading.results.single().record.id)
+        } finally { job.cancel() }
     }
+
 
     @Test
     fun recordDetailBidirectionalMergeCombinesLocalAndRemoteCommentsWithoutDataLoss() {

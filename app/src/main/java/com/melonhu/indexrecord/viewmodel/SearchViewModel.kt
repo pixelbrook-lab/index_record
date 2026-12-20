@@ -3,10 +3,16 @@ package com.melonhu.indexrecord.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.melonhu.indexrecord.data.PlatformCatalog
+import android.content.Context
+import com.melonhu.indexrecord.nas.NasConfigSnapshot
+import com.melonhu.indexrecord.nas.NasSearchAccess
+import com.melonhu.indexrecord.nas.NasSettings
+import com.melonhu.indexrecord.nas.SearchIssue
+import com.melonhu.indexrecord.nas.SearchProgress
 import com.melonhu.indexrecord.data.repository.HomeRecordRepository
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
-import com.melonhu.indexrecord.search.HybridSearchOutput
+import com.melonhu.indexrecord.search.SearchFacetCache
+import com.melonhu.indexrecord.search.SearchFacets
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchHistoryStore
 import com.melonhu.indexrecord.search.SearchIndexingState
@@ -16,19 +22,24 @@ import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class SearchUiState(
     val query: String = "",
@@ -36,16 +47,32 @@ internal data class SearchUiState(
     val highlightTerms: List<String> = emptyList(),
     val results: List<SearchResultItem> = emptyList(),
     val usedVectorSearch: Boolean = false,
-    val searchError: String? = null
+    val searchError: String? = null,
+    val issue: SearchIssue? = null,
+    val limit: Int = 60,
+    val previous: Boolean = false
 )
 
 internal data class SearchQuerySignal(
     val text: String,
     val immediate: Boolean = false,
-    val seq: Long = 0L
+    val seq: Long = 0L,
+    val composing: Boolean = false
 )
 
-@OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
+internal data class SearchRequest(
+    val signal: SearchQuerySignal,
+    val filter: SearchFilter,
+    val limit: Int,
+    val config: NasConfigSnapshot,
+    val revision: Long
+)
+
+/** A pasted URL can include an account/session/tracking query. Search its visible path only. */
+private val linkParameters = Regex("""(?i)(https?://[^\s?#]+)[?#][^\s]*""")
+internal fun searchText(text: String) = linkParameters.replace(text.trim()) { it.groupValues[1] }
+
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class SearchViewModel(application: Application) : AndroidViewModel(application) {
 
     private val optionRepository = HomeRecordRepository()
@@ -63,12 +90,15 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     private val _querySignal = MutableStateFlow(SearchQuerySignal(text = "", immediate = true, seq = 0L))
 
     val indexingState: StateFlow<SearchIndexingState> = SearchRuntime.indexingState
-    val nasSearchNotice: StateFlow<String?> = com.melonhu.indexrecord.nas.NasSearchGateway.lastSearchNotice
-    val nasSearchDegraded: StateFlow<Boolean> = com.melonhu.indexrecord.nas.NasSearchGateway.lastSearchDegraded
-    val availablePlatformsFlow = optionRepository.availablePlatforms
-    val availableTypesFlow = optionRepository.availableTypes
-
-    private val _uiState = MutableStateFlow(SearchUiState())
+    private val privacy = application.getSharedPreferences("search_privacy", Context.MODE_PRIVATE)
+    private val _localOnly = MutableStateFlow(privacy.getBoolean("local_only", false))
+    val localOnly = _localOnly.asStateFlow()
+    private val facetCache = SearchFacetCache(application)
+    private val origin = combine(NasSettings.config, _localOnly, NasSearchAccess.revision) { config, only, rev ->
+        (if (only || !config.remoteSearchEnabled || !config.isConfigured) NasConfigSnapshot() else config) to rev
+    }.distinctUntilChanged { (a, before), (b, after) ->
+        before == after && a.lanBaseUrl == b.lanBaseUrl && a.wanBaseUrl == b.wanBaseUrl && a.bearerToken == b.bearerToken
+    }
 
     init {
         SearchRuntime.init(application)
@@ -79,8 +109,10 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (_query.value.isNotBlank()) {
-                        submitSearch()
+                    if (_query.value.isNotBlank() && !_querySignal.value.composing &&
+                        (_localOnly.value || !NasSettings.current().isConfigured || !NasSettings.current().remoteSearchEnabled)) {
+                        val signal = _querySignal.value
+                        _querySignal.value = signal.copy(seq = signal.seq + 1L)
                     }
                 }
         }
@@ -117,28 +149,40 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         SearchRuntime.boostForSearchScreen()
     }
 
-    val searchFlow = buildSearchUiFlow(
-        requests = combine(
-            debouncedQueryFlow(_querySignal),
-            _filter,
-            RecordSettings.searchResultLimit
-        ) { signal, filterState, resultLimit ->
-            Triple(signal.text.trim(), filterState, resultLimit)
-        },
-        stateHolder = _uiState,
-        onBlankQuery = { com.melonhu.indexrecord.nas.NasSearchGateway.clearNotice() },
-        executeSearch = { trimmedQuery, filterState, resultLimit ->
-            SearchRuntime.search(trimmedQuery, filter = filterState, limit = resultLimit)
-        }
-    )
+    fun setLocalOnly(only: Boolean) {
+        _localOnly.value = only
+        privacy.edit().putBoolean("local_only", only).apply()
+    }
 
-    fun updateQuery(newQuery: String) {
-        if (newQuery == _query.value) return
+    val searchFlow = buildSearchUiFlow(
+        combine(_querySignal, _filter, RecordSettings.searchResultLimit, origin) { signal, selected, limit, source ->
+            SearchRequest(signal, selected, limit, source.first, source.second)
+        }
+    ) { request ->
+        SearchRuntime.search(searchText(request.signal.text), request.filter, request.limit, request.config, request.signal.immediate)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchUiState())
+
+    private val remoteFacets = origin.flatMapLatest { (config, _) -> facetCache.observe(config) }
+    val facets = combine(
+        optionRepository.availablePlatforms,
+        optionRepository.availableTypes,
+        remoteFacets,
+        searchFlow
+    ) { platforms, types, saved, page ->
+        val fromResults = SearchFacets.fromHits(page.results)
+        val local = SearchFacets(platforms.toSet(), types.toSet())
+        if (page.issue == SearchIssue.LIBRARY_CHANGED || page.issue == SearchIssue.PAIRING) local + fromResults
+        else local + saved + fromResults
+    }
+
+    fun updateQuery(newQuery: String, composing: Boolean = false) {
+        if (newQuery == _query.value && composing == _querySignal.value.composing) return
         _query.value = newQuery
         _querySignal.value = SearchQuerySignal(
             text = newQuery,
             immediate = newQuery.isBlank(),
-            seq = _querySignal.value.seq
+            seq = _querySignal.value.seq,
+            composing = composing
         )
     }
 
@@ -154,7 +198,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
 
     fun recordSearchHistory(term: String = _query.value) {
         if (term.isBlank()) return
-        _searchHistory.value = historyStore.add(term)
+        _searchHistory.value = historyStore.add(searchText(term))
     }
 
     fun selectHistoryQuery(term: String) {
@@ -199,11 +243,21 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         }
     }
 
+    fun setAuthor(author: String) {
+        _filter.value = _filter.value.copy(author = author.trim().take(100))
+    }
+
+    fun toggleImages() {
+        _filter.value = _filter.value.copy(onlyWithImages = !_filter.value.onlyWithImages)
+    }
+
     fun clearMetadataFilter() {
         updateAndPersistFilter {
             it.copy(
                 startMillis = null,
                 endMillis = null,
+                author = "",
+                onlyWithImages = false,
                 platforms = emptySet(),
                 types = emptySet()
             )
@@ -309,69 +363,65 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     }
 
     companion object {
-        internal fun debouncedQueryFlow(
-            signals: Flow<SearchQuerySignal>,
-            debounceMillisProvider: () -> Long = {
-                com.melonhu.indexrecord.nas.NasSearchGateway.searchDebounceMillis()
-            }
-        ): Flow<SearchQuerySignal> = signals.debounce { signal ->
-            if (signal.immediate || signal.text.isBlank()) 0L else debounceMillisProvider()
-        }
-
+        /** Cancel immediately on *input*, before lane-specific debounce. An old provider in
+         * native code must not keep a newly submitted query waiting for cancelAndJoin. */
         internal fun buildSearchUiFlow(
-            requests: Flow<Triple<String, SearchFilter, Int>>,
-            stateHolder: MutableStateFlow<SearchUiState> = MutableStateFlow(SearchUiState()),
-            onBlankQuery: () -> Unit = {},
-            executeSearch: suspend (String, SearchFilter, Int) -> HybridSearchOutput
-        ): Flow<SearchUiState> = requests.flatMapLatest { (trimmedQuery, filterState, resultLimit) ->
-            if (trimmedQuery.isEmpty()) {
-                flow {
-                    onBlankQuery()
-                    val empty = SearchUiState(query = "", isSearching = false)
-                    stateHolder.value = empty
-                    emit(empty)
-                }
-            } else {
-                flow {
-                    val loading = stateHolder.value.copy(
-                        query = trimmedQuery,
-                        isSearching = true,
-                        searchError = null
+            requests: Flow<SearchRequest>,
+            executeSearch: (SearchRequest) -> Flow<SearchProgress>
+        ): Flow<SearchUiState> = channelFlow {
+            var previous: SearchRequest? = null
+            var last = SearchUiState()
+            var active: Job? = null
+            val generation = AtomicLong()
+            requests.collect { request ->
+                val token = generation.incrementAndGet()
+                active?.cancel()
+                val query = searchText(request.signal.text)
+                val prior = previous
+                previous = request
+                if (query.isEmpty()) {
+                    last = SearchUiState(limit = request.limit)
+                    send(last)
+                } else {
+                    val canRetain = prior?.config == request.config && prior.filter == request.filter &&
+                        prior.revision == request.revision && last.results.isNotEmpty()
+                    val loading = SearchUiState(
+                        query = query, isSearching = !request.signal.composing, limit = request.limit,
+                        results = if (canRetain) last.results else emptyList(),
+                        highlightTerms = if (canRetain) last.highlightTerms else emptyList(),
+                        previous = canRetain && last.query != query
                     )
-                    stateHolder.value = loading
-                    emit(loading)
-
-                    val output: Result<HybridSearchOutput> = try {
-                        Result.success(executeSearch(trimmedQuery, filterState, resultLimit))
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        Result.failure(t)
-                    }
-
-                    val next = output.fold(
-                        onSuccess = { res ->
-                            SearchUiState(
-                                query = res.query,
-                                isSearching = false,
-                                highlightTerms = res.highlightTerms,
-                                results = res.results,
-                                usedVectorSearch = res.usedVectorSearch,
-                                searchError = if (res.results.isEmpty()) res.errorMessage else null
-                            )
-                        },
-                        onFailure = { err ->
-                            SearchUiState(
-                                query = trimmedQuery,
-                                isSearching = false,
-                                searchError = err.message ?: err.javaClass.simpleName
-                            )
+                    if (!canRetain) last = loading
+                    send(loading)
+                    if (request.signal.composing) return@collect
+                    active = launch {
+                        try {
+                            executeSearch(request).collect { stage ->
+                                currentCoroutineContext().ensureActive()
+                                if (generation.get() == token) {
+                                    val out = stage.output
+                                    val next = SearchUiState(
+                                        query = query, isSearching = stage.pending, limit = request.limit,
+                                        results = out.results, highlightTerms = out.highlightTerms,
+                                        usedVectorSearch = out.usedVectorSearch,
+                                        searchError = out.errorMessage.takeIf { out.results.isEmpty() },
+                                        issue = stage.issue
+                                    )
+                                    last = next
+                                    send(next)
+                                }
+                            }
+                        } catch (cancel: CancellationException) {
+                            throw cancel
+                        } catch (_: Exception) {
+                            if (generation.get() == token) {
+                                last = SearchUiState(query = query, issue = SearchIssue.LOCAL_ERROR)
+                                send(last)
+                            }
                         }
-                    )
-                    stateHolder.value = next
-                    emit(next)
+                    }
                 }
             }
-        }
+        }.buffer(0)
     }
 }

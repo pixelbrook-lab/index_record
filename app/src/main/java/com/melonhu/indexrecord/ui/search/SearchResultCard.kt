@@ -60,7 +60,8 @@ internal fun SearchResultCard(
     item: SearchResultItem,
     highlightTerms: List<String>,
     onClick: () -> Unit,
-    onImageClick: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> }
+    onImageClick: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
+    wasSelected: Boolean = false
 ) {
     val record = item.record
     val primaryTerm = highlightTerms.firstOrNull().orEmpty()
@@ -113,7 +114,8 @@ internal fun SearchResultCard(
                 }
 
                 Text(
-                    text = presentation.capturedAt,
+                    text = if (wasSelected) stringResource(R.string.archive_search_recent, presentation.capturedAt)
+                        else presentation.capturedAt,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline
                 )
