@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,7 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 internal data class NasMediaRelayStats(
     val uploadedCount: Int = 0,
@@ -50,6 +52,7 @@ internal object NasMediaRelayManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drainMutex = Mutex()
     private val drainScheduled = AtomicBoolean(false)
+    private val archiveEpoch = AtomicLong()
     private var networkRetries = 0
     private val seenLock = Any()
     private val seenUrls = object : LinkedHashMap<String, Boolean>(512, 0.75f, true) {
@@ -155,6 +158,15 @@ internal object NasMediaRelayManager {
         seenUrls[url] = true
     }
 
+    /** A different library must not inherit URL hits from the previous NAS. Keep all staged files. */
+    fun resetArchiveCache() {
+        archiveEpoch.incrementAndGet()
+        synchronized(seenLock) { seenUrls.clear() }
+        retryCounts.clear()
+        networkRetries = 0
+        kickUpload()
+    }
+
     fun clearStagingAndReset() {
         scope.launch {
             clearStagingAndResetSync()
@@ -173,6 +185,12 @@ internal object NasMediaRelayManager {
 
     fun onConfigChanged() {
         val cfg = NasSettings.current()
+        appContext?.let { context ->
+            scope.launch {
+                NasSyncJobs.request(context, NasSyncJobs.PERIODIC)
+                NasSyncJobs.request(context, NasSyncJobs.MEDIA)
+            }
+        }
         if (!cfg.enabled || !cfg.mediaRelayEnabled) {
             clearStagingAndReset()
         } else if (cfg.isConfigured) {
@@ -247,6 +265,7 @@ internal object NasMediaRelayManager {
         if (!drainScheduled.compareAndSet(false, true)) return
         scope.launch {
             try {
+                appContext?.let { NasSyncJobs.request(it, NasSyncJobs.MEDIA) }
                 if (debounceMs > 0L) delay(debounceMs)
                 drainScheduled.set(false)
                 drainPending()
@@ -258,6 +277,13 @@ internal object NasMediaRelayManager {
                 Log.w(TAG, "Relay drain failed", e)
             }
         }
+    }
+
+    internal suspend fun runBackgroundRelay(): Boolean {
+        val cfg = NasSettings.current()
+        if (NasSyncJobs.constraints(cfg, NasSyncJobs.MEDIA) == null) return false
+        drainPending()
+        return _stats.value.pendingCount > 0 && NasSettings.current().mediaRelayEnabled
     }
 
     internal suspend fun drainPending() {
@@ -309,6 +335,7 @@ internal object NasMediaRelayManager {
         }
 
         while (true) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val latestCfg = configProvider()
             if (!latestCfg.isConfigured || !latestCfg.mediaRelayEnabled) {
                 clearDirectory(dir)
@@ -326,6 +353,7 @@ internal object NasMediaRelayManager {
                 return
             }
 
+            val epoch = archiveEpoch.get()
             val uniqueUrls = batch.map { it.url }.distinct()
             val existingSet = try {
                 checkExists(latestCfg, uniqueUrls)
@@ -349,6 +377,8 @@ internal object NasMediaRelayManager {
             var transientNetworkError: String? = null
 
             for (item in batch) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                if (archiveEpoch.get() != epoch) return
                 if (configProvider() != latestCfg || (latestCfg.mediaRelayWifiOnly && !isWifiProvider())) break
                 if (item.url in existingSet || isUrlRecentlyHandled(item.url)) {
                     markUrlHandled(item.url)
@@ -359,6 +389,7 @@ internal object NasMediaRelayManager {
                 }
                 try {
                     val res = uploadItem(latestCfg, item)
+                    if (archiveEpoch.get() != epoch || configProvider() != latestCfg) return
                     if (res.ok) {
                         markUrlHandled(item.url)
                         deleteItem(item)

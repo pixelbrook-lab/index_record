@@ -204,7 +204,7 @@ object DataProcessor {
                     if (processedRawIds.isNotEmpty()) rawBox.remove(*processedRawIds)
                 }
                 val persisted = recordRepository.drainPersisted()
-                RecordStorageEvents.notifyRecordsPersisted(persisted)
+                RecordStorageEvents.notifyRecordsPersisted(persisted, recordRepository.drainSnapshotIds())
                 // 入库量按平台汇总：漏斗最后一段必须是真实写进数据库的条数。
                 persisted.groupBy { it.platform }.forEach { (platform, records) ->
                     DiagnosticsRecorder.recordWritten(platform, records.size)

@@ -52,7 +52,10 @@ internal interface RecordSnapshotStorage {
     fun removePending(snapshot: PendingRecordSnapshot) {}
 }
 
-private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : RecordSnapshotStorage {
+private class ObjectBoxSnapshotStorage(
+    private val box: Box<RecordSnapshot>,
+    private val onAppend: (Long) -> Unit
+) : RecordSnapshotStorage {
     private val pendingBox = box.store.boxFor(PendingRecordSnapshot::class.java)
     override fun findPending(key: String): PendingRecordSnapshot? {
         val query = pendingBox.query().equal(PendingRecordSnapshot_.key, key, CASE_SENSITIVE).build()
@@ -97,7 +100,7 @@ private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : R
             .between(RecordSnapshot_.captureTime, time - REDDIT_LEGACY_VISIT_WINDOW, time + REDDIT_LEGACY_VISIT_WINDOW).build()
         return try { query.find() } finally { query.close() }
     }
-    override fun append(snapshot: RecordSnapshot) { box.put(snapshot) }
+    override fun append(snapshot: RecordSnapshot) { onAppend(box.put(snapshot)) }
 }
 
 internal const val PENDING_HISTORY_TTL_MILLIS = 7L * 24 * 60 * 60 * 1000
@@ -130,8 +133,16 @@ internal fun archiveLegacyIndexForIdentity(
 }
 
 internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) : RecordRepository {
-    override val history: RecordSnapshotStorage = ObjectBoxSnapshotStorage(box.store.boxFor(RecordSnapshot::class.java))
+    private val appendedSnapshotIds = ArrayList<Long>()
+    override val history: RecordSnapshotStorage =
+        ObjectBoxSnapshotStorage(box.store.boxFor(RecordSnapshot::class.java)) { appendedSnapshotIds.add(it) }
     private val persistedBatch = LinkedHashMap<Long, UniversalRecord>()
+
+    fun collectImportedSnapshots(snapshots: List<RecordSnapshot>) {
+        for (snapshot in snapshots) appendedSnapshotIds.add(snapshot.id)
+    }
+
+    fun drainSnapshotIds(): LongArray = appendedSnapshotIds.toLongArray().also { appendedSnapshotIds.clear() }
 
     fun drainPersisted(): List<UniversalRecord> {
         if (persistedBatch.isEmpty()) return emptyList()

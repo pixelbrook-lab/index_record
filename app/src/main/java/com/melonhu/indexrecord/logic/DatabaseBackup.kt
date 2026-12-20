@@ -205,6 +205,7 @@ internal class ObjectBoxBackupStorage(
     override fun appendSnapshots(snapshots: List<RecordSnapshot>) {
         if (snapshots.isEmpty()) return
         snapshotBox.put(snapshots)
+        objectBoxRepository.collectImportedSnapshots(snapshots)
     }
 
     override fun insertRawDataBatch(items: List<RawData>) {
@@ -419,7 +420,7 @@ internal class DatabaseBackupManager(
         }.also {
             val repo = storage.repository
             if (repo is ObjectBoxRecordRepository) {
-                RecordStorageEvents.notifyRecordsPersisted(repo.drainPersisted())
+                RecordStorageEvents.notifyRecordsPersisted(repo.drainPersisted(), repo.drainSnapshotIds())
             }
         }
     }

@@ -11,6 +11,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.ConcurrentHashMap
 
 internal data class NasSyncCursorState(
     val version: Int = CURRENT_VERSION,
@@ -161,9 +164,10 @@ internal data class NasSyncCursorState(
  *   automatically restores from `.bak` if healthy, or enters in-memory protection mode (`corruptProtected`)
  *   so disk data is never overwritten with an empty ledger.
  */
-internal class NasSyncStateStore(private val file: File) {
+internal class NasSyncStateStore(private val file: File, internal val outbox: NasOutbox? = null) {
     private val lock = Any()
     private val backupFile: File = File(file.parentFile, "${file.name}.bak")
+    private val replacing = File(file.parentFile, "${file.name}.replacing")
     private var cached: NasSyncCursorState? = null
     private var dirty: Boolean = false
 
@@ -178,30 +182,43 @@ internal class NasSyncStateStore(private val file: File) {
     fun isLoaded(): Boolean = synchronized(lock) { cached != null }
 
     fun peekCached(): NasSyncCursorState? = synchronized(lock) { cached }
+    internal fun hasCheckpointFile() = file.isFile
 
     fun load(): NasSyncCursorState = synchronized(lock) {
         cached?.let { return it }
+        if (replacing.exists()) {
+            corruptProtected = true
+            return NasSyncCursorState().also { cached = it }
+        }
+        val base = readCheckpoint()
+        if (outbox?.exists == true && !corruptProtected) {
+            if (recoveredFromBackup || (!file.isFile && outbox.hasCheckpoint())) outbox.markForReconciliation()
+            val replayed = outbox.replay(base)
+            dirty = replayed !== base
+            cached = replayed
+            return replayed
+        }
+        cached = base
+        base
+    }
 
+    private fun readCheckpoint(): NasSyncCursorState {
         if (!file.isFile) {
             if (backupFile.isFile) {
                 val fromBak = runCatching { parseFileStreaming(backupFile) }.getOrNull()
                 if (fromBak != null) {
                     recoveredFromBackup = true
                     corruptProtected = false
-                    cached = fromBak
-                    runCatching { saveLocked(fromBak) }
+                    runCatching { writeAtomicallyWithoutRotatingBackup(fromBak) }
                     return fromBak
                 }
             }
-            val empty = NasSyncCursorState()
-            cached = empty
-            return empty
+            return NasSyncCursorState()
         }
 
         val parsed = runCatching { parseFileStreaming(file) }.getOrNull()
         if (parsed != null) {
             corruptProtected = false
-            cached = parsed
             return parsed
         }
 
@@ -215,15 +232,26 @@ internal class NasSyncStateStore(private val file: File) {
         if (recovered != null) {
             recoveredFromBackup = true
             corruptProtected = false
-            cached = recovered
             runCatching { writeAtomicallyWithoutRotatingBackup(recovered) }
             return recovered
         }
 
         corruptProtected = true
-        val fallback = NasSyncCursorState()
-        cached = fallback
-        return fallback
+        return NasSyncCursorState()
+    }
+
+    // Live synchronization owns a concurrent ACK index. Avoid cloning every 100k-key
+    // map for a 75-row sub-batch. Standalone JSON stores retain snapshot semantics.
+    private fun <V> ackMap(current: Map<String, V>): MutableMap<String, V> = when {
+        outbox == null -> LinkedHashMap(current)
+        current is ConcurrentHashMap -> current
+        else -> ConcurrentHashMap(current)
+    }
+
+    private fun ackSet(current: Set<String>): MutableSet<String> = when {
+        outbox == null -> LinkedHashSet(current)
+        current is ConcurrentHashMap.KeySetView<String, *> -> current
+        else -> ConcurrentHashMap.newKeySet<String>().apply { addAll(current) }
     }
 
     fun recordAcked(
@@ -236,20 +264,23 @@ internal class NasSyncStateStore(private val file: File) {
         recordSignatures: Map<String, String> = emptyMap()
     ): NasSyncCursorState = synchronized(lock) {
         val current = load()
+        if (!corruptProtected) outbox?.journal(
+            ackedRecordKeys, ackedSnapshotKeys, recordCaptureTimes, recordSignatures, nowMillis
+        )
         // Snapshot-only batches should not duplicate all 75k+ record entries and vice versa.
         val nextRecords = if (ackedRecordKeys.isEmpty()) current.ackedRecords else
-            LinkedHashMap(current.ackedRecords).apply {
+            ackMap(current.ackedRecords).apply {
                 for (k in ackedRecordKeys) put(k, recordCaptureTimes[k]?.takeIf { it > 0L } ?: nowMillis)
             }
         val nextSignatures = if (ackedRecordKeys.isEmpty()) current.ackedRecordSignatures else
-            LinkedHashMap(current.ackedRecordSignatures).apply {
+            ackMap(current.ackedRecordSignatures).apply {
                 for (k in ackedRecordKeys) {
                     val sig = recordSignatures[k]
                     if (sig != null) put(k, sig) else remove(k)
                 }
             }
         val nextSnaps = if (ackedSnapshotKeys.isEmpty()) current.ackedSnapshotKeys else
-            LinkedHashSet(current.ackedSnapshotKeys).apply { addAll(ackedSnapshotKeys) }
+            ackSet(current.ackedSnapshotKeys).apply { addAll(ackedSnapshotKeys) }
         val next = current.copy(
             version = NasSyncCursorState.CURRENT_VERSION,
             lastSyncAt = nowMillis,
@@ -262,6 +293,7 @@ internal class NasSyncStateStore(private val file: File) {
         dirty = true
         if (persistNow) {
             saveLocked(next)
+            if (!corruptProtected) outbox?.committedCheckpoint()
             dirty = false
         }
         return next
@@ -271,6 +303,7 @@ internal class NasSyncStateStore(private val file: File) {
         val current = cached ?: return
         if (!dirty) return
         saveLocked(current)
+        if (!corruptProtected) outbox?.committedCheckpoint()
         dirty = false
     }
 
@@ -303,11 +336,36 @@ internal class NasSyncStateStore(private val file: File) {
         )
         cached = next
         saveLocked(next)
+        if (!corruptProtected) outbox?.committedCheckpoint()
         dirty = false
         return next
     }
 
+    /**
+     * The caller holds the synchronization gate and has validated the new archive.
+     * Mark the transition first: if interrupted, neither an old backup nor a stale
+     * ACK journal may silently authorize operations against the newly bound NAS.
+     */
+    fun replaceVerified(state: NasSyncCursorState) = synchronized(lock) {
+        file.parentFile?.mkdirs()
+        val tmp = File(file.parentFile, "${file.name}.verified.tmp")
+        writeJsonToFile(tmp, state)
+        replacing.outputStream().use { it.write(1); it.fd.sync() }
+        corruptProtected = true
+        cached = null
+        dirty = false
+        Files.deleteIfExists(backupFile.toPath())
+        outbox?.reset()
+        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        outbox?.committedCheckpoint()
+        Files.delete(replacing.toPath())
+        cached = state
+        recoveredFromBackup = false
+        corruptProtected = false
+    }
+
     fun clear() = synchronized(lock) {
+        if (outbox != null) return@synchronized replaceVerified(NasSyncCursorState())
         cached = NasSyncCursorState()
         dirty = false
         corruptProtected = false
