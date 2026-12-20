@@ -129,7 +129,9 @@ class NgaParserTest {
 
         val reply2 = records[2]
         assertEquals("nga_comment_888078033", reply2.platformId)
-        assertEquals("nga_comment_888012054", reply2.parentId)
+        assertEquals("nga_post_47912491", reply2.parentId)
+        assertEquals("nga_comment_888012054",
+            JsonParser.parseString(reply2.extraMetadata).asJsonObject.getAsJsonArray("reference_ids").single().asString)
         assertTrue(reply2.content.contains("<blockquote>"))
         assertTrue(reply2.content.contains("@我很难不变态"))
         assertTrue(reply2.content.contains("<p>异度2地图引导稀烂</p>"))

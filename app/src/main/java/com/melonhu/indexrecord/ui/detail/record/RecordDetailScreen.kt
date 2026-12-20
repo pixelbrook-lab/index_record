@@ -60,7 +60,9 @@ fun RecordDetailScreen(
     record: UniversalRecord,
     onBack: () -> Unit,
     onOpenRecord: (UniversalRecord) -> Unit = {},
-    listState: LazyListState = rememberLazyListState()
+    listState: LazyListState = rememberLazyListState(),
+    discussion: @Composable (RecordContent) -> Unit = {},
+    onOpenQuestion: ((RecordContent) -> Unit)? = null
 ) {
     var commentSort by rememberSaveable { mutableStateOf(RecordDetailCommentSort.DEFAULT) }
     var viewerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -107,7 +109,16 @@ fun RecordDetailScreen(
                     .padding(horizontal = 16.dp),
                 state = listState
             ) {
-                item { RecordDetailHeader(detailRecord, onImageClick) }
+                item {
+                    val questionClick = onOpenQuestion?.takeIf {
+                        detailRecord.platform == "zhihu" && detailRecord.recordType == "answer"
+                    }
+                    RecordDetailHeader(detailRecord, onImageClick = onImageClick,
+                        onOpenQuestion = questionClick?.let { open -> { open(detailRecord) } })
+                }
+                if (detailRecord.platform != "zhihu" || data.snapshot.rootRecord?.recordType !in setOf("article", "pin")) {
+                    item(key = "discussion-nav") { discussion(detailRecord) }
+                }
                 item { RecordDetailBody(detailRecord, onImageClick) }
                 item { RecordDetailMetadata(data.statistics, data.hasMetadata) }
                 item { RecordDetailRelatedRecord(data.snapshot.record, data.snapshot.related, onOpenRecord) }
@@ -117,7 +128,8 @@ fun RecordDetailScreen(
                         count = commentRows.size,
                         commentSort = commentSort,
                         platform = detailRecord.platform,
-                        hasNextPage = replySection.hasMore
+                        hasNextPage = replySection.hasMore,
+                        includesRemote = comments.any { it.id < 0 }
                     ) { commentSort = it }
                 }
                 item {

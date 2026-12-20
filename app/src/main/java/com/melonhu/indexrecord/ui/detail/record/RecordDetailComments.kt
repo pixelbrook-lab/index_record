@@ -39,11 +39,12 @@ internal fun RecordDetailCommentsHeader(
     commentSort: RecordDetailCommentSort,
     platform: String = "",
     hasNextPage: Boolean? = null,
+    includesRemote: Boolean = false,
     onSortChange: (RecordDetailCommentSort) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = recordDetailCommentCountLabel(platform, count),
+            text = if (includesRemote) "已加载 $count 条回复" else recordDetailCommentCountLabel(platform, count),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(vertical = 16.dp)

@@ -8,9 +8,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.DiscussionView
 
 /** Each visit owns its reading context, even when the same record occurs twice in the stack. */
-class DetailNavigationEntry internal constructor(val key: Long, val record: UniversalRecord) : ViewModelStoreOwner {
+class DetailNavigationEntry internal constructor(
+    val key: Long,
+    val record: UniversalRecord,
+    internal val directory: DiscussionView? = null
+) : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     internal var compositionCount = 0
     internal var removed = false
@@ -27,11 +32,29 @@ class DetailNavigationViewModel : ViewModel() {
         private set
 
     fun push(record: UniversalRecord) {
-        val current = stack.lastOrNull()?.record
-        if (current != null && current.platform == record.platform &&
+        val directory = if (record.platform == "zhihu" && record.recordType == "question") DiscussionView.MEMBERS else null
+        add(record, directory)
+    }
+
+    /** Keep the real entry as the anchor even if a question or thread page was never captured. */
+    internal fun pushDiscussion(record: UniversalRecord, view: DiscussionView) = add(record, view)
+
+    /** An in-flight NAS selection must not navigate after the user has already left its page. */
+    internal fun openFromDirectory(entry: DetailNavigationEntry, record: UniversalRecord) {
+        if (stack.lastOrNull() !== entry) return
+        val origin = stack.getOrNull(stack.lastIndex - 1)
+        if (origin != null && origin.directory == null && origin.record.platform == record.platform &&
+            origin.record.platformId == record.platformId) pop()
+        else push(record)
+    }
+
+    private fun add(record: UniversalRecord, directory: DiscussionView?) {
+        val top = stack.lastOrNull()
+        val current = top?.record
+        if (current != null && top.directory == directory && current.platform == record.platform &&
             current.recordType == record.recordType && current.platformId == record.platformId) return
         lastAction = Action.PUSH
-        stack.add(DetailNavigationEntry(nextKey++, record))
+        stack.add(DetailNavigationEntry(nextKey++, record, directory))
     }
 
     fun pop(): Boolean {

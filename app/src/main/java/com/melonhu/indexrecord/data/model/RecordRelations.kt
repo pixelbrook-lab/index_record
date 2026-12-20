@@ -19,12 +19,12 @@ internal enum class RelatedTargetState {
 
 /** The storage boundary is the only place that interprets the overloaded parentId column. */
 internal fun RecordContent.directRelation(): RecordRelation? {
-
+    if (platform == "zhihu" && recordType == "answer") {
+        return topicId()?.let { RecordRelation.AnswerToQuestion(RecordIdentity.of(platform, it)) }
+    }
     if (parentId.isBlank()) return null
     val target = RecordIdentity.of(platform, parentId)
     return when {
-        platform == "zhihu" && recordType == "answer" && parentId.startsWith("zhihu_question_") ->
-            RecordRelation.AnswerToQuestion(target)
         platform == "coolapk" && recordType == "answer" && parentId.startsWith("coolapk_question_") ->
             RecordRelation.AnswerToQuestion(target)
         platform == "douban" && recordType != "comment" && parentId.startsWith("douban_") ->
@@ -41,7 +41,8 @@ internal fun RecordContent.directRelation(): RecordRelation? {
             ?.let { RecordRelation.ReplyTo(target) }
         platform == "stage1st" && recordType == "comment" -> Stage1stThread.fromCommentId(platformId)
             ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
-            ?.let { RecordRelation.ReplyTo(target) }
+            // Older S1 rows stored the first quoted floor in parentId. It is a citation, not a reply.
+            ?.let { RecordRelation.ReplyTo(RecordIdentity.of(platform, it.parentId)) }
         recordType == "comment" -> RecordRelation.ReplyTo(target)
         platform in setOf("weibo", "threads", "bluesky") -> RecordRelation.ReferencesContent(target)
         else -> null

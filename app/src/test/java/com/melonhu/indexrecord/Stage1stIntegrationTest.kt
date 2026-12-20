@@ -6,6 +6,7 @@ import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.RecordIdentityKind
 import com.melonhu.indexrecord.data.model.RecordRelation
 import com.melonhu.indexrecord.data.model.Stage1stThread
+import com.melonhu.indexrecord.data.model.discussionReferences
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.bodyFormat
 import com.melonhu.indexrecord.data.model.directRelation
@@ -81,7 +82,7 @@ class Stage1stIntegrationTest {
     }
 
     @Test
-    fun parsesDiscuzModelPayloadWithQuoteHierarchyAndImages() {
+    fun parsesDiscuzModelPayloadWithSeparateQuoteLinksAndImages() {
         val payload = """
         {
           "source": "discuz_model",
@@ -158,8 +159,9 @@ class Stage1stIntegrationTest {
         assertEquals(RecordRelation.ReplyTo(mainPost.identity), floor2.directRelation())
 
         assertEquals("stage1st_comment_2200001_60000003", floor3.platformId)
-        assertEquals("stage1st_comment_2200001_60000002", floor3.parentId)
-        assertEquals(RecordRelation.ReplyTo(floor2.identity), floor3.directRelation())
+        assertEquals(mainPost.platformId, floor3.parentId)
+        assertEquals(RecordRelation.ReplyTo(mainPost.identity), floor3.directRelation())
+        assertEquals(listOf(floor2.platformId), floor3.discussionReferences())
 
         val threadObj: Stage1stThread = mainPost.stage1stThread()!!
         val foreign = UniversalRecord(
@@ -171,10 +173,7 @@ class Stage1stIntegrationTest {
         )
         val comments = listOf(floor2, floor3, foreign)
         assertEquals(2, selectStage1stComments(mainPost, threadObj, comments).size)
-        assertEquals(
-            listOf(floor3.platformId),
-            selectStage1stComments(floor2, threadObj, comments).map { it.platformId }
-        )
+        assertTrue(selectStage1stComments(floor2, threadObj, comments).isEmpty())
     }
 
     @Test

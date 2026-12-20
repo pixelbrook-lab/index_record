@@ -23,6 +23,7 @@ import com.melonhu.indexrecord.data.model.directRelation
 import com.melonhu.indexrecord.data.model.neteaseThread
 import com.melonhu.indexrecord.data.model.stage1stThread
 import com.melonhu.indexrecord.data.model.xiaohongshuNote
+import com.melonhu.indexrecord.data.model.zhihuContextHints
 
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.inCaptureRole
@@ -180,15 +181,20 @@ internal fun mergeLocalAndRemoteComments(
     localComments: List<UniversalRecord>,
     remoteComments: List<UniversalRecord>
 ): List<UniversalRecord> {
-    if (localComments.isEmpty()) return remoteComments.filter { it.identity != target.identity }
-    if (remoteComments.isEmpty()) return localComments
+    // Older NAS versions can return a question's answers as children of the question.
+    // Keep answers in the directory and never let them enter the reply tree.
+    val candidates = remoteComments.filter {
+        it.platform == target.platform && (target.platform != "zhihu" || it.recordType == "comment")
+    }
+    if (localComments.isEmpty() && target.platform != "zhihu") return candidates.filter { it.identity != target.identity }
+    if (remoteComments.isEmpty() && target.platform != "zhihu") return localComments
 
     val grouped = LinkedHashMap<RecordIdentity, MutableList<UniversalRecord>>()
     for (c in localComments) {
         if (c.identity == target.identity) continue
         grouped.getOrPut(c.identity) { ArrayList(2) }.add(c)
     }
-    for (c in remoteComments) {
+    for (c in candidates) {
         if (c.identity == target.identity) continue
         grouped.getOrPut(c.identity) { ArrayList(2) }.add(c)
     }
@@ -202,7 +208,23 @@ internal fun mergeLocalAndRemoteComments(
             merged.add(winner)
         }
     }
-    return merged
+    if (target.platform != "zhihu") return merged
+    // Legacy /records may flatten answers AND their children into a question detail.
+    // Only include descendants whose branch can be traced back to the requested identity.
+    val byId = merged.filter { it.recordType == "comment" }.associateBy { it.platformId }
+    val children = byId.values.groupBy { row ->
+        val direct = row.parentId
+        if (direct == target.platformId || direct in byId || !direct.startsWith("zhihu_comment_")) direct
+        else row.zhihuContextHints().firstOrNull { it == target.platformId || it in byId }
+    }
+    val reached = hashSetOf(target.platformId)
+    val pending = java.util.ArrayDeque<String>().apply { addLast(target.platformId) }
+    while (pending.isNotEmpty()) {
+        for (child in children[pending.removeFirst()].orEmpty()) {
+            if (reached.add(child.platformId)) pending.addLast(child.platformId)
+        }
+    }
+    return byId.values.filter { it.platformId in reached }
 }
 
 private fun hasMeaningfulDetailSupplement(

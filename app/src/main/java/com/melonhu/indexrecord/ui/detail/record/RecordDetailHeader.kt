@@ -29,7 +29,11 @@ import com.melonhu.indexrecord.ui.components.RatingStars
 
 
 @Composable
-internal fun RecordDetailHeader(record: RecordContent, onImageClick: (List<String>, Int) -> Unit) {
+internal fun RecordDetailHeader(
+    record: RecordContent,
+    onOpenQuestion: (() -> Unit)? = null,
+    onImageClick: (List<String>, Int) -> Unit
+) {
     Spacer(modifier = Modifier.height(16.dp))
     val presentation = recordHeaderPresentation(record)
     val titleImage = presentation.titleImage
@@ -51,6 +55,8 @@ internal fun RecordDetailHeader(record: RecordContent, onImageClick: (List<Strin
     if (com.melonhu.indexrecord.presentation.contentStructure(record).hasTitle) {
         Text(
             text = presentation.title,
+            modifier = if (onOpenQuestion == null) Modifier else
+                Modifier.clickable(onClickLabel = "查看同题回答", onClick = onOpenQuestion),
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground
