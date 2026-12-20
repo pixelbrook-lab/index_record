@@ -14,13 +14,15 @@ import java.util.regex.Pattern
 
 /**
  * 知乎回答解析器。
- * 支持 v1 HTML 页面回答与 v2 卡片模式回答。
+ * 支持 HTML 页面、v2 卡片与 v4 回答详情。
  */
 object ZhihuAnswerParser {
 
     private val PATTERN_HTML_ANSWER = Pattern.compile("https?://www\\.zhihu\\.com/appview/v2/answer/[^/]+/?")
     private val PATTERN_ZHIHU_ANSWER_V2 = Pattern.compile("https?://api\\.zhihu\\.com/answers/v2/([^/]+)/?")
-    private val PATTERN_ZHIHU_ANSWER_V4 = Pattern.compile("https?://(?:www\\.)?zhihu\\.com/api/v4/answers/(\\d+)/?")
+    private val PATTERN_ZHIHU_ANSWER_V4 = Pattern.compile(
+        "https?://(?:(?:www\\.)?zhihu\\.com/api|api\\.zhihu\\.com)/v4/answers/(\\d+)/?"
+    )
 
     private val gson = Gson()
 
@@ -39,26 +41,28 @@ object ZhihuAnswerParser {
             return listOfNotNull(record)
         }
         if (PATTERN_ZHIHU_ANSWER_V4.matcher(cleanUrl).matches()) {
-            return listOf(parseJsonAnswerV4(raw, cleanUrl))
+            return listOfNotNull(parseJsonAnswerV4(raw, cleanUrl))
         }
 
         return listOf(parseHtmlAnswerV1(raw, cleanUrl))
     }
 
-    private fun parseJsonAnswerV4(raw: RawData, cleanUrl: String): UniversalRecord {
+    private fun parseJsonAnswerV4(raw: RawData, cleanUrl: String): UniversalRecord? {
         val jsonParams = JsonParser.parseString(raw.json).asJsonObject
         val answerId = jsonParams.safeString("id").ifBlank { cleanUrl.trimEnd('/').substringAfterLast('/') }
         val rawContent = jsonParams.safeString("content")
             .ifBlank { jsonParams.safeObject("paid_info")?.safeString("content").orEmpty() }
+        // 部分 v4 请求只返回互动数据或摘要，不能用它覆盖已收录的正文。
+        if (rawContent.isBlank()) return null
         val content = zhihuHtmlToMarkdown(rawContent)
 
-        val authorObj = jsonParams.getAsJsonObject("author")
+        val authorObj = jsonParams.safeObject("author")
         val authorName = authorObj?.safeString("name")?.ifBlank { "知乎用户" } ?: "知乎用户"
         val authorId = authorObj?.safeString("id") ?: ""
         val authorAvatar = authorObj?.safeString("avatar_url") ?: ""
         val authorHeadline = authorObj?.safeString("headline") ?: ""
 
-        val questionData = jsonParams.getAsJsonObject("question")
+        val questionData = jsonParams.safeObject("question")
         val questionTitle = questionData?.safeString("title")?.ifBlank { "知乎回答 $answerId" } ?: "知乎回答 $answerId"
         val questionId = questionData?.safeString("id") ?: ""
 

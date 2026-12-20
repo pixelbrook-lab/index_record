@@ -5,10 +5,61 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.parser.ParseResult
 import com.melonhu.indexrecord.parser.ParserRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ZhihuAnswerParserTest {
+
+    @Test
+    fun v4AnswerRoutesBothApiAndWebHostsThroughRegistry() {
+        val body = """
+            {"id":"123","content":"<p>回答正文</p>","author":{"name":"作者"},
+             "question":{"id":"456","title":"问题标题"}}
+        """.trimIndent()
+        for (url in listOf(
+            "https://api.zhihu.com/v4/answers/123",
+            "https://www.zhihu.com/api/v4/answers/123",
+            "https://zhihu.com/api/v4/answers/123/"
+        )) {
+            val raw = RawData(url = "$url?include=content", json = body, hostApp = "com.zhihu.android")
+            val result = ParserRegistry.parseResult(raw, url)
+            assertTrue(url, result is ParseResult.Success)
+            val record = result.records.single()
+            assertEquals("zhihu_answer_123", record.platformId)
+            assertEquals("zhihu_question_456", record.parentId)
+            assertEquals("问题标题", record.title)
+            assertEquals("作者", record.authorName)
+            assertEquals("回答正文", record.content)
+        }
+    }
+
+    @Test
+    fun v4MetadataOnlyDoesNotCreateAnAnswer() {
+        val url = "https://api.zhihu.com/v4/answers/123"
+        val body = """{"id":"123","voteup_count":12,"content":null,"excerpt":"摘要"}"""
+        val result = ParserRegistry.parseResult(RawData(url = url, json = body, hostApp = "com.zhihu.android"), url)
+        assertTrue(result is ParseResult.Success)
+        assertTrue(result.records.isEmpty())
+    }
+
+    @Test
+    fun v4UsesPathIdWhenAuthorAndQuestionAreNull() {
+        val url = "https://api.zhihu.com/v4/answers/123/"
+        val body = """{"content":"<p>正文</p>","author":null,"question":null}"""
+        val result = ParserRegistry.parseResult(RawData(url = url, json = body, hostApp = "com.zhihu.android"), url)
+        val record = result.records.single()
+        assertEquals("zhihu_answer_123", record.platformId)
+        assertEquals("", record.parentId)
+        assertEquals("正文", record.content)
+    }
+
+    @Test
+    fun v4MatcherOnlyAcceptsAnswerDetailUrls() {
+        assertFalse(ZhihuAnswerParser.canHandle("https://api.zhihu.com/v4/answers/123/comments"))
+        assertFalse(ZhihuAnswerParser.canHandle("https://api.zhihu.com/v4/answers/not-an-id"))
+        assertFalse(ZhihuAnswerParser.canHandle("https://other.zhihu.com/v4/answers/123"))
+    }
 
     @Test
     fun appviewPaidAnswerExtractsPaidInfoContent() {
