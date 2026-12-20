@@ -7,7 +7,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.IOException
 
-/** ObjectBox and the ACK file are the durable queue. Coalesce noisy Android callbacks. */
+/** Coalesce noisy Android callbacks. The durable outbox remains authoritative if this process exits. */
 internal class NasCatchup(
     scope: CoroutineScope,
     private val allowed: () -> Boolean,

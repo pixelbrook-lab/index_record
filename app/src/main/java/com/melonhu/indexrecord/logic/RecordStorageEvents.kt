@@ -6,6 +6,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 internal interface RecordStorageObserver {
     fun onRecordsPersisted(records: List<UniversalRecord>) {}
+    fun onBatchCommitted(records: List<UniversalRecord>, snapshotIds: LongArray) {
+        if (records.isNotEmpty()) onRecordsPersisted(records)
+    }
     fun onDatabaseCleared() {}
 }
 
@@ -25,11 +28,11 @@ internal object RecordStorageEvents {
         observers.remove(observer)
     }
 
-    fun notifyRecordsPersisted(records: List<UniversalRecord>) {
-        if (records.isEmpty()) return
+    fun notifyRecordsPersisted(records: List<UniversalRecord>, snapshotIds: LongArray = longArrayOf()) {
+        if (records.isEmpty() && snapshotIds.isEmpty()) return
         for (observer in observers) {
             try {
-                observer.onRecordsPersisted(records)
+                observer.onBatchCommitted(records, snapshotIds)
             } catch (t: Throwable) {
                 runCatching { Log.e(TAG, "Observer failed in onRecordsPersisted", t) }
             }
