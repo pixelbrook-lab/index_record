@@ -23,8 +23,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import com.melonhu.indexrecord.share.AnswerShareActivity
+import com.melonhu.indexrecord.share.XhsShareActivity
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 
@@ -88,10 +89,14 @@ fun RecordDetailScreen(
                 title = recordDetailTitle(detailRecord),
                 onBack = onBack,
                 actions = {
-                    if (detailRecord.platform == "zhihu" && detailRecord.recordType == "answer") {
-                        val host = LocalContext.current as? android.app.Activity
-                        IconButton(onClick = { if (host != null) AnswerShareActivity.launch(host, detailRecord) }) {
+                    val host = LocalActivityResultRegistryOwner.current as? android.app.Activity
+                    if (host != null && detailRecord.platform == "zhihu" && detailRecord.recordType == "answer") {
+                        IconButton(onClick = { AnswerShareActivity.launch(host, detailRecord) }) {
                             Icon(Icons.Default.Share, contentDescription = "分享全文")
+                        }
+                    } else if (host != null && detailRecord.platform == "xiaohongshu" && detailRecord.recordType == "image_note") {
+                        IconButton(onClick = { XhsShareActivity.launch(host, detailRecord) }) {
+                            Icon(Icons.Default.Share, contentDescription = "分享图文")
                         }
                     }
                     RecordHistoryAction(record)

@@ -319,7 +319,8 @@ object XiaohongshuParser : RawDataParser {
     }
 
     private fun extractNoteImages(obj: JsonObject): List<String> {
-        val urls = LinkedHashSet<String>()
+        // 留住笔记中的每个位置，下载与索引阶段再按地址去重。
+        val urls = mutableListOf<String>()
         val list = obj.arr("images_list") ?: obj.arr("image_list")
         list?.forEach { el ->
             if (!el.isJsonObject) return@forEach
@@ -332,7 +333,7 @@ object XiaohongshuParser : RawDataParser {
             val normalized = upgradeHttps(candidate)
             if (normalized.isNotBlank()) urls.add(normalized)
         }
-        return urls.toList()
+        return urls
     }
 
     private fun extractCommentImages(obj: JsonObject): List<String> {

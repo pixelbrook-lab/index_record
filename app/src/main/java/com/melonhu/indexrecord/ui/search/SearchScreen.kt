@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.ui.search
 
 import android.text.format.Formatter
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -100,6 +101,8 @@ import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendDisplay
+import com.melonhu.indexrecord.share.XhsLink
+import com.melonhu.indexrecord.share.XhsShareActivity
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.filterPlatformLabel
@@ -132,6 +135,13 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
     val navigation: DetailNavigationViewModel = viewModel(key = "search_detail_nav")
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
+    val host = LocalActivityResultRegistryOwner.current as? android.app.Activity
+    var noteLink by remember { mutableStateOf<String?>(null) }
+    val openNote = {
+        keyboardController?.hide()
+        noteLink?.let { if (host != null) XhsShareActivity.openLink(host, it) }
+        Unit
+    }
     var showProgressSheet by remember { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var pickingStart by remember { mutableStateOf(true) }
@@ -164,8 +174,12 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     .padding(padding)
             ) {
                 OutlinedTextField(
-                    value = query,
-                    onValueChange = viewModel::updateQuery,
+                    value = noteLink ?: query,
+                    onValueChange = { text ->
+                        // Keep pasted note links and their tracking parameters out of remote search and history.
+                        noteLink = text.takeIf { host != null && XhsLink.fromText(it) != null }
+                        viewModel.updateQuery(if (noteLink != null) "" else text)
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -183,8 +197,8 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                         )
                     },
                     trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.updateQuery("") }) {
+                        if (query.isNotEmpty() || noteLink != null) {
+                            IconButton(onClick = { noteLink = null; viewModel.updateQuery("") }) {
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = stringResource(R.string.common_clear)
@@ -203,9 +217,17 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = {
                         keyboardController?.hide()
-                        viewModel.submitSearch()
+                        if (noteLink != null) openNote() else viewModel.submitSearch()
                     })
                 )
+
+                if (noteLink != null) {
+                    FilledTonalButton(
+                        onClick = openNote,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                    ) { Text("按链接匹配本机小红书笔记并排版") }
+                    return@Column
+                }
 
                 SearchFilterBar(
                     filter = filter,

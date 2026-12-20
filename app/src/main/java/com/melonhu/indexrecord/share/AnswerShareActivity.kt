@@ -1,15 +1,8 @@
 package com.melonhu.indexrecord.share
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.Intent
 import android.os.Bundle
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import androidx.compose.ui.viewinterop.AndroidView
-import java.io.ByteArrayInputStream
 import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -33,7 +26,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import com.melonhu.indexrecord.data.model.RecordContent
 import kotlinx.coroutines.*
-import java.io.File
 
 class AnswerShareActivity:ComponentActivity(){
     private var result by mutableStateOf<AnswerFiles.Ready?>(null)
@@ -96,19 +88,7 @@ class AnswerShareActivity:ComponentActivity(){
         lifecycleScope.launch{
             try{
                 val file=if(fmt=="html")ready.file else AnswerFiles.alternate(applicationContext,ready,fmt)
-                val uri=SharedDocument.uri(applicationContext,file,fmt,asFile)
-                val type=SharedDocument.intentType(fmt,asFile)
-                val send=Intent(Intent.ACTION_SEND).apply{
-                    this.type=type
-                    putExtra(Intent.EXTRA_STREAM,uri)
-                    putExtra(Intent.EXTRA_TITLE,file.name)
-                    clipData=ClipData.newUri(contentResolver,file.name,uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(send,"分享全文").apply{
-                    clipData=send.clipData
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                })
+                SharedDocument.send(this@AnswerShareActivity, file, fmt, asFile, "分享全文")
             }catch(cancel:CancellationException){throw cancel}
             catch(e:Exception){
                 android.util.Log.w("IRAnswerShare","Share failed: "+e.javaClass.simpleName)
@@ -163,7 +143,7 @@ class AnswerShareActivity:ComponentActivity(){
                     Text(warnings.joinToString(" · "),Modifier.fillMaxWidth().background(Color(0xfffff3d7)).padding(12.dp,7.dp),
                         fontSize=13.sp,color=Color(0xff805400))
                 }
-                key(data.file.path) { WebArticle(data.file,Modifier.weight(1f).fillMaxWidth()) }
+                key(data.file.path) { OfflineArticle(data.file, Modifier.weight(1f).fillMaxWidth(), OfflineSource.ZHIHU) }
                 Column(Modifier.background(Color.White).fillMaxWidth().padding(16.dp,10.dp)){
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
                         Column(Modifier.weight(1f)){
@@ -184,43 +164,6 @@ class AnswerShareActivity:ComponentActivity(){
                 }
             }
         }
-    }
-
-    /** Preview exactly the bytes shared with the recipient, with no scripting or network requests. */
-    @Composable private fun WebArticle(file:File,modifier:Modifier){
-        AndroidView(
-            modifier=modifier,
-            factory={ctx->
-                WebView(ctx).apply {
-                    val local="https://appassets.androidplatform.net/answer/index.html"
-                    settings.javaScriptEnabled=false
-                    settings.allowFileAccess=false
-                    settings.allowContentAccess=false
-                    settings.domStorageEnabled=false
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls=true
-                    settings.displayZoomControls=false
-                    settings.cacheMode=android.webkit.WebSettings.LOAD_NO_CACHE
-                    webViewClient=object:WebViewClient(){
-                        override fun shouldInterceptRequest(view:WebView,request:WebResourceRequest):WebResourceResponse{
-                            if(request.isForMainFrame && request.url.toString()==local){
-                                return WebResourceResponse("text/html","utf-8",200,"OK",
-                                    mapOf("Cache-Control" to "no-store"),file.inputStream().buffered())
-                            }
-                            return WebResourceResponse("text/plain","utf-8",ByteArrayInputStream(byteArrayOf()))
-                        }
-                        override fun shouldOverrideUrlLoading(view:WebView,request:WebResourceRequest):Boolean{
-                            if(request.hasGesture() && request.url.scheme=="https" && request.url.host=="www.zhihu.com"){
-                                runCatching{ctx.startActivity(Intent(Intent.ACTION_VIEW,request.url).setPackage("com.zhihu.android"))}
-                            }
-                            return true
-                        }
-                    }
-                    loadUrl(local)
-                }
-            },
-            onRelease={web->web.stopLoading();web.destroy()}
-        )
     }
 
     companion object {
