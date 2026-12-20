@@ -399,12 +399,12 @@
     <string name="data_export_markdown_success_title">Markdown 导出完成</string>
     <string name="data_export_markdown_success_message">已导出 %1$d 篇 Markdown（共 %2$d 条，失败 %3$d 篇）。</string>
     <string name="data_export_delta_title">导出增量备份</string>
-    <string name="data_export_delta_desc">只打包上次导出之后的新增与变更，体积更小；恢复时需要先导入最近一次完整备份</string>
+    <string name="data_export_delta_desc">与自动备份分开记录进度。首次、切换目录或无法识别目录时生成全量包。</string>
     <string name="data_exporting_archive">正在导出增量备份…</string>
     <string name="data_export_delta_success_title">增量备份完成</string>
-    <string name="data_export_delta_success_message">记录 %1$d 条、快照 %2$d 条，跳过未变更记录 %3$d 条。\n恢复时请先导入最近一次完整备份，再导入本文件。</string>
+    <string name="data_export_delta_success_message">记录 %1$d 条、快照 %2$d 条，跳过未变更记录 %3$d 条。恢复时请按顺序导入全量包和后续各个增量包。</string>
     <string name="data_auto_backup_title">启动时自动备份</string>
-    <string name="data_auto_backup_desc">距上次备份满 24 小时，启动时自动增量备份到应用目录</string>
+    <string name="data_auto_backup_desc">每隔 24 小时在启动时检查。首次全量，以后增量。</string>
     <string name="data_import_title">导入数据库</string>
     <string name="data_import_desc">从备份的 zip 文件导入</string>
     <string name="data_importing">正在导入并合并…</string>
@@ -485,4 +485,10 @@
     <string name="diagnostics_journal_size">当前诊断日志 %1$s</string>
     <string name="diagnostics_enabled_title">记录采集日志</string>
     <string name="diagnostics_enabled_desc">关闭后不再写入新事件，已有日志保留</string>
+    <string name="data_auto_folder">自动备份目录</string>
+    <string name="data_auto_default">应用专属目录</string>
+    <string name="data_auto_reset">恢复应用专属目录</string>
+    <string name="data_folder_failed">备份未完成，请检查目录权限和可用空间</string>
+    <string name="data_baseline_success">已保存新的全量基线</string>
+    <string name="data_baseline_summary">已保存 %1$d 条记录和 %2$d 条快照。请保留此文件和后续增量包。</string>
 </resources>

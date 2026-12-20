@@ -1,32 +1,24 @@
 package com.melonhu.indexrecord.logic
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.Log
 import com.melonhu.indexrecord.BuildConfig
-import com.melonhu.indexrecord.logic.export.ArchiveExportResult
-import com.melonhu.indexrecord.logic.export.AutoBackupConfig
-import com.melonhu.indexrecord.logic.export.AutoBackupPolicy
-import com.melonhu.indexrecord.logic.export.BackupCursor
-import com.melonhu.indexrecord.logic.export.BackupCursorStore
-import com.melonhu.indexrecord.logic.export.ExportSource
-import com.melonhu.indexrecord.logic.export.IncrementalArchiveWriter
-import com.melonhu.indexrecord.logic.export.MarkdownZipExportResult
-import com.melonhu.indexrecord.logic.export.MarkdownZipExporter
+import com.melonhu.indexrecord.logic.export.*
 import java.io.File
+import java.io.IOException
 import java.io.OutputStream
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * 导出功能的 Android 入口：负责选目录、落盘、维护游标。
- * 真正的导出/增量判定都在 logic/export 下，与 Android 无关。
- */
 internal class RecordExportManager(
     context: Context,
     private val source: ExportSource = ObjectBoxExportSource()
 ) {
-    private val appContext = context.applicationContext
-    private val cursorStore = BackupCursorStore(File(root(), CURSOR_FILE))
-
-    /** 应用专属外部目录，用于自动备份等无需交互的增量存档。 */
-    fun exportRoot(): File = root().also { it.mkdirs() }
+    private val app = context.applicationContext
+    private val state = File(app.noBackupFilesDir, "archive-progress")
 
     fun exportMarkdownZip(
         outputStream: OutputStream,
@@ -34,89 +26,111 @@ internal class RecordExportManager(
     ): MarkdownZipExportResult =
         MarkdownZipExporter(source).export(outputStream, onProgress = onProgress)
 
-    fun exportArchive(
-        outputStream: OutputStream,
-        incremental: Boolean,
-        includeRawData: Boolean,
-        saveCursor: Boolean = true,
-        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
-    ): ArchiveExportResult {
-        val base = if (incremental) cursorStore.load() else null
-        val result = IncrementalArchiveWriter(source).write(
-            outputStream = outputStream,
-            base = base,
-            includeRawData = includeRawData,
-            appVersionName = BuildConfig.VERSION_NAME,
-            appVersionCode = BuildConfig.VERSION_CODE,
-            onProgress = onProgress
-        )
-        if (saveCursor) {
-            cursorStore.save(result.cursor)
+    private fun write(file: File, base: BackupCursor?, includeRaw: Boolean, progress: (Int, Int) -> Unit) =
+        file.outputStream().use {
+            IncrementalArchiveWriter(source).write(
+                it, base, includeRaw, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, onProgress = progress
+            )
         }
-        return result
+
+    fun exportManual(
+        uri: Uri, staged: File, includeRaw: Boolean,
+        progress: (Int, Int) -> Unit, publish: (File) -> Unit
+    ): ArchiveExportResult {
+        val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        val target = BackupChannel.manualDestination(uri.authority, id) + "/raw=" + includeRaw
+        return BackupChannel(state, false).deliver(target,
+            build = { base -> write(staged, base, includeRaw, progress) },
+            publish = { publish(staged) }
+        )
     }
 
-    fun commitArchiveCursor(cursor: BackupCursor) {
-        cursorStore.save(cursor)
+    fun automatic(config: AutoBackupConfig, tree: Uri?): Boolean {
+        val root = File(app.getExternalFilesDir(null) ?: app.filesDir, "index_record_export")
+        val destination = tree?.toString() ?: root.absolutePath
+        val channel = BackupChannel(state, true)
+        if (!AutoBackupPolicy.isDue(config, System.currentTimeMillis(), channel.lastSuccess(destination))) return false
+        val directory = if (tree == null) root else app.cacheDir
+        check(directory.isDirectory || directory.mkdirs())
+        val stage = File.createTempFile(".index-backup-", ".part", directory)
+        try {
+            channel.deliver(destination,
+                build = { base -> write(stage, base, false) { _, _ -> } },
+                publish = { result ->
+                    val name = AutoBackupPolicy.archiveFileName(result.cursor.lastExportAt, result.incremental)
+                    if (tree == null) {
+                        val target = File(root, name)
+                        if (target.exists()) throw IOException("Backup already exists")
+                        Files.move(stage.toPath(), target.toPath())
+                    } else {
+                        publishToTree(tree, name, stage)
+                    }
+                }
+            )
+            return true
+        } finally {
+            stage.delete()
+        }
     }
 
-    fun lastExportAt(): Long = cursorStore.load()?.lastExportAt ?: 0L
-
-    fun autoBackupFile(now: Long = System.currentTimeMillis()): File =
-        File(root(), AutoBackupPolicy.archiveFileName(now, incremental = true))
-
-    private fun root(): File =
-        File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, ROOT_DIR)
-
-    private companion object {
-        const val ROOT_DIR = "index_record_export"
-        const val CURSOR_FILE = "backup-cursor.json"
+    private fun publishToTree(tree: Uri, name: String, stage: File) {
+        val resolver = app.contentResolver
+        val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val file = DocumentsContract.createDocument(resolver, parent, "application/zip", name)
+            ?: throw IOException("Could not create backup")
+        val output = resolver.openOutputStream(file, "wt") ?: throw IOException("Cannot open backup")
+        output.use { dest -> stage.inputStream().use { check(it.copyTo(dest) == stage.length()) } }
     }
 }
 
-/**
- * 启动时检查一次自动备份。
- *
- * 刻意不引入 WorkManager：这个功能的目的是「别让数据只有一份副本」，不是精确准点；
- * 为一个自托管归档工具增加常驻调度依赖并不划算。代价是只有打开 App 才会触发。
- */
 internal object AutoBackupRunner {
     private const val PREFS_NAME = "record_export"
     private const val KEY_ENABLED = "auto_backup_enabled"
     private const val KEY_INTERVAL_HOURS = "auto_backup_interval_hours"
-    private const val DEFAULT_INTERVAL_HOURS = 24
+    private const val TREE = "auto_backup_tree"
+    private const val FAILED = "auto_backup_failed"
+    private val running = AtomicBoolean()
 
     fun isEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_ENABLED, false)
-
     fun setEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
-
     fun intervalHours(context: Context): Int =
-        AutoBackupPolicy.normalizeInterval(prefs(context).getInt(KEY_INTERVAL_HOURS, DEFAULT_INTERVAL_HOURS))
-
+        AutoBackupPolicy.normalizeInterval(prefs(context).getInt(KEY_INTERVAL_HOURS, 24))
     fun setIntervalHours(context: Context, hours: Int) {
         prefs(context).edit().putInt(KEY_INTERVAL_HOURS, AutoBackupPolicy.normalizeInterval(hours)).apply()
     }
 
-    fun runIfDue(context: Context) {
-        val appContext = context.applicationContext
-        val config = AutoBackupConfig(
-            enabled = isEnabled(appContext),
-            intervalHours = intervalHours(appContext),
-            incremental = true
-        )
-        if (!config.enabled) return
+    fun tree(context: Context) = prefs(context).getString(TREE, null)?.let(Uri::parse)
+    fun failed(context: Context) = prefs(context).getBoolean(FAILED, false)
 
-        val manager = RecordExportManager(appContext)
-        if (!AutoBackupPolicy.isDue(config, System.currentTimeMillis(), manager.lastExportAt())) return
+    fun setTree(context: Context, uri: Uri?) {
+        val old = tree(context)
+        val resolver = context.contentResolver
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        if (uri != null) {
+            resolver.takePersistableUriPermission(uri, flags)
+            check(resolver.persistedUriPermissions.any { it.uri == uri && it.isWritePermission })
+        }
+        prefs(context).edit().putString(TREE, uri?.toString()).remove(FAILED).apply()
+        if (old != null && old != uri) runCatching { resolver.releasePersistableUriPermission(old, flags) }
+    }
+
+    fun runIfDue(context: Context) {
+        val app = context.applicationContext
+        if (!isEnabled(app) || !running.compareAndSet(false, true)) return
+        val target = tree(app)
         Thread {
-            runCatching {
-                val target = manager.autoBackupFile()
-                target.parentFile?.mkdirs()
-                target.outputStream().use { stream ->
-                    manager.exportArchive(stream, incremental = true, includeRawData = false)
+            try {
+                val config = AutoBackupConfig(enabled = true, intervalHours = intervalHours(app))
+                if (RecordExportManager(app).automatic(config, target) && tree(app) == target) {
+                    prefs(app).edit().remove(FAILED).apply()
                 }
+            } catch (e: Exception) {
+                if (tree(app) == target) prefs(app).edit().putBoolean(FAILED, true).apply()
+                Log.w("AutoBackup", "Backup failed: " + e.javaClass.simpleName)
+            } finally {
+                running.set(false)
             }
         }.apply {
             name = "index_record_auto_backup"
@@ -124,6 +138,5 @@ internal object AutoBackupRunner {
         }.start()
     }
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 }

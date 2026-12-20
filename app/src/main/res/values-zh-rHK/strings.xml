@@ -399,12 +399,12 @@
     <string name="data_export_markdown_success_title">Markdown 匯出完成</string>
     <string name="data_export_markdown_success_message">已匯出 %1$d 篇 Markdown（共 %2$d 條，失敗 %3$d 篇）。</string>
     <string name="data_export_delta_title">匯出增量備份</string>
-    <string name="data_export_delta_desc">僅打包上次匯出之後的新增與變更，體積更小；還原時需要先匯入最近一次完整備份</string>
+    <string name="data_export_delta_desc">與自動備份分開記錄進度。首次、切換目錄或無法識別目錄時產生完整備份。</string>
     <string name="data_exporting_archive">正在匯出增量備份…</string>
     <string name="data_export_delta_success_title">增量備份完成</string>
-    <string name="data_export_delta_success_message">記錄 %1$d 條、快照 %2$d 條，略過未變更記錄 %3$d 條。\n還原時請先匯入最近一次完整備份，再匯入本檔案。</string>
+    <string name="data_export_delta_success_message">記錄 %1$d 筆、快照 %2$d 筆，略過未變更記錄 %3$d 筆。還原時請依序匯入完整備份及後續各個增量備份。</string>
     <string name="data_auto_backup_title">啟動時自動備份</string>
-    <string name="data_auto_backup_desc">距上次備份滿 24 小時，啟動時自動增量備份至應用目錄</string>
+    <string name="data_auto_backup_desc">每隔 24 小時在啟動時檢查。首次完整備份，之後增量。</string>
     <string name="data_import_title">匯入資料庫</string>
     <string name="data_import_desc">從備份的 zip 檔案匯入</string>
     <string name="data_importing">正在匯入並合併…</string>
@@ -489,4 +489,10 @@
     <string name="platform_stage1st">Stage1st</string>
     <string name="type_image_note">圖文筆記</string>
     <string name="type_video_note">影片筆記</string>
+    <string name="data_auto_folder">自動備份目錄</string>
+    <string name="data_auto_default">應用程式專屬目錄</string>
+    <string name="data_auto_reset">還原應用程式專屬目錄</string>
+    <string name="data_folder_failed">備份未完成，請檢查目錄權限和可用空間</string>
+    <string name="data_baseline_success">已儲存新的完整備份</string>
+    <string name="data_baseline_summary">已儲存 %1$d 筆記錄和 %2$d 筆快照。請保留此檔案和後續增量備份。</string>
 </resources>

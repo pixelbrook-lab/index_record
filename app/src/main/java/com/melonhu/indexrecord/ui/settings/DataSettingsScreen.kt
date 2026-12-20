@@ -1,6 +1,8 @@
 package com.melonhu.indexrecord.ui.settings
 
 import android.text.format.Formatter
+import android.widget.Toast
+import com.melonhu.indexrecord.logic.AutoBackupRunner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -71,6 +73,16 @@ internal fun DataSettingsScreen(
 
     LaunchedEffect(Unit) {
         viewModel.refreshOverview()
+    }
+
+    var backupTree by remember { mutableStateOf(AutoBackupRunner.tree(context)) }
+    fun useTree(uri: android.net.Uri?) {
+        runCatching { AutoBackupRunner.setTree(context, uri) }
+            .onSuccess { backupTree = uri }
+            .onFailure { Toast.makeText(context, R.string.data_folder_failed, Toast.LENGTH_LONG).show() }
+    }
+    val chooseTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        if (it != null) useTree(it)
     }
 
     val saveZipLauncher = rememberLauncherForActivityResult(
@@ -229,6 +241,23 @@ internal fun DataSettingsScreen(
             checked = autoBackupEnabled,
             onCheckedChange = viewModel::setAutoBackupEnabled
         )
+
+        val folderName = backupTree?.let {
+            runCatching { android.provider.DocumentsContract.getTreeDocumentId(it) }
+                .getOrNull()?.takeUnless { id -> id.startsWith("ir:") } ?: it.authority
+        }
+        DataActionRow(
+            title = stringResource(R.string.data_auto_folder),
+            description = (folderName ?: stringResource(R.string.data_auto_default)) +
+                if (AutoBackupRunner.failed(context)) " · " + stringResource(R.string.data_folder_failed) else "",
+            enabled = !isActionLocked,
+            onClick = { chooseTree.launch(backupTree) }
+        )
+        if (backupTree != null) {
+            TextButton(enabled = !isActionLocked, onClick = { useTree(null) }) {
+                Text(stringResource(R.string.data_auto_reset))
+            }
+        }
 
         val failedRawCount = overview?.rawDataCount ?: 0L
         DataActionRow(
@@ -417,11 +446,11 @@ internal fun DataSettingsScreen(
         is DataBackupOperationState.ArchiveExported -> {
             AlertDialog(
                 onDismissRequest = viewModel::dismissResult,
-                title = { Text(stringResource(R.string.data_export_delta_success_title)) },
+                title = { Text(stringResource(if (state.result.incremental) R.string.data_export_delta_success_title else R.string.data_baseline_success)) },
                 text = {
                     Text(
                         stringResource(
-                            R.string.data_export_delta_success_message,
+                            if (state.result.incremental) R.string.data_export_delta_success_message else R.string.data_baseline_summary,
                             state.result.recordsWritten,
                             state.result.snapshotsWritten,
                             state.result.recordsSkipped
@@ -474,10 +503,10 @@ internal fun DataSettingsScreen(
             if (!state.autoLaunch) {
                 AlertDialog(
                     onDismissRequest = {},
-                    title = { Text(stringResource(R.string.data_export_ready_title)) },
+                    title = { Text(stringResource(if (state.staged.kind == ExportKind.DELTA_ARCHIVE) R.string.data_export_choose_location else R.string.data_export_ready_title)) },
                     text = {
                         Text(
-                            stringResource(
+                            if (state.staged.kind == ExportKind.DELTA_ARCHIVE) stringResource(R.string.data_export_delta_desc) else stringResource(
                                 R.string.data_export_ready_message,
                                 state.staged.suggestedFileName,
                                 Formatter.formatShortFileSize(context, state.staged.sizeBytes)

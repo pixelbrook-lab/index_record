@@ -40,7 +40,8 @@ internal object BackupArchiveFormat {
         snapshotsCount: Long,
         rawDataCount: Long,
         incremental: Boolean? = null,
-        base: BackupCursor? = null
+        base: BackupCursor? = null,
+        archiveId: String? = null
     ): String = JsonObject().apply {
         addProperty("format", ARCHIVE_FORMAT)
         addProperty("version", ARCHIVE_VERSION)
@@ -53,7 +54,9 @@ internal object BackupArchiveFormat {
         if (incremental != null) {
             addProperty("mode", if (incremental) "incremental" else "full")
         }
+        if (archiveId != null) addProperty("archiveId", archiveId)
         if (base != null) {
+            if (base.archiveId.isNotBlank()) addProperty("previousArchiveId", base.archiveId)
             addProperty("baseRecordMark", base.recordMark)
             addProperty("baseSnapshotMark", base.snapshotMark)
             addProperty("previousExportAt", base.lastExportAt)

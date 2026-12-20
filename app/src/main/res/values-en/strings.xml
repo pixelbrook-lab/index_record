@@ -552,20 +552,14 @@
         name="data_export_markdown_success_message"
     >Exported %1$d Markdown files (%2$d total, %3$d failed).</string>
     <string name="data_export_delta_title">Export incremental backup</string>
-    <string
-        name="data_export_delta_desc"
-    >Only pack additions and changes since the last export; restore the latest full backup first</string>
+    <string name="data_export_delta_desc">Separate from automatic backups. The first export and new or unrecognized folders get a full backup.</string>
     <string name="data_exporting_archive">Exporting incremental backup…</string>
     <string
         name="data_export_delta_success_title"
     >Incremental backup complete</string>
-    <string
-        name="data_export_delta_success_message"
-    >Records: %1$d, snapshots: %2$d (%3$d unchanged skipped).\nImport the latest full backup first before restoring this file.</string>
+    <string name="data_export_delta_success_message">Saved %1$d records and %2$d snapshots. Skipped %3$d unchanged records. Restore the full backup followed by every incremental archive in order.</string>
     <string name="data_auto_backup_title">Auto-backup on launch</string>
-    <string
-        name="data_auto_backup_desc"
-    >Auto-save an incremental backup to app storage every 24h on launch</string>
+    <string name="data_auto_backup_desc">Checks at startup every 24 hours. Starts with a full backup, then saves changes.</string>
     <string name="data_import_title">Import database</string>
     <string
         name="data_import_desc"
@@ -682,4 +676,10 @@
     <string name="diagnostics_journal_size">Diagnostics journal %1$s</string>
     <string name="diagnostics_enabled_title">Record capture journal</string>
     <string name="diagnostics_enabled_desc">When off, no new events are written; existing entries are kept</string>
+    <string name="data_auto_folder">Automatic backup folder</string>
+    <string name="data_auto_default">App storage</string>
+    <string name="data_auto_reset">Use app storage</string>
+    <string name="data_folder_failed">Backup incomplete. Check folder access and free space.</string>
+    <string name="data_baseline_success">Full backup saved</string>
+    <string name="data_baseline_summary">Saved %1$d records and %2$d snapshots. Keep this file with all subsequent incremental archives.</string>
 </resources>

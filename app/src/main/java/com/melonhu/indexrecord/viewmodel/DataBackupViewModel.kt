@@ -48,7 +48,7 @@ internal enum class ExportKind {
 internal sealed interface StagedExportPayload {
     data class Database(val result: DatabaseExportResult) : StagedExportPayload
     data class Markdown(val result: MarkdownZipExportResult) : StagedExportPayload
-    data class Archive(val result: ArchiveExportResult) : StagedExportPayload
+    data class Archive(val includeRaw: Boolean) : StagedExportPayload
 }
 
 internal data class StagedExport(
@@ -120,7 +120,7 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         _autoBackupEnabled.value = enabled
     }
 
-    /** 三种 zip 导出统一走「先打包到私有 cacheDir -> 完成后打开 CreateDocument 写入」。 */
+    /** 全量和 Markdown 先打包，增量先选择位置再按目的地打包。 */
     fun startDatabaseExport() {
         val includeRaw = _includeRawData.value
         startStagedExport(
@@ -149,20 +149,15 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
     }
 
     fun startDeltaArchiveExport() {
-        val includeRaw = _includeRawData.value
-        startStagedExport(
-            kind = ExportKind.DELTA_ARCHIVE,
-            fileNamePrefix = "index_record_backup_delta"
-        ) { stream, onProgress ->
-            val result = exportManager.exportArchive(
-                outputStream = stream,
-                incremental = true,
-                includeRawData = includeRaw,
-                saveCursor = false,
-                onProgress = onProgress
+        if (_operationState.value.isBusy || _operationState.value is DataBackupOperationState.ReadyToSave) return
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        _operationState.value = DataBackupOperationState.ReadyToSave(
+            StagedExport(
+                ExportKind.DELTA_ARCHIVE, "index_record_backup_$stamp.zip",
+                File(stagingDir(), "delta_${System.nanoTime()}.zip"), 0L,
+                StagedExportPayload.Archive(_includeRawData.value)
             )
-            StagedExportPayload.Archive(result)
-        }
+        )
     }
 
     fun markSavePickerLaunched() {
@@ -181,35 +176,41 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
                 try {
                     runCatching {
                         val resolver = getApplication<Application>().contentResolver
-                        val output = resolver.openOutputStream(uri)
-                            ?: throw IOException("Unable to open target file")
-                        output.use { dest ->
-                            staged.file.inputStream().use { src ->
-                                copyStreamWithProgress(src, dest, staged.sizeBytes) { copied, total ->
-                                    _operationState.value = DataBackupOperationState.Saving(
-                                        kind = staged.kind,
-                                        copiedBytes = copied,
-                                        totalBytes = total
-                                    )
+                        fun publish(file: File) {
+                            val total = file.length()
+                            val output = resolver.openOutputStream(uri, "wt")
+                                ?: throw IOException("Unable to open target file")
+                            output.use { dest ->
+                                file.inputStream().use { src ->
+                                    copyStreamWithProgress(src, dest, total) { copied, expected ->
+                                        _operationState.value = DataBackupOperationState.Saving(staged.kind, copied, expected)
+                                    }
                                 }
                             }
                         }
-                        if (staged.payload is StagedExportPayload.Archive) {
-                            exportManager.commitArchiveCursor(staged.payload.result.cursor)
+                        when (val payload = staged.payload) {
+                            is StagedExportPayload.Archive -> {
+                                val reporter = throttledProgress { DataBackupOperationState.Preparing(staged.kind, it) }
+                                val result = exportManager.exportManual(uri, staged.file, payload.includeRaw, reporter, ::publish)
+                                DataBackupOperationState.ArchiveExported(result)
+                            }
+                            is StagedExportPayload.Database -> {
+                                publish(staged.file)
+                                DataBackupOperationState.ExportSuccess(payload.result)
+                            }
+                            is StagedExportPayload.Markdown -> {
+                                publish(staged.file)
+                                DataBackupOperationState.MarkdownExported(payload.result)
+                            }
                         }
-                        staged.payload
                     }
                 } finally {
                     runCatching { staged.file.delete() }
                 }
             }
             outcome.fold(
-                onSuccess = { payload ->
-                    _operationState.value = when (payload) {
-                        is StagedExportPayload.Database -> DataBackupOperationState.ExportSuccess(payload.result)
-                        is StagedExportPayload.Markdown -> DataBackupOperationState.MarkdownExported(payload.result)
-                        is StagedExportPayload.Archive -> DataBackupOperationState.ArchiveExported(payload.result)
-                    }
+                onSuccess = { state ->
+                    _operationState.value = state
                     refreshOverview()
                 },
                 onFailure = { error ->
@@ -298,6 +299,7 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
                 onProgress(copied, totalBytes)
             }
         }
+        if (totalBytes > 0 && copied != totalBytes) throw IOException("Incomplete archive write")
         dest.flush()
         onProgress(copied, if (totalBytes > 0L) maxOf(totalBytes, copied) else copied)
     }

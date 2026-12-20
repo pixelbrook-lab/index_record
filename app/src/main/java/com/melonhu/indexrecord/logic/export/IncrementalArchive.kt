@@ -7,6 +7,9 @@ import java.io.BufferedWriter
 import java.io.File
 import java.io.OutputStream
 import java.io.OutputStreamWriter
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -19,7 +22,9 @@ internal data class BackupCursor(
     val lastExportAt: Long = 0,
     val recordMark: Long = 0,
     val snapshotMark: Long = 0,
-    val rawMark: Long = 0
+    val rawMark: Long = 0,
+    val archiveId: String = "",
+    val destination: String = ""
 ) {
     companion object {
         const val CURRENT_VERSION = 1
@@ -28,17 +33,20 @@ internal data class BackupCursor(
 
 /** 游标落盘。损坏或缺失都当作「首次导出」，不阻断备份。 */
 internal class BackupCursorStore(private val file: File) {
-    fun load(): BackupCursor? {
+    fun load(): BackupCursor? = runCatching {
         if (!file.isFile) return null
-        val json = runCatching { JsonParser.parseString(file.readText(Charsets.UTF_8)).asJsonObject }.getOrNull() ?: return null
-        if (json.get("version")?.takeIf { it.isJsonPrimitive }?.asInt != BackupCursor.CURRENT_VERSION) return null
-        return BackupCursor(
-            lastExportAt = json.longOrZero("lastExportAt"),
-            recordMark = json.longOrZero("recordMark"),
-            snapshotMark = json.longOrZero("snapshotMark"),
-            rawMark = json.longOrZero("rawMark")
+        val json = JsonParser.parseString(file.readText(Charsets.UTF_8)).asJsonObject
+        if (json.get("version")?.asInt != BackupCursor.CURRENT_VERSION) return null
+        fun mark(key: String) = json.get(key).asString.toLong().also { require(it >= 0) }
+        BackupCursor(
+            lastExportAt = mark("lastExportAt"),
+            recordMark = mark("recordMark"),
+            snapshotMark = mark("snapshotMark"),
+            rawMark = mark("rawMark"),
+            archiveId = json.get("archiveId")?.asString.orEmpty(),
+            destination = json.get("destination")?.asString.orEmpty()
         )
-    }
+    }.getOrNull()
 
     fun save(cursor: BackupCursor) {
         val payload = JsonObject().apply {
@@ -47,20 +55,26 @@ internal class BackupCursorStore(private val file: File) {
             addProperty("recordMark", cursor.recordMark)
             addProperty("snapshotMark", cursor.snapshotMark)
             addProperty("rawMark", cursor.rawMark)
+            addProperty("archiveId", cursor.archiveId)
+            addProperty("destination", cursor.destination)
         }
         file.parentFile?.mkdirs()
-        val temporary = File(file.parentFile, "${file.name}.tmp")
-        temporary.writeText(payload.toString(), Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!temporary.renameTo(file)) temporary.delete()
+        val temporary = File.createTempFile("cursor-", ".tmp", file.parentFile)
+        try {
+            temporary.outputStream().use {
+                it.write(payload.toString().toByteArray(Charsets.UTF_8))
+                it.fd.sync()
+            }
+            Files.move(temporary.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temporary.delete()
+        }
     }
 
     fun clear() {
         if (file.exists()) file.delete()
     }
 
-    private fun JsonObject.longOrZero(name: String): Long =
-        get(name)?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
 }
 
 internal data class ArchiveExportResult(
@@ -93,6 +107,7 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
         now: Long = System.currentTimeMillis(),
         onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
     ): ArchiveExportResult {
+        val archiveId = UUID.randomUUID().toString()
         val incremental = base != null
         val captureFloor = base?.lastExportAt?.let { it - CAPTURE_MARGIN_MS } ?: Long.MIN_VALUE
         val recordMark = base?.recordMark ?: 0L
@@ -184,7 +199,8 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                     snapshotsCount = snapshotsWritten.toLong(),
                     rawDataCount = rawDataWritten.toLong(),
                     incremental = incremental,
-                    base = base
+                    base = base,
+                    archiveId = archiveId
                 )
             )
             writer.flush()
@@ -202,7 +218,8 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                 lastExportAt = now,
                 recordMark = maxRecordId,
                 snapshotMark = maxSnapshotId,
-                rawMark = maxRawId
+                rawMark = maxRawId,
+                archiveId = archiveId
             )
         )
     }
