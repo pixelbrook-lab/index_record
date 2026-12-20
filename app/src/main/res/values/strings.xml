@@ -173,6 +173,15 @@
     <string name="settings_theme_color_mint_green">薄荷绿</string>
     <string name="settings_theme_color_cyan">天青色</string>
     <string name="settings_theme_color_ice_blue">冰蓝色</string>
+    <string name="settings_app_icon">桌面图标</string>
+    <string name="settings_app_icon_classic">经典修女服</string>
+    <string name="settings_app_icon_christmas">圣诞装</string>
+    <string name="settings_app_icon_nt22r">晚宴礼服</string>
+    <string name="settings_app_icon_pajamas">兔耳睡衣</string>
+    <string name="settings_app_icon_kimono">新年和服</string>
+    <string name="settings_app_icon_cheerleader">大霸星祭</string>
+    <string name="settings_app_icon_applied">图标已切换，部分桌面需要稍等片刻才会刷新</string>
+    <string name="settings_app_icon_failed">无法切换桌面图标，请重试</string>
     <string name="settings_language">语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_zh_cn">简体中文</string>

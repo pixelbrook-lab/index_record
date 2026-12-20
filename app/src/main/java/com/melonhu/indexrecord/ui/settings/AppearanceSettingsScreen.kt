@@ -1,10 +1,23 @@
 package com.melonhu.indexrecord.ui.settings
 
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.settings.AppIcon
+import com.melonhu.indexrecord.settings.AppIconManager
 import com.melonhu.indexrecord.settings.AppLanguage
 import com.melonhu.indexrecord.ui.theme.ThemeColor
 import com.melonhu.indexrecord.ui.theme.ThemeMode
@@ -66,6 +79,7 @@ internal fun AppearanceSettingsScreen(
             selectedTrailing = { ColorSwatchCircle(it.swatchColor) },
             onSelect = viewModel::setThemeColor
         )
+        LauncherIconRow()
         SettingsDropdownRow(
             title = stringResource(R.string.settings_language),
             selected = appLanguage,
@@ -90,5 +104,42 @@ internal fun AppearanceSettingsScreen(
             checked = collapseMultipleItems,
             onCheckedChange = viewModel::setCollapseMultipleItems
         )
+    }
+}
+
+@Composable
+private fun LauncherIconRow() {
+    val context = LocalContext.current
+    var selected by remember(context) { mutableStateOf(AppIconManager.current(context)) }
+    SettingsDropdownRow(
+        title = stringResource(R.string.settings_app_icon),
+        selected = selected,
+        options = AppIcon.entries,
+        label = { stringResource(it.label) },
+        optionLeading = { LauncherIconPreview(it) },
+        selectedTrailing = { LauncherIconPreview(it) },
+        onSelect = { icon ->
+            if (icon != selected) {
+                val message = try {
+                    AppIconManager.apply(context, icon)
+                    R.string.settings_app_icon_applied
+                } catch (_: RuntimeException) {
+                    R.string.settings_app_icon_failed
+                }
+                selected = AppIconManager.current(context)
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
+        }
+    )
+}
+
+@Composable
+private fun LauncherIconPreview(icon: AppIcon) {
+    val context = LocalContext.current
+    val bitmap = remember(context, icon) {
+        context.getDrawable(icon.icon)?.toBitmap()?.asImageBitmap()
+    }
+    if (bitmap != null) {
+        Image(bitmap, contentDescription = null, modifier = Modifier.size(36.dp))
     }
 }
