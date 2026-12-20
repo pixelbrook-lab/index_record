@@ -28,7 +28,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.melonhu.indexrecord.data.model.DiscussionView
+import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.ui.detail.question.QuestionDetailScreen
+import com.melonhu.indexrecord.ui.detail.discussion.DiscussionScreen
+import com.melonhu.indexrecord.ui.detail.discussion.DiscussionShortcuts
 import com.melonhu.indexrecord.ui.detail.record.RecordDetailScreen
 import com.melonhu.indexrecord.ui.detail.subject.SubjectDetailScreen
 import com.melonhu.indexrecord.ui.detail.tieba.TiebaDetailScreen
@@ -137,13 +141,21 @@ internal fun DetailOverlayHost(
                         readingStates.SaveableStateProvider(entry.key) {
                             DetailViewModelScope(entry) {
                                 val targetRecord = entry.record
-                                if (targetRecord.platform == "tieba" && targetRecord.recordType in setOf("lou", "floor", "comment")) {
+                                if (entry.directory != null) {
+                                    DiscussionScreen(
+                                        entry = entry,
+                                        onBack = { navigation.pop() },
+                                        onOpen = { navigation.openFromDirectory(entry, it) },
+                                        listState = rememberLazyListState()
+                                    )
+                                } else if (targetRecord.platform == "tieba" && targetRecord.recordType in setOf("lou", "floor", "comment")) {
                                     TiebaDetailScreen(
                                         record = targetRecord,
                                         onBack = { navigation.pop() },
                                         onOpenRecord = { navigation.push(it) },
                                         listState = rememberLazyListState(),
-                                        firstFloorListState = rememberLazyListState()
+                                        firstFloorListState = rememberLazyListState(),
+                                        discussion = { DiscussionShortcuts(it, navigation, entry) }
                                     )
                                 } else if (targetRecord.recordType == "question") {
                                     QuestionDetailScreen(
@@ -164,6 +176,8 @@ internal fun DetailOverlayHost(
                                         record = targetRecord,
                                         onBack = { navigation.pop() },
                                         onOpenRecord = { navigation.push(it) },
+                                        discussion = { DiscussionShortcuts(it, navigation, entry) },
+                                        onOpenQuestion = { navigation.pushDiscussion(it.toEntity(), DiscussionView.MEMBERS) },
                                         listState = rememberLazyListState()
                                     )
                                 }

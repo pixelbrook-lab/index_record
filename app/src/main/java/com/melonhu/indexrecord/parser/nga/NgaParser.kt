@@ -20,7 +20,7 @@ object NgaParser : RawDataParser {
 
     private const val DEFAULT_ATTACH_PREFIX = "https://img.nga.cn/attachments/"
     private val TID_PARAM_REGEX = Regex("""[?&]tid=(\d+)""")
-    private val PID_TAG_REGEX = Regex("""\[pid=(\d+),\d+,\d+\]""")
+    private val PID_TAG_REGEX = Regex("""\[pid=(\d+),(\d+),\d+\]""")
     private val IMG_TAG_REGEX = Regex("""\[img\](.*?)\[/img\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val URL_WITH_TEXT_REGEX = Regex("""\[url=([^\]]+)\](.*?)\[/url\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
     private val URL_PLAIN_REGEX = Regex("""\[url\](.*?)\[/url\]""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
@@ -117,7 +117,13 @@ object NgaParser : RawDataParser {
                     )
                 )
             } else {
-                val replyTargetPid = extractReplyTargetPid(item, rawContent, pid)
+                val references = PID_TAG_REGEX.findAll(rawContent).mapNotNull { tag ->
+                    val (refPid, refTid) = tag.destructured
+                    if (refTid != tid || refPid == pid) null
+                    else if (refPid == "0") "nga_post_$tid" else "nga_comment_$refPid"
+                }.distinct().toList()
+                extra.add("reference_ids", JsonArray().apply { references.forEach(::add) })
+                val replyTargetPid = extractReplyTargetPid(item, rawContent, pid, tid)
                 val parentId = if (replyTargetPid.isNotEmpty()) "nga_comment_$replyTargetPid" else "nga_post_$tid"
                 extra.addProperty("pid", pid)
                 extra.addProperty("post_id", "nga_post_$tid")
@@ -147,12 +153,16 @@ object NgaParser : RawDataParser {
         return records
     }
 
-    private fun extractReplyTargetPid(item: JsonObject, rawContent: String, selfPid: String): String {
+    private fun extractReplyTargetPid(item: JsonObject, rawContent: String, selfPid: String, tid: String): String {
         val commentToId = item.text("comment_to_id").trim()
-        if (commentToId.isNotEmpty() && commentToId != "0" && commentToId != selfPid) {
+        if (commentToId.toLongOrNull()?.let { it > 0 } == true && commentToId != selfPid) {
             return commentToId
         }
-        val tagPid = PID_TAG_REGEX.find(rawContent)?.groupValues?.getOrNull(1).orEmpty()
+        // A "Reply to" header names the reply target. A standalone quote only provides a reference.
+        val header = REPLY_TO_HEADER_REGEX.find(rawContent)?.value ?: return ""
+        val tag = PID_TAG_REGEX.find(header) ?: return ""
+        if (tag.groupValues[2] != tid) return ""
+        val tagPid = tag.groupValues[1]
         return if (tagPid.isNotEmpty() && tagPid != "0" && tagPid != selfPid) tagPid else ""
     }
 

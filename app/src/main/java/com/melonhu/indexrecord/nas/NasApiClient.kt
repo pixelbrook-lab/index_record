@@ -5,6 +5,9 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.DiscussionFilter
+import com.melonhu.indexrecord.data.model.DiscussionPage
+import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.logic.export.BackupArchiveFormat
 import com.melonhu.indexrecord.logic.export.ExportRecord
 import com.melonhu.indexrecord.logic.export.ExportSnapshot
@@ -37,7 +40,8 @@ internal data class NasCapabilities(
     val route: NasResolvedEndpoint.Route,
     val baseUrl: String,
     val latencyMs: Long,
-    val contentVerification: Int = 0
+    val contentVerification: Int = 0,
+    val discussionTopology: Int = 0
 )
 
 internal data class NasPushResponse(
@@ -196,6 +200,7 @@ internal class NasApiClient(
                 mediaProxyEnabled = obj.boolOrDefault("mediaProxyEnabled", true),
                 vectorReady = obj.boolOrDefault("vectorReady", false),
                 contentVerification = obj.intOrDefault("contentVerification", 0),
+                discussionTopology = obj.intOrDefault("discussionTopology", 0),
                 route = endpoint.route,
                 baseUrl = endpoint.baseUrl,
                 latencyMs = latency
@@ -461,6 +466,24 @@ internal class NasApiClient(
             }
         } catch (t: Throwable) {
             NasDetailFetchResult.Error(t.message ?: t.javaClass.simpleName, t)
+        }
+    }
+
+    fun fetchDiscussion(
+        config: NasConfigSnapshot,
+        target: RecordIdentity,
+        filter: DiscussionFilter,
+        page: Int
+    ): DiscussionPage? {
+        val endpoint = resolver.resolve(config) ?: throw IOException("NAS 地址不可用")
+        val request = Request.Builder()
+            .url(discussionUrl(endpoint.baseUrl, target, filter, page))
+            .header("Authorization", "Bearer ${config.bearerToken}")
+            .build()
+        return detailClient.newCall(request).execute().use { response ->
+            if (response.code == 404) return null
+            if (!response.isSuccessful) throw IOException("讨论目录返回 HTTP ${response.code}")
+            parseDiscussionPage(response.body?.string().orEmpty(), target, page)
         }
     }
 

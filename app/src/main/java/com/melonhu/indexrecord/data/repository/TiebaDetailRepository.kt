@@ -4,6 +4,15 @@ import io.objectbox.BoxStore
 import io.objectbox.query.QueryBuilder.StringOrder
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.withContext
+import com.melonhu.indexrecord.data.model.resolveRecordIdentity
+import com.melonhu.indexrecord.data.model.identity
+import com.melonhu.indexrecord.nas.NasDetailFallback
+import com.melonhu.indexrecord.nas.NasDetailFetchResult
+import com.melonhu.indexrecord.nas.NasRemoteDetail
 import com.melonhu.indexrecord.data.model.RecordRelation
 import com.melonhu.indexrecord.data.model.directRelation
 import com.melonhu.indexrecord.ObjectBox
@@ -30,9 +39,27 @@ internal class TiebaDetailSnapshot(
     val replies: List<DetailRecord> = immutableList(replies)
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 internal class TiebaDetailRepository(private val store: BoxStore = ObjectBox.store) {
     fun observe(record: DetailRecord): Flow<Result<TiebaDetailSnapshot>> =
-        observeRecordSnapshots(store) { query(record.toEntity()) }
+        observeRecordSnapshots(store) { query(record.toEntity()) }.transformLatest { local ->
+            emit(local)
+            val snapshot = local.getOrNull() ?: return@transformLatest
+            if (!NasDetailFallback.isEnabled()) return@transformLatest
+            val remote = withContext(Dispatchers.IO) {
+                val resolved = NasDetailFallback.fetchDetailed(record.identity) as? NasDetailFetchResult.Found
+                val details = listOfNotNull(resolved?.detail)
+                val parent = resolved?.detail?.relatedParent ?: snapshot.floor?.toEntity()
+                if (record.recordType == "comment" && parent != null && parent.platform == "tieba" &&
+                    parent.recordType in setOf("floor", "lou")) {
+                    details + listOfNotNull(NasDetailFallback.fetch(parent.identity))
+                } else details
+            }
+            if (remote.isNotEmpty()) {
+                val merged = withContext(Dispatchers.Default) { mergeTiebaDetails(snapshot, remote) }
+                emit(Result.success(merged))
+            }
+        }
 
     private fun query(record: UniversalRecord): TiebaDetailSnapshot {
         val box = store.boxFor(UniversalRecord::class.java)
@@ -57,6 +84,28 @@ internal class TiebaDetailRepository(private val store: BoxStore = ObjectBox.sto
                 }
             }
         )
+    }
+}
+
+/** Detail from another device must follow the same parent/child checks as local reads. */
+internal fun mergeTiebaDetails(local: TiebaDetailSnapshot, remote: List<NasRemoteDetail>): TiebaDetailSnapshot {
+    val records = buildList {
+        for (detail in remote) {
+            add(detail.record)
+            detail.relatedParent?.let(::add)
+            addAll(detail.comments)
+        }
+        add(local.current.toEntity())
+        local.floor?.let { add(it.toEntity()) }
+        local.thread?.let { add(it.toEntity()) }
+        addAll(local.floors.map { it.toEntity() })
+        addAll(local.repliesByParent.values.flatten().map { it.toEntity() })
+    }.filter { it.platform == "tieba" && it.platformId.isNotBlank() }
+        .groupBy { it.platformId }.mapNotNull { (_, rows) -> resolveRecordIdentity(rows) }
+    val byId = records.associateBy { it.platformId }
+    val children = records.groupBy { it.parentId }
+    return assembleTiebaDetailSnapshot(local.current.toEntity(), byId::get) { keys ->
+        keys.flatMap { children[it].orEmpty() }
     }
 }
 

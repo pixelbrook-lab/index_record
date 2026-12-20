@@ -38,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.RecordRelation
 import com.melonhu.indexrecord.data.model.RelatedTargetState
@@ -52,7 +53,6 @@ import com.melonhu.indexrecord.data.model.TiebaMetadata
 import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.viewmodel.DetailLoadState
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
-import com.melonhu.indexrecord.ui.detail.localRecordedCountLabel
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 
@@ -63,7 +63,8 @@ fun TiebaDetailScreen(
     onBack: () -> Unit,
     onOpenRecord: (UniversalRecord) -> Unit,
     listState: LazyListState = rememberLazyListState(),
-    firstFloorListState: LazyListState = rememberLazyListState()
+    firstFloorListState: LazyListState = rememberLazyListState(),
+    discussion: @Composable (RecordContent) -> Unit = {}
 ) {
     val viewModel = rememberTiebaDetailViewModel(record)
     val data by viewModel.state.collectAsState()
@@ -171,6 +172,7 @@ fun TiebaDetailScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
+                        discussion(current)
                         if (!isThread && thread == null) {
                             TiebaLocalNotice("主帖尚未记录，暂时无法回主帖。")
                         }
@@ -191,7 +193,7 @@ fun TiebaDetailScreen(
                             )
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "楼层 · ${localRecordedCountLabel(floors.size)}",
+                                "楼层 · 已加载 ${floors.size} 条",
                                 style = MaterialTheme.typography.titleMedium
                             )
 
@@ -204,7 +206,7 @@ fun TiebaDetailScreen(
                             }
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "本楼楼中楼 · ${localRecordedCountLabel(replies.size)}",
+                                "本楼楼中楼 · 已加载 ${replies.size} 条",
                                 style = MaterialTheme.typography.titleMedium
                             )
 

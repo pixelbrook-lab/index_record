@@ -7,6 +7,7 @@ import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.Stage1stThread
+import com.melonhu.indexrecord.data.model.quotedRecordIds
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.hook.Stage1stHook
 import com.melonhu.indexrecord.parser.ParseDiagnostic
@@ -25,7 +26,6 @@ object Stage1stParser : RawDataParser {
     private const val BASE_AVATAR_URL = "https://avatar.saraba1st.com/"
 
     private val TID_PARAM_REGEX = Regex("""[?&]tid=(\d+)""")
-    private val QUOTE_PID_REGEX = Regex("""(?:findpost[^"'<>]*?[?&]pid=|ptid=\d+&(?:amp;)?pid=)(\d+)""", RegexOption.IGNORE_CASE)
     private val RELATIVE_IMG_SRC_REGEX = Regex("""(<img\b[^>]*?\bsrc=["'])(?!https?://|data:)([^"']+)(["'])""", RegexOption.IGNORE_CASE)
     private val HTTP_S1_IMG_REGEX = Regex("""(<img\b[^>]*?\bsrc=["'])http://([^"']*(?:saraba1st|stage1st)\.com[^"']*)(["'])""", RegexOption.IGNORE_CASE)
 
@@ -127,17 +127,14 @@ object Stage1stParser : RawDataParser {
             } else {
                 val platformId = thread.commentId(pid)
                 if (!seenIds.add(platformId)) return@forEachIndexed
-                val quotedPid = extractQuotedPid(rawMessage, pid)
-                val parentId = if (quotedPid.isNotEmpty()) {
-                    thread.commentId(quotedPid)
-                } else {
-                    thread.parentId
-                }
+                // Quoting a floor does not make it the parent. Preserve all scoped references.
+                val references = thread.quotedRecordIds(rawMessage, platformId)
+                meta.add("reference_ids", JsonArray().apply { references.forEach(::add) })
                 records.add(
                     UniversalRecord(
                         platform = platform,
                         platformId = platformId,
-                        parentId = parentId,
+                        parentId = thread.parentId,
                         recordType = "comment",
                         title = "",
                         content = htmlContent,
@@ -164,12 +161,6 @@ object Stage1stParser : RawDataParser {
         val padded = String.format(java.util.Locale.ROOT, "%09d", numeric)
         return "${BASE_AVATAR_URL}${padded.substring(0, 3)}/${padded.substring(3, 5)}/" +
             "${padded.substring(5, 7)}/${padded.substring(7, 9)}_avatar_big.jpg"
-    }
-
-    private fun extractQuotedPid(html: String, selfPid: String): String {
-        val match = QUOTE_PID_REGEX.find(html) ?: return ""
-        val pid = match.groupValues.getOrNull(1).orEmpty()
-        return if (pid.isNotEmpty() && pid != selfPid) pid else ""
     }
 
     private fun normalizeHtmlImages(html: String): String {
