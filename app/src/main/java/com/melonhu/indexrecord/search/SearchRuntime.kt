@@ -19,6 +19,10 @@ import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.logic.RecordStorageEvents
 import com.melonhu.indexrecord.logic.RecordStorageObserver
+import com.melonhu.indexrecord.nas.NasConfigSnapshot
+import com.melonhu.indexrecord.nas.NasSearchGateway
+import com.melonhu.indexrecord.nas.SearchProgress
+import kotlinx.coroutines.flow.Flow
 import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,6 +42,7 @@ internal object SearchRuntime {
 
     private const val TAG = "SearchRuntime"
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recent = RecentSearchWindow()
 
     @Volatile
     private var appContext: Context? = null
@@ -70,6 +75,7 @@ internal object SearchRuntime {
         }
 
         override fun onDatabaseCleared() {
+            recent.clear()
             this@SearchRuntime.clearAllIndexes()
         }
     }
@@ -103,11 +109,13 @@ internal object SearchRuntime {
                     backendModeFlow = RecordSettings.semanticBackendMode,
                     isScreenOffNow = { _isScreenOff.value && queryIsScreenOff(ctx) }
                 )
+                recent.seed(ObjectBox.store.boxFor(UniversalRecord::class.java), coord.ftsStore)
                 val eng = HybridSearchEngine(
                     ftsStore = coord.ftsStore,
                     vectorStore = coord.vectorStore,
                     modelManager = coord.modelManager,
-                    store = ObjectBox.store
+                    store = ObjectBox.store,
+                    recent = recent
                 )
                 coordinator = coord
                 engine = eng
@@ -135,30 +143,43 @@ internal object SearchRuntime {
         return initDeferred?.await()
     }
 
-    suspend fun search(
+    fun search(
         query: String,
-        filter: SearchFilter = SearchFilter(),
-        limit: Int = 60
-    ): HybridSearchOutput {
-        return com.melonhu.indexrecord.nas.NasSearchGateway.search(
+        filter: SearchFilter,
+        limit: Int,
+        config: NasConfigSnapshot,
+        immediate: Boolean
+    ): Flow<SearchProgress> {
+        return NasSearchGateway.search(
             query = query,
             filter = filter,
             limit = limit,
+            config = config,
+            immediate = immediate,
             localEngineProvider = ::awaitEngine
         )
     }
 
     fun onRecordsPersisted(records: List<UniversalRecord>) {
         if (records.isEmpty()) return
+        recent.remember(records)
         val coord = coordinator
         if (coord != null) {
             coord.onRecordsPersisted(records)
+            recent.indexed(records)
         } else {
             runtimeScope.launch {
                 awaitEngine()
-                coordinator?.onRecordsPersisted(records)
+                coordinator?.let {
+                    it.onRecordsPersisted(records)
+                    recent.indexed(records)
+                }
             }
         }
+    }
+
+    internal fun onTextBackfilled(rows: List<RecordTextInput>) {
+        recent.backfilled(rows)
     }
 
     fun boostForSearchScreen() {
@@ -267,6 +288,7 @@ internal object SearchRuntime {
 
     suspend fun removeRecords(recordIds: Collection<Long>, reclaimSpace: Boolean = true): Int {
         if (recordIds.isEmpty()) return 0
+        recent.remove(recordIds)
         val coord = coordinator ?: run {
             awaitEngine()
             coordinator

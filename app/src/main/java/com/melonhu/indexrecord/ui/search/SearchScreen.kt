@@ -23,9 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,6 +42,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -86,16 +85,19 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melonhu.indexrecord.R
-import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.search.EmbeddingModelManager
 import com.melonhu.indexrecord.search.HybridSearchEngine
 import com.melonhu.indexrecord.search.ModelDownloadStatus
 import com.melonhu.indexrecord.search.SearchFilter
+import com.melonhu.indexrecord.search.SearchFacets
+import com.melonhu.indexrecord.nas.NasSettings
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
@@ -108,7 +110,6 @@ import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.filterPlatformLabel
 import com.melonhu.indexrecord.ui.detail.DetailOverlayHost
 import com.melonhu.indexrecord.viewmodel.DetailNavigationViewModel
-import com.melonhu.indexrecord.viewmodel.SearchUiState
 import com.melonhu.indexrecord.viewmodel.SearchViewModel
 import java.text.SimpleDateFormat
 import java.time.Instant
@@ -126,17 +127,18 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
     val query by viewModel.query.collectAsState()
     val filter by viewModel.filter.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
-    val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
-    val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
+    val facets by viewModel.facets.collectAsState(initial = SearchFacets())
     val indexingState by viewModel.indexingState.collectAsState()
-    val nasSearchNotice by viewModel.nasSearchNotice.collectAsState()
-    val nasSearchDegraded by viewModel.nasSearchDegraded.collectAsState()
-    val uiState by viewModel.searchFlow.collectAsState(initial = SearchUiState())
+    val uiState by viewModel.searchFlow.collectAsState()
+    val localOnly by viewModel.localOnly.collectAsState()
+    val nas by NasSettings.config.collectAsState()
     val navigation: DetailNavigationViewModel = viewModel(key = "search_detail_nav")
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     val host = LocalActivityResultRegistryOwner.current as? android.app.Activity
     var noteLink by remember { mutableStateOf<String?>(null) }
+    var input by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+    val displayQuery = noteLink ?: query
     val openNote = {
         keyboardController?.hide()
         noteLink?.let { if (host != null) XhsShareActivity.openLink(host, it) }
@@ -159,6 +161,14 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                 MainTopAppBar(
                     title = stringResource(R.string.nav_search),
                     actions = {
+                        if (nas.isConfigured && nas.remoteSearchEnabled) {
+                            FilterChip(
+                                selected = localOnly,
+                                onClick = { viewModel.setLocalOnly(!localOnly) },
+                                label = { Text(stringResource(R.string.archive_search_local_only)) }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                        }
                         IndexingProgressEntryButton(
                             state = indexingState,
                             onClick = { showProgressSheet = true }
@@ -174,11 +184,13 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     .padding(padding)
             ) {
                 OutlinedTextField(
-                    value = noteLink ?: query,
-                    onValueChange = { text ->
+                    value = if (input.text == displayQuery) input else TextFieldValue(displayQuery, TextRange(displayQuery.length)),
+                    onValueChange = { next: TextFieldValue ->
+                        input = next
+                        val text = next.text
                         // Keep pasted note links and their tracking parameters out of remote search and history.
-                        noteLink = text.takeIf { host != null && XhsLink.fromText(it) != null }
-                        viewModel.updateQuery(if (noteLink != null) "" else text)
+                        noteLink = text.takeIf { XhsLink.fromText(it) != null }
+                        viewModel.updateQuery(if (noteLink != null) "" else text, next.composition != null)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -198,7 +210,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     },
                     trailingIcon = {
                         if (query.isNotEmpty() || noteLink != null) {
-                            IconButton(onClick = { noteLink = null; viewModel.updateQuery("") }) {
+                            IconButton(onClick = { noteLink = null; input = TextFieldValue(); viewModel.updateQuery("") }) {
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = stringResource(R.string.common_clear)
@@ -231,8 +243,10 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
 
                 SearchFilterBar(
                     filter = filter,
-                    availablePlatforms = availablePlatforms,
-                    availableTypes = availableTypes,
+                    availablePlatforms = (facets.platforms + filter.platforms).sorted(),
+                    availableTypes = (facets.types + filter.types).sortedBy(RecordContentPolicy::filterTypeLabel),
+                    onAuthor = viewModel::setAuthor,
+                    onImages = viewModel::toggleImages,
                     onPickStartTime = {
                         keyboardController?.hide()
                         pickingStart = true
@@ -257,46 +271,8 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     )
                 }
 
-                if (!nasSearchNotice.isNullOrBlank() && query.isNotBlank()) {
-                    val badgeDotColor = if (nasSearchDegraded) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    }
-                    val badgeBg = if (nasSearchDegraded) {
-                        MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = badgeBg,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(badgeDotColor)
-                            )
-                            Text(
-                                text = nasSearchNotice.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (nasSearchDegraded) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                if (query.isNotBlank()) {
+                    uiState.issue?.let { SearchIssueNotice(it, viewModel::submitSearch) }
                 }
 
                 when {
@@ -355,7 +331,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                         }
                     }
 
-                    !uiState.isSearching && uiState.results.isEmpty() -> {
+                    !uiState.isSearching && !uiState.previous && uiState.results.isEmpty() && uiState.issue == null -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -392,33 +368,21 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                         }
                     }
 
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            state = listState,
-                            contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp)
-                        ) {
-                            items(
-                                items = uiState.results,
-                                key = { it.record.id }
-                            ) { item ->
-                                SearchResultCard(
-                                    item = item,
-                                    highlightTerms = uiState.highlightTerms,
-                                    onClick = {
-                                        keyboardController?.hide()
-                                        viewModel.recordSearchHistory()
-                                        navigation.push(item.record)
-                                    },
-                                    onImageClick = { urls, index ->
-                                        keyboardController?.hide()
-                                        viewerUrls = urls
-                                        viewerIndex = index
-                                    }
-                                )
-                            }
+                    else -> SearchHits(
+                        state = uiState,
+                        filter = filter,
+                        listState = listState,
+                        onOpen = { record ->
+                            keyboardController?.hide()
+                            viewModel.recordSearchHistory()
+                            navigation.push(record)
+                        },
+                        onImageClick = { urls, index ->
+                            keyboardController?.hide()
+                            viewerUrls = urls
+                            viewerIndex = index
                         }
-                    }
+                    )
                 }
             }
         }
@@ -591,6 +555,8 @@ private fun SearchFilterBar(
     filter: SearchFilter,
     availablePlatforms: List<String>,
     availableTypes: List<String>,
+    onAuthor: (String) -> Unit,
+    onImages: () -> Unit,
     onPickStartTime: () -> Unit,
     onPickEndTime: () -> Unit,
     onTogglePlatform: (String) -> Unit,
@@ -601,6 +567,28 @@ private fun SearchFilterBar(
     var showPlatformMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
     var showSourceMenu by remember { mutableStateOf(false) }
+    var showAuthor by remember { mutableStateOf(false) }
+    if (showAuthor) {
+        var author by remember { mutableStateOf(filter.author) }
+        AlertDialog(
+            onDismissRequest = { showAuthor = false },
+            title = { Text(stringResource(R.string.archive_search_author_title)) },
+            text = {
+                OutlinedTextField(
+                    value = author, onValueChange = { author = it.take(100) }, singleLine = true,
+                    placeholder = { Text(stringResource(R.string.archive_search_author_hint)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onAuthor(author); showAuthor = false })
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { onAuthor(author); showAuthor = false }) { Text(stringResource(R.string.filter_apply)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { onAuthor(""); showAuthor = false }) { Text(stringResource(R.string.filter_clear)) }
+            }
+        )
+    }
 
     val platformLabel = remember(filter.platforms) {
         when (filter.platforms.size) {
@@ -787,6 +775,15 @@ private fun SearchFilterBar(
             }
         }
 
+        item(key = "author") {
+            FilterChip(selected = filter.author.isNotBlank(), onClick = { showAuthor = true }, label = {
+                Text(filter.author.ifBlank { stringResource(R.string.archive_search_author) }, Modifier.widthIn(max = 150.dp),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            })
+        }
+        item(key = "pictures") {
+            FilterChip(selected = filter.onlyWithImages, onClick = onImages, label = { Text(stringResource(R.string.archive_search_images)) })
+        }
         item(key = "source") {
             Box {
                 FilterChip(

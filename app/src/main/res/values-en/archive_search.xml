@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="archive_search_local_only">Local only</string>
+    <string name="archive_search_author_title">Filter by author</string>
+    <string name="archive_search_author_hint">Name contains or exact author ID</string>
+    <string name="archive_search_author">Author</string>
+    <string name="archive_search_images">With images</string>
+    <string name="archive_search_pairing">NAS access expired. Pair again.</string>
+    <string name="archive_search_changed">Library changed. Check NAS settings.</string>
+    <string name="archive_search_busy">The library is busy. Available results are still shown.</string>
+    <string name="archive_search_timeout">NAS search timed out. Available results are still shown.</string>
+    <string name="archive_search_offline">Cannot reach the NAS. Available results are still shown.</string>
+    <string name="archive_search_model">The NAS model is unavailable.</string>
+    <string name="archive_search_remote_error">Could not load NAS results.</string>
+    <string name="archive_search_local_error">Could not read the local index.</string>
+    <string name="archive_search_previous">Previous results</string>
+    <string name="archive_search_by_hit">Results · %1$d</string>
+    <string name="archive_search_by_thread">Threads · %1$d</string>
+    <string name="archive_search_show_more">Show %1$d more</string>
+    <string name="archive_search_untitled">Title unavailable</string>
+    <string name="archive_search_matches">%1$d matched</string>
+    <string name="archive_search_partial">Partial context</string>
+    <string name="archive_search_collapse">Collapse matches</string>
+    <string name="archive_search_expand">Expand matches</string>
+    <string name="archive_search_recent">Just viewed · %1$s</string>
+    <string name="archive_search_open_as">Open as %1$s</string>
+</resources>

@@ -15,6 +15,8 @@ import com.melonhu.indexrecord.search.HybridSearchOutput
 import com.melonhu.indexrecord.search.MatchedOcrItem
 import com.melonhu.indexrecord.search.MatchedVisualItem
 import com.melonhu.indexrecord.search.SearchFilter
+import com.melonhu.indexrecord.search.SearchFacets
+import com.melonhu.indexrecord.search.SearchThread
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
 import okhttp3.MediaType.Companion.toMediaType
@@ -370,26 +372,31 @@ internal class NasApiClient(
         }
     }
 
-    fun search(
-        config: NasConfigSnapshot,
-        query: String,
-        filter: SearchFilter,
-        limit: Int,
-        localIdResolver: (platform: String, platformId: String) -> Long? = { _, _ -> null }
-    ): HybridSearchOutput = searchDetailed(config, query, filter, limit, localIdResolver).output
+    suspend fun searchFacets(config: NasConfigSnapshot): SearchFacets {
+        suspend fun get(path: String) = searchClient.searchRequest(
+            resolver, config, { Request.Builder().url("$it/api/v1/$path").get() }, ::parseSearchFacets
+        )
+        return try {
+            get("search/facets")
+        } catch (e: SearchHttpFailure) {
+            if (e.code != 404 && e.code != 405) throw e
+            get("platforms")
+        }
+    }
 
-    fun searchDetailed(
+    suspend fun searchDetailed(
         config: NasConfigSnapshot,
         query: String,
         filter: SearchFilter,
         limit: Int,
         localIdResolver: (platform: String, platformId: String) -> Long? = { _, _ -> null }
     ): NasSearchExecution {
-        val endpoint = resolver.resolve(config)
-            ?: throw IOException("NAS 端点不可用")
         val payload = JsonObject().apply {
             addProperty("query", query)
             addProperty("limit", limit.coerceIn(1, 200))
+            addProperty("includeThreadContext", true)
+            if (filter.author.isNotBlank()) addProperty("author", filter.author.trim())
+            if (filter.onlyWithImages) addProperty("onlyWithImages", true)
             filter.startMillis?.let { addProperty("startMillis", it) }
             filter.endMillis?.let { addProperty("endMillis", it) }
             add("sources", JsonArray().apply { filter.sources.forEach { add(it.name) } })
@@ -397,21 +404,13 @@ internal class NasApiClient(
             add("types", JsonArray().apply { filter.types.forEach { add(it) } })
         }
         val started = System.nanoTime()
-        val req = Request.Builder()
-            .url("${endpoint.baseUrl}/api/v1/search")
-            .header("Authorization", "Bearer ${config.bearerToken}")
-            .post(payload.toString().toRequestBody(jsonMediaType))
-            .build()
-
-        searchClient.newCall(req).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw IOException("NAS 检索失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
-            }
+        return searchClient.searchRequest(resolver, config, { base ->
+            Request.Builder().url("$base/api/v1/search")
+                .post(payload.toString().toRequestBody(jsonMediaType))
+        }) { parsedObj ->
             val clientLatency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started).coerceAtLeast(1L)
-            val parsedObj = JsonParser.parseString(bodyStr).asJsonObject
-            return NasSearchExecution(
-                output = parseSearchResponse(bodyStr, localIdResolver),
+            NasSearchExecution(
+                output = parseSearchResponse(parsedObj, localIdResolver),
                 serverLatencyMs = parsedObj.longOrDefault("latency_ms", 0L),
                 clientLatencyMs = clientLatency,
                 embeddingModel = parsedObj.stringOrEmpty("embedding_model")
@@ -634,8 +633,12 @@ internal class NasApiClient(
         internal fun parseSearchResponse(
             jsonText: String,
             localIdResolver: (platform: String, platformId: String) -> Long? = { _, _ -> null }
+        ): HybridSearchOutput = parseSearchResponse(JsonParser.parseString(jsonText).asJsonObject, localIdResolver)
+
+        private fun parseSearchResponse(
+            obj: JsonObject,
+            localIdResolver: (platform: String, platformId: String) -> Long?
         ): HybridSearchOutput {
-            val obj = JsonParser.parseString(jsonText).asJsonObject
             val query = obj.stringOrEmpty("query")
             val highlightTerms = obj.stringList("highlight_terms")
             val usedVector = obj.boolOrDefault("used_vector_search", false)
@@ -648,6 +651,10 @@ internal class NasApiClient(
                 val hitObj = el.asJsonObject
                 val recObj = hitObj.getAsJsonObject("record") ?: continue
                 val record = parseRemoteRecord(recObj, localIdResolver)
+                if (record.platform.isBlank() || record.platformId.isBlank()) continue
+                val context = hitObj.get("context")?.takeIf { it.isJsonObject }?.asJsonObject
+                    ?.takeIf { it.stringOrEmpty("platform") == record.platform &&
+                        it.stringOrEmpty("platformId") == record.platformId && it.stringOrEmpty("threadId").isNotBlank() }
                 val sources = hitObj.stringList("sources").mapNotNull { name ->
                     SearchMatchSource.entries.firstOrNull { it.name == name }
                 }.toSet()
@@ -677,7 +684,14 @@ internal class NasApiClient(
                         textSemanticSnippet = hitObj.get("textSemanticSnippet")?.takeIf { it.isJsonPrimitive }?.asString,
                         textSimilarity = hitObj.get("textSimilarity")?.takeIf { it.isJsonPrimitive }?.asFloat,
                         matchedOcrItems = ocrItems,
-                        matchedVisualItems = visItems
+                        matchedVisualItems = visItems,
+                        thread = context?.let {
+                            SearchThread(
+                                RecordIdentity.of(record.platform, it.stringOrEmpty("threadId")),
+                                it.stringOrEmpty("threadTitle").ifBlank { it.stringOrEmpty("topicTitle") },
+                                it.boolOrDefault("partial", false)
+                            )
+                        }
                     )
                 )
             }

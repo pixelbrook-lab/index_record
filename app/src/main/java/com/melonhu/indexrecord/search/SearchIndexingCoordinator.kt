@@ -575,7 +575,9 @@ internal class SearchIndexingCoordinator(
                             captureTime = r.captureTime,
                             platform = r.platform.ifBlank { "unknown" },
                             recordType = r.recordType,
-                            sourceApp = RecordContentPolicy.sourceApp(r)
+                            sourceApp = RecordContentPolicy.sourceApp(r),
+                            author = r.authorName,
+                            authorId = r.authorId
                         )
                     } else {
                         RecordMetadataUpdate(
@@ -621,6 +623,7 @@ internal class SearchIndexingCoordinator(
                                     false
                                 } else {
                                     val staleKeys = ftsStore.upsertRecordsLight(liveMissing)
+                                    SearchRuntime.onTextBackfilled(liveMissing)
                                     if (staleKeys.isNotEmpty()) {
                                         vectorStore.removeRawKeys(staleKeys.toLongArray())
                                     }
@@ -1030,6 +1033,7 @@ internal class SearchIndexingCoordinator(
         recordId = record.id,
         title = recordDisplayTitle(record),
         author = record.authorName,
+        authorId = record.authorId,
         bodyText = buildSearchableBody(record),
         imageUrls = ImageSearchProcessor.extractImageUrls(record),
         captureTime = record.captureTime,
