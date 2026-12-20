@@ -3,6 +3,8 @@ package com.melonhu.indexrecord.search
 import android.content.Context
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasSearchAccess
+import com.melonhu.indexrecord.nas.NasArchiveIdentity
+import com.melonhu.indexrecord.nas.SearchIssue
 import com.melonhu.indexrecord.nas.NasSyncManager
 import com.melonhu.indexrecord.nas.SearchHttpFailure
 import kotlinx.coroutines.CancellationException
@@ -21,20 +23,26 @@ internal class SearchFacetCache(context: Context) {
 
     fun observe(config: NasConfigSnapshot) = flow {
         val empty = SearchFacets()
-        if (!config.isConfigured || !config.remoteSearchEnabled || !NasSearchAccess.allowed(config)) {
+        if (!config.isConfigured || !config.remoteSearchEnabled) {
             emit(empty)
             return@flow
         }
-        val id = NasSearchAccess.header(config)?.takeIf(String::isNotBlank)
+        val tag = NasArchiveIdentity.legacy(config, 0, 0).id
+        val live = NasSearchAccess.allowed(config)
+        val allowCache = !live && NasSearchAccess.deniedReason(config) in
+            setOf(SearchIssue.TIMEOUT, SearchIssue.OFFLINE, SearchIssue.BUSY) && prefs.getString("pair", null) == tag
+        val id = if (allowCache) prefs.getString("archive", null)
+            else NasSearchAccess.header(config)?.takeIf(String::isNotBlank)
         val cached = when {
             id != null && prefs.getString("archive", null) == id -> SearchFacets(
                 prefs.getStringSet("platforms", null).orEmpty().toSet(),
                 prefs.getStringSet("types", null).orEmpty().toSet()
             )
-            id == null && config == lastLegacySource -> legacy
+            live && id == null && config == lastLegacySource -> legacy
             else -> empty
         }
         emit(cached)
+        if (!live) return@flow
         val fresh = try {
             withTimeoutOrNull(4500) { NasSyncManager.apiClient.searchFacets(config) }
         } catch (cancelled: CancellationException) {
@@ -50,7 +58,7 @@ internal class SearchFacetCache(context: Context) {
         } ?: return@flow
         currentCoroutineContext().ensureActive()
         if (id != null) {
-            prefs.edit().putString("archive", id)
+            prefs.edit().putString("archive", id).putString("pair", tag)
                 .putStringSet("platforms", fresh.platforms).putStringSet("types", fresh.types).apply()
         } else {
             lastLegacySource = config

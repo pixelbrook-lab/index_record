@@ -140,6 +140,8 @@ internal object NasSyncManager {
     internal lateinit var archives: NasArchiveWorkflow
         private set
     private val archiveProbeMutex = Mutex()
+    @Volatile private var lastProbeIssue = SearchIssue.OFFLINE
+    @Volatile private var searchSources: Pair<String, Set<String>>? = null
 
     private val _syncStatus = MutableStateFlow(NasSyncStatus())
     val syncStatus: StateFlow<NasSyncStatus> = _syncStatus.asStateFlow()
@@ -202,6 +204,16 @@ internal object NasSyncManager {
         archives = NasArchiveWorkflow(binding, apiClient)
         NasSearchAccess.allowed = binding::allowsRead
         NasSearchAccess.header = binding::readId
+        NasSearchAccess.minimum = { c -> binding.state.value.remote?.takeIf { !it.legacy && binding.allowsRead(c) }?.generation }
+        NasSearchAccess.deniedReason = {
+            if (binding.state.value.condition == ArchiveCondition.UNKNOWN) lastProbeIssue else SearchIssue.LIBRARY_CHANGED
+        }
+        NasSearchAccess.probeWhenUnknown = {
+            if (binding.state.value.condition == ArchiveCondition.UNKNOWN) probeArchiveAsync()
+        }
+        NasSearchAccess.conflict = binding::rejected
+        NasSearchAccess.sources = { c -> searchSources?.takeIf { it.first == binding.readId(c) }?.second }
+
         scope.launch {
             var formerlyReady = false
             binding.state.collect { state ->
@@ -213,7 +225,6 @@ internal object NasSyncManager {
                     ) else latest
                     dashboard.copy(archiveCondition = state.condition, remoteStatus = updated)
                 }
-                if (state.condition == ArchiveCondition.RECHECK) probeArchiveAsync()
                 if (state.canWrite && !formerlyReady) NasMediaRelayManager.kickUpload()
                 formerlyReady = state.canWrite
             }
@@ -300,11 +311,11 @@ internal object NasSyncManager {
         lastKnownWifiState = isWifiConnected(context)
         resolver.invalidateCache()
         if (!networkAvailable) return
-        probeArchiveAsync()
+        probeArchiveAsync(networkChanged = true)
         catchup.request()
     }
 
-    private fun probeArchiveAsync() {
+    private fun probeArchiveAsync(networkChanged: Boolean = false) {
         val cfg = NasSettings.current()
         val ledger = stateStore ?: return
         if (!cfg.isConfigured) return
@@ -313,11 +324,32 @@ internal object NasSyncManager {
             try {
                 val snapshot = awaitCursorLoaded(ledger)
                 if (ledger.corruptProtected || !cfg.sameArchiveConfig(NasSettings.current())) return@launch
-                archives.probe(cfg, snapshot)
+                val revision = archives.binding.revision
+                val caps = apiClient.fetchCapabilities(cfg, forceRefresh = false)
+                if (!cfg.sameArchiveConfig(NasSettings.current())) return@launch
+                val previous = searchSources
+                val knownBefore = archives.binding.readId(cfg)
+                if (caps.archive != null) {
+                    searchSources = caps.archive.id to caps.searchSources
+                    archives.observe(cfg, caps.archive, snapshot, revision)
+                } else {
+                    archives.probe(cfg, snapshot)
+                }
+                if (knownBefore != null && (networkChanged || previous != searchSources) &&
+                    knownBefore == archives.binding.readId(cfg)) NasSearchAccess.invalidate()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // Keep local reads available. The next network event or manual retry probes again.
+            } catch (e: Exception) {
+                // Keep local reads available. Do not label a cold start without connectivity as a library switch.
+                if (!cfg.sameArchiveConfig(NasSettings.current())) return@launch
+                val issue = when {
+                    listOf(401,403).any { e.message.orEmpty().contains("HTTP $it") } -> SearchIssue.PAIRING
+                    listOf(429,502,503).any { e.message.orEmpty().contains("HTTP $it") } -> SearchIssue.BUSY
+                    else -> searchIssue(e)
+                }
+                val prior = lastProbeIssue
+                lastProbeIssue = issue
+                if (prior != issue && !archives.binding.allowsRead(cfg)) NasSearchAccess.invalidate()
                 _dashboardState.update { it.copy(lastCheckedAt = 0L) }
             } finally {
                 archiveProbeMutex.unlock()
@@ -446,6 +478,8 @@ internal object NasSyncManager {
         NasDetailFallback.clearCache()
         val cfg = NasSettings.current()
         if (!archives.binding.isFor(cfg)) {
+            searchSources = null
+            lastProbeIssue = SearchIssue.OFFLINE
             archives.reset()
             _dashboardState.update { it.copy(archiveCondition = ArchiveCondition.UNKNOWN, remoteStatus = null,
                 online = false, lastCheckedAt = 0L, probeError = null) }
@@ -633,7 +667,8 @@ internal object NasSyncManager {
             if (archive == ArchiveCondition.LEGACY) return "旧版 NAS · 待传 $pending 条，资料库身份未核验"
             if (archive == ArchiveCondition.UNKNOWN) return "正在确认资料库身份"
             return if (pending == 0L) {
-                "在线 · 正文和快照已确认（NAS ${remote.recordsCount} 条）$shadowTag"
+                val caption = if (remote.snapshotsCount == 0) "正文已确认，无待传快照" else "正文和快照已确认"
+                "在线 · $caption（NAS ${remote.recordsCount} 条）$shadowTag"
             } else {
                 "在线 · 剩余 $pending 条待同步$shadowTag"
             }

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.floorNumber
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.nas.SearchIssue
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
@@ -114,7 +115,7 @@ internal fun SearchHits(
                 val groupKey = group.thread.id.searchKey()
                 val expandedGroup = groupKey in expanded
                 item(key = "group:$groupKey") {
-                    ThreadHeading(group, expandedGroup) {
+                    ThreadHeading(group, expandedGroup, state.highlightTerms) {
                         expanded = if (expandedGroup) expanded - groupKey else expanded + groupKey
                     }
                 }
@@ -140,7 +141,7 @@ internal fun SearchHits(
 }
 
 @Composable
-private fun ThreadHeading(group: SearchThreadGroup, expanded: Boolean, toggle: () -> Unit) {
+private fun ThreadHeading(group: SearchThreadGroup, expanded: Boolean, terms: List<String>, toggle: () -> Unit) {
     val first = group.hits.first()
     val thread = group.thread
     val title = thread.title.ifBlank { first.textExactSnippet ?: first.textSemanticSnippet ?: first.record.authorName }
@@ -151,11 +152,28 @@ private fun ThreadHeading(group: SearchThreadGroup, expanded: Boolean, toggle: (
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title.ifBlank { stringResource(R.string.archive_search_untitled) }, style = MaterialTheme.typography.titleSmall,
+                Text(highlightKeywords(title.ifBlank { stringResource(R.string.archive_search_untitled) }, terms),
+                    style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!expanded) {
+                    val excerpt = remember(first, title) {
+                        listOfNotNull(first.textExactSnippet, first.matchedOcrSnippet, first.textSemanticSnippet)
+                            .firstOrNull { it.isNotBlank() && it.trim() != title.trim() }
+                    }
+                    if (!excerpt.isNullOrBlank()) {
+                        Text(highlightKeywords(excerpt, terms), style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                val floors = remember(group.hits) {
+                    group.hits.mapNotNull { it.record.floorNumber() }.distinct().sorted()
+                        .joinToString("  ", limit = 4, truncated = "…") { "#$it" }
+                }
                 val label = listOfNotNull(
                     PlatformCatalog.displayName(thread.id.platform),
                     stringResource(R.string.archive_search_matches, group.hits.size),
+                    floors.takeIf(String::isNotEmpty),
                     if (thread.partial) stringResource(R.string.archive_search_partial) else null
                 ).joinToString(" · ")
                 Text(label, style = MaterialTheme.typography.labelMedium,

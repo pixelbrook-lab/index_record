@@ -90,7 +90,7 @@ internal fun NasArchiveReviewCard(
                 }
                 Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 review.note?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                if (state.remote?.legacy != true) {
+                if (state.remote?.legacy != true || state.needsReview) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(onClick = { askCheck = true }, enabled = !busy) { Text("核对差异") }
                     }

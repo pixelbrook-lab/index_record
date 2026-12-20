@@ -109,4 +109,46 @@ class NasArchiveBindingTest {
             assertTrue(runCatching { parse(bad) }.isFailure)
         }
     }
+
+    @Test fun changingConfigurationWhileSavingCannotActivateTheOldJournal() {
+        val session = binding()
+        session.observe(cfg, a, 0, 0)
+        session.observe(cfg, b, 16, 2)
+        assertThrows(IllegalStateException::class.java) {
+            session.rebind(cfg, b) { session.invalidate() }
+        }
+        refused { session.requireWrite(cfg) }
+        assertEquals(ArchiveCondition.INTERRUPTED, binding().observe(cfg, b, 0, 0))
+    }
+
+    @Test fun sameGenerationDoesNotExcuseLostSnapshotsOrAnInterruptedCursor() {
+        val gate = binding()
+        gate.observe(cfg, a, 0, 0)
+        assertEquals(ArchiveCondition.ROLLED_BACK, gate.observe(cfg, a.copy(snapshots = 0), 16, 0))
+        assertFalse(gate.canPrune(cfg))
+        assertEquals(ArchiveCondition.INTERRUPTED, gate.observe(cfg, a, 0, 0, forceReview = true))
+        refused { gate.requireWrite(cfg) }
+    }
+
+    @Test fun staleStatusCannotAuthorizeAnEarlierArchive() {
+        val gate = binding()
+        gate.observe(cfg, a, 0, 0)
+        val revision = gate.revision
+        gate.observe(cfg, b, 16, 2)
+        assertEquals(ArchiveCondition.CHANGED, gate.observe(cfg, a, 0, 0, revision))
+        assertFalse(gate.canPrune(cfg))
+        refused { gate.requireWrite(cfg) }
+    }
+
+    @Test fun oldReceiptsDoNotImplyZeroReceived() {
+        fun parse(s: String) = NasApiClient.parseSyncStatusResponse(s, NasResolvedEndpoint.Route.LAN,
+            cfg.lanBaseUrl, 2L).receipt!!
+        val old = parse("""{"lastBatch":{"records_received":118,"snapshots_inserted":0}}""")
+        val split = parse("""{"lastBatch":{"records_received":118,"snapshots_received":0}}""")
+        val replay = parse("""{"lastBatch":{"snapshots_received":118,"snapshots_skipped":118}}""")
+        assertNull(old.snapshots)
+        assertTrue(old.summary().contains("旧版"))
+        assertTrue(split.summary().contains("未携带"))
+        assertTrue(replay.summary().contains("已有 118"))
+    }
 }

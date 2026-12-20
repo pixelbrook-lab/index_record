@@ -144,7 +144,7 @@ internal class NasArchiveBinding(
     @Synchronized
     fun observe(
         cfg: NasConfigSnapshot, remote: NasArchiveIdentity, ackedRecords: Long, ackedSnapshots: Long,
-        expectedRevision: Long = serial
+        expectedRevision: Long = serial, forceReview: Boolean = false
     ): ArchiveCondition {
         if (serial != expectedRevision || _state.value.condition == ArchiveCondition.CHECKING) return state.value.condition
         val saved = current()
@@ -152,9 +152,9 @@ internal class NasArchiveBinding(
         val hasReceipts = ackedRecords > 0L || ackedSnapshots > 0L
         val regressed = remote.records < ackedRecords || remote.snapshots < ackedSnapshots
         val mode = when {
-            remote.legacy && (saved.interrupted || regressed || (old != null && !remote.canFollow(old))) ->
+            remote.legacy && (saved.interrupted || forceReview || regressed || (old != null && !remote.canFollow(old))) ->
                 ArchiveCondition.LEGACY_BLOCKED
-            saved.interrupted -> ArchiveCondition.INTERRUPTED
+            saved.interrupted || forceReview -> ArchiveCondition.INTERRUPTED
             old != null && !old.legacy && old.id != remote.id -> ArchiveCondition.CHANGED
             regressed || (old != null && !old.legacy && !remote.canFollow(old)) -> ArchiveCondition.ROLLED_BACK
             remote.legacy -> ArchiveCondition.LEGACY
@@ -215,19 +215,28 @@ internal class NasArchiveBinding(
 
     /** Call on IO under the sync mutex. The data swap is local only. Never hold this
      * monitor across a network operation or expose an old cursor to a newly accepted target. */
-    @Synchronized
     fun rebind(cfg: NasConfigSnapshot, mark: NasArchiveIdentity, swap: () -> Unit) {
-        check(!mark.legacy && cfg.sameArchiveConfig(checked) && state.value.remote == mark) {
-            "核对结果已过期，请重新检查"
-        }
-        publish(NasArchiveState(ArchiveCondition.CHECKING, current().identity, mark))
-        try {
+        val ref = synchronized(this) {
+            check(!mark.legacy && cfg.sameArchiveConfig(checked) && state.value.remote == mark &&
+                state.value.condition != ArchiveCondition.CHECKING) {
+                "核对结果已过期，请重新检查"
+            }
             persist(mark, interrupted = true)
+            publish(NasArchiveState(ArchiveCondition.CHECKING, current().identity, mark))
+            serial
+        }
+        try {
+            // Encoding a large ledger must not hold the monitor used by the settings UI.
             swap()
-            persist(mark)
-            publish(NasArchiveState(ArchiveCondition.READY, mark, mark))
+            synchronized(this) {
+                check(ref == serial && cfg.sameArchiveConfig(checked)) { "配对信息已经变化，请重新核对" }
+                persist(mark)
+                publish(NasArchiveState(ArchiveCondition.READY, mark, mark))
+            }
         } catch (failure: Throwable) {
-            publish(NasArchiveState(ArchiveCondition.INTERRUPTED, current().identity, mark))
+            synchronized(this) {
+                if (ref == serial) publish(NasArchiveState(ArchiveCondition.INTERRUPTED, current().identity, mark))
+            }
             throw failure
         }
     }

@@ -28,7 +28,12 @@ internal object NasImageProxyInterceptor {
         }
 
         val urlStr = original.url.toString()
-        if (isNasOwnUrl(urlStr, cfg)) {
+        val own = isNasOwnUrl(urlStr, cfg)
+        if (!NasSearchAccess.allowed(cfg)) {
+            if (own) throw IOException("尚未确认资料库身份")
+            return chain.proceed(rewriteOrigin(original))
+        }
+        if (own) {
             // Attach Bearer token only when origin matches configured NAS endpoint AND transport is permitted
             val withAuth = if (original.header("Authorization").isNullOrBlank() &&
                 NasEndpointResolver.isEndpointUrlPermitted(urlStr)
@@ -36,6 +41,7 @@ internal object NasImageProxyInterceptor {
                 original.newBuilder()
                     .header("Authorization", "Bearer ${cfg.bearerToken}")
                     .removeHeader("Referer")
+                    .withExpectedArchive(cfg)
                     .build()
             } else {
                 original
@@ -48,7 +54,7 @@ internal object NasImageProxyInterceptor {
             if (nasBase.isNullOrBlank()) {
                 return chain.proceed(rewriteOrigin(original))
             }
-            val proxyReq = buildNasProxyRequest(original, nasBase, cfg.bearerToken, thumb = true)
+            val proxyReq = buildNasProxyRequest(original, nasBase, cfg, thumb = true)
             val proxyResp = runCatching { chain.proceed(proxyReq) }.getOrNull()
             if (proxyResp != null && proxyResp.isSuccessful) {
                 return proxyResp
@@ -64,7 +70,7 @@ internal object NasImageProxyInterceptor {
         } catch (ioe: IOException) {
             val nasBase = baseUrlProvider(cfg)?.takeIf { NasEndpointResolver.isEndpointUrlPermitted(it) }
             if (nasBase.isNullOrBlank()) throw ioe
-            val fallbackReq = buildNasProxyRequest(original, nasBase, cfg.bearerToken, thumb = false)
+            val fallbackReq = buildNasProxyRequest(original, nasBase, cfg, thumb = false)
             return runCatching { chain.proceed(fallbackReq) }.getOrElse { throw ioe }
         }
 
@@ -76,7 +82,7 @@ internal object NasImageProxyInterceptor {
             return originResp
         }
         originResp.close()
-        val fallbackReq = buildNasProxyRequest(original, nasBase, cfg.bearerToken, thumb = false)
+        val fallbackReq = buildNasProxyRequest(original, nasBase, cfg, thumb = false)
         return chain.proceed(fallbackReq)
     }
 
@@ -98,16 +104,25 @@ internal object NasImageProxyInterceptor {
         "$scheme://$host:$port"
     }.getOrNull()
 
+    private fun Request.Builder.withExpectedArchive(cfg: NasConfigSnapshot) = apply {
+        if (!NasSearchAccess.allowed(cfg)) throw IOException("资料库已变化")
+        NasSearchAccess.header(cfg)?.let { id ->
+            header("X-Archive-Id", id)
+            NasSearchAccess.minimum(cfg)?.let { header("X-Archive-Min-Generation", it.toString()) }
+        }
+    }
+
     private fun buildNasProxyRequest(
         original: Request,
         nasBaseUrl: String,
-        token: String,
+        config: NasConfigSnapshot,
         thumb: Boolean
     ): Request {
         val proxyUrl = NasApiClient.buildMediaProxyUrl(nasBaseUrl, original.url.toString(), thumb = thumb)
         return original.newBuilder()
             .url(proxyUrl)
-            .header("Authorization", "Bearer $token")
+            .header("Authorization", "Bearer ${config.bearerToken}")
+            .withExpectedArchive(config)
             .removeHeader("Referer")
             .build()
     }

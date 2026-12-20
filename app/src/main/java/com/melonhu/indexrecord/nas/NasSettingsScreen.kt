@@ -471,7 +471,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                     "当前有 ${dashboard.remoteStatus!!.totalFailedCount} 项失败（原图 ${dashboard.remoteStatus!!.mediaFailed} · OCR ${dashboard.remoteStatus!!.ocrFailed} · 向量 ${dashboard.remoteStatus!!.vectorFailed}），点此一键重试"
                 else -> "通知 NAS 仅重试失败的抓图 / OCR / 向量任务，不修改任何系统配置"
             },
-            enabled = cfg.isConfigured && !retryingFailed,
+            enabled = cfg.isConfigured && !retryingFailed && library.canWrite,
             trailing = if (retryingFailed) {
                 { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
             } else {
@@ -752,7 +752,7 @@ private fun NasDashboardCard(
                             append(" · 还差 ${dashboard.pendingLocalRecords} 条")
                         } else if (dashboard.pendingLocalSnapshots == 0L && syncStatus.lastError == null && !syncStatus.syncing &&
                             dashboard.online && archiveState.condition == ArchiveCondition.READY) {
-                            append(" · 正文和快照已确认")
+                            append(if (remote?.snapshotsCount == 0) " · 正文已确认，无待传快照" else " · 正文和快照已确认")
                         }
                     } else {
                         append("已确认入库 ${syncStatus.ackedRecordCount} 条")
@@ -899,7 +899,7 @@ private fun NasDashboardCard(
                 ) {
                     TextButton(
                         onClick = onRetryFailed,
-                        enabled = !retryingFailed
+                        enabled = !retryingFailed && archiveState.canWrite
                     ) {
                         Text(if (retryingFailed) "正在重试…" else "重试 ${remote.totalFailedCount} 项失败队列")
                     }

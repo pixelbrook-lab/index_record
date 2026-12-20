@@ -952,7 +952,18 @@ class NasCompanionTest {
 
         val remote = NasApiClient.parseSyncStatusResponse("""{"recordsCount":75207}""", NasResolvedEndpoint.Route.LAN, cfg.wanBaseUrl, 12L)
         val onlineDone = NasDashboardState(online = true, localTotalRecords = 75207L, pendingLocalRecords = 0L, remoteStatus = remote)
-        assertTrue(NasSyncManager.formatPrimarySettingsSubtitle(cfg, NasSyncStatus(ackedRecordCount = 75207), onlineDone, defaultDesc).contains("已全部同步"))
+        val acknowledged = NasSyncStatus(ackedRecordCount = 75207)
+        fun subtitle(state: NasDashboardState) =
+            NasSyncManager.formatPrimarySettingsSubtitle(cfg, acknowledged, state, defaultDesc)
+        assertTrue(subtitle(onlineDone).contains("正在确认资料库身份"))
+        val verified = onlineDone.copy(archiveCondition = ArchiveCondition.READY,
+            remoteStatus = remote.copy(snapshotsCount = 7))
+        assertTrue(subtitle(verified.copy(remoteStatus = remote)).contains("无待传快照"))
+        assertTrue(subtitle(verified).contains("正文和快照已确认"))
+        assertTrue(subtitle(verified.copy(pendingLocalSnapshots = 12)).contains("12 份快照"))
+        assertTrue(subtitle(verified.copy(remoteStatus = remote.copy(recordsCount = 0))).contains("核对差异"))
+        assertTrue(subtitle(verified.copy(archiveCondition = ArchiveCondition.CHANGED)).contains("暂停"))
+        assertFalse(subtitle(verified.copy(countsReliable = false)).contains("正文和快照已确认"))
 
         val offline = NasDashboardState(online = false, probeError = "timeout")
         assertTrue(NasSyncManager.formatPrimarySettingsSubtitle(cfg, NasSyncStatus(ackedRecordCount = 6400), offline, defaultDesc).contains("连接异常"))

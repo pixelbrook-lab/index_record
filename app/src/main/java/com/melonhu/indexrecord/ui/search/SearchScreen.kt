@@ -78,6 +78,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.material.icons.automirrored.outlined.TextSnippet
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -171,6 +176,8 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                         }
                         IndexingProgressEntryButton(
                             state = indexingState,
+                            compact = nas.isConfigured && nas.remoteSearchEnabled &&
+                                LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 350f,
                             onClick = { showProgressSheet = true }
                         )
                         Spacer(modifier = Modifier.width(12.dp))
@@ -841,12 +848,30 @@ private fun formatSingleTimeChipLabel(millis: Long?): String? {
 @Composable
 private fun IndexingProgressEntryButton(
     state: SearchIndexingState,
+    compact: Boolean = false,
     onClick: () -> Unit
 ) {
     val overallPercent = state.overallProgressPercent.roundToInt().coerceIn(0, 100)
     val isWaitingForPolicy = !state.isRunning && !state.isPaused && state.isAnyWaitingForPolicy
     val isCalmPending = (state.isPaused || isWaitingForPolicy) && !state.isModelDownloading
     val isActiveOrPending = state.isRunning || state.isPaused || state.pendingTotalCount > 0
+
+    if (compact) {
+        val label = stringResource(R.string.search_progress_title)
+        IconButton(
+            onClick = onClick,
+            modifier = Modifier.semantics { contentDescription = label }
+        ) {
+            if (isActiveOrPending && !isCalmPending) {
+                CircularProgressIndicator(
+                    progress = { overallPercent / 100f }, strokeWidth = 2.dp, modifier = Modifier.size(21.dp)
+                )
+            } else {
+                Icon(Icons.AutoMirrored.Outlined.TextSnippet, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            }
+        }
+        return
+    }
 
     Surface(
         onClick = onClick,

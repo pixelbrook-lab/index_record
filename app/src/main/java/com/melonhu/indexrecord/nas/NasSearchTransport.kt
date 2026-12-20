@@ -23,6 +23,7 @@ internal suspend fun <T> OkHttpClient.searchRequest(
     decode: (JsonObject) -> T
 ): T = suspendCancellableCoroutine { continuation ->
     val archive = NasSearchAccess.header(config)?.takeIf { it.isNotBlank() }
+    val floor = NasSearchAccess.minimum(config)
     fun checkAccess() {
         if (!NasSearchAccess.allowed(config) ||
             archive != NasSearchAccess.header(config)?.takeIf { it.isNotBlank() }) throw SearchHttpFailure(409)
@@ -36,7 +37,12 @@ internal suspend fun <T> OkHttpClient.searchRequest(
             checkAccess()
             val request = build(endpoint.baseUrl)
                 .header("Authorization", "Bearer ${config.bearerToken}")
-                .apply { if (archive != null) header("X-Archive-Id", archive) }
+                .apply {
+                    if (archive != null) {
+                        header("X-Archive-Id", archive)
+                        if (floor != null) header("X-Archive-Min-Generation", floor.toString())
+                    }
+                }
                 .build()
             val call = newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -50,11 +56,15 @@ internal suspend fun <T> OkHttpClient.searchRequest(
                     val result = runCatching {
                         response.use {
                             if (!continuation.isActive) return
-                            if (!it.isSuccessful) throw SearchHttpFailure(it.code)
+                            if (!it.isSuccessful) {
+                                if (it.code == 409 && archive == NasSearchAccess.header(config)) NasSearchAccess.conflict(config)
+                                throw SearchHttpFailure(it.code)
+                            }
                             val obj = JsonParser.parseReader(it.body?.charStream() ?: throw IOException("空响应")).asJsonObject
                             if (!continuation.isActive) return
                             val returned = obj.get("archiveId")?.takeIf { item -> item.isJsonPrimitive }?.asString
                             if (archive != null && !returned.isNullOrBlank() && archive != returned) {
+                                if (archive == NasSearchAccess.header(config)) NasSearchAccess.conflict(config)
                                 throw SearchHttpFailure(409)
                             }
                             checkAccess()

@@ -102,6 +102,8 @@ internal object NasSearchGateway {
         }
         val requested = config.isConfigured && config.remoteSearchEnabled
         val remote = requested && NasSearchAccess.allowed(config)
+        if (requested && !remote && immediate) NasSearchAccess.probeWhenUnknown()
+        val supported = if (remote) NasSearchAccess.sources(config) else null
         val localSources = filter.sources.intersect(exact)
         val modelSources = filter.sources - localSources
         val stages = buildList {
@@ -110,9 +112,14 @@ internal object NasSearchGateway {
                 if (remote) add(Stage(true, false, localSources))
             }
             // No duplicate model pass, and image-only queries never turn into text queries.
-            if (modelSources.isNotEmpty()) add(Stage(remote, true, modelSources))
+            val models = if (supported == null) modelSources else modelSources.filterTo(linkedSetOf()) { it.name in supported }
+            if (models.isNotEmpty() && (!requested || remote)) add(Stage(remote, true, models))
         }
-        var issue = if (requested && !remote) SearchIssue.LIBRARY_CHANGED else null
+        var issue = if (requested && !remote) NasSearchAccess.deniedReason(config) else null
+        if (stages.isEmpty()) {
+            emit(SearchProgress(empty, false, issue ?: SearchIssue.REMOTE_MODEL))
+            return@flow
+        }
         var pending = stages.size
         var local = empty
         var combined = empty

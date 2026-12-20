@@ -52,10 +52,16 @@ internal class NasArchiveWorkflow(
         return mode
     }
 
-    fun probe(cfg: NasConfigSnapshot, state: NasSyncCursorState, force: Boolean = false): NasArchiveIdentity {
+    fun probe(
+        cfg: NasConfigSnapshot, state: NasSyncCursorState, force: Boolean = false, forceReview: Boolean = false
+    ): NasArchiveIdentity {
         val revision = binding.revision
         val mark = api.fetchArchiveIdentity(cfg, force)
-        observe(cfg, mark, state, revision)
+        if (!cfg.sameArchiveConfig(current())) throw NasSyncPaused()
+        if (forceReview) {
+            binding.observe(cfg, mark, state.ackedRecords.size.toLong(), state.ackedSnapshotKeys.size.toLong(),
+                expectedRevision = revision, forceReview = true)
+        } else observe(cfg, mark, state, revision)
         if (binding.state.value.remote != mark) throw NasSyncPaused()
         return mark
     }
@@ -86,9 +92,10 @@ internal class NasArchiveWorkflow(
         _review.value = NasArchiveReview(running = true)
         try {
             val previous = ledger.load()
-            check(!ledger.corruptProtected) { "同步账本损坏，请先恢复账本" }
+            // A failed crash-safe swap can be repaired only by an explicit, fresh comparison.
+            check(!automatic || !ledger.corruptProtected) { "同步账本损坏，请手动核对资料库" }
             val modeBefore = binding.state.value.condition
-            val target = if (automatic) checkNotNull(binding.state.value.remote) else probe(cfg, previous, force = true)
+            val target = if (automatic) checkNotNull(binding.state.value.remote) else probe(cfg, previous, force = true, forceReview = ledger.corruptProtected)
             if (target.legacy) throw NasArchiveHoldException("请先升级至 NAS 1.4.0，再核对资料库")
             if (automatic && modeBefore != ArchiveCondition.MIGRATING) throw NasSyncPaused()
             fun checkTarget() {
@@ -135,7 +142,7 @@ internal class NasArchiveWorkflow(
     }
 
     suspend fun confirm(cfg: NasConfigSnapshot, expected: NasArchiveDiff, install: suspend (NasArchivePlan) -> Unit) {
-        val plan = pending ?: throw IOException("上次核对意见已过期，请重新检查")
+        val plan = pending ?: throw IOException("核对结果已过期，请重新检查")
         check(plan.diff === expected && cfg.sameArchiveConfig(current())) { "配对信息已变化，请重新检查" }
         _review.value = NasArchiveReview(running = true)
         try {

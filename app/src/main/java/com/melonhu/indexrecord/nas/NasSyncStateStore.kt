@@ -348,6 +348,7 @@ internal class NasSyncStateStore(private val file: File, internal val outbox: Na
      */
     fun replaceVerified(state: NasSyncCursorState) = synchronized(lock) {
         file.parentFile?.mkdirs()
+        if (corruptProtected && file.isFile) preserveCorruptBackup()
         val tmp = File(file.parentFile, "${file.name}.verified.tmp")
         writeJsonToFile(tmp, state)
         replacing.outputStream().use { it.write(1); it.fd.sync() }
