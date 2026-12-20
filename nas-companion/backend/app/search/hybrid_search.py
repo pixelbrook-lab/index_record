@@ -195,59 +195,25 @@ class HybridSearchService:
             only_with_images=req.only_with_images,
             only_starred=req.only_starred,
             tag=req.tag,
+            author=author_q,
         )
 
-        # Author filter is resolved directly against authoritative archive.sqlite so existing
-        # derived FTS indexes remain 100% accurate even before a full FTS rebuild.
-        author_allowed_ids: set[int] | None = None
-        if author_q:
-            escaped_author = author_q.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            like_pat = f"%{escaped_author}%"
-            author_allowed_ids = await asyncio.to_thread(
-                self.archive_db.read,
-                lambda conn: {
-                    int(r[0])
-                    for r in conn.execute(
-                        "SELECT id FROM records WHERE LOWER(author_name) LIKE ? ESCAPE '\\' OR LOWER(author_id) = ?",
-                        (like_pat, author_q.lower()),
-                    ).fetchall()
-                },
-            )
-            if not author_allowed_ids:
-                return _empty_resp(terms_list=terms)
-
+        # Apply every filter before the per-source cutoff. Filtering a truncated
+        # hit list loses lower-ranked matches from less-frequent authors.
         run_text_exact = "TEXT_EXACT" in sources
         run_ocr_exact = "OCR_EXACT" in sources
         run_text_sem = "TEXT_SEMANTIC" in sources
         run_img_vis = "IMAGE_VISUAL" in sources
 
         def _run_fts_stage():
-            t_ids = (
-                self.fts_db.search_text_exact(trimmed, limit=route_limit * (3 if author_allowed_ids is not None else 1), flt=flt)
-                if run_text_exact
-                else []
-            )
-            o_hits = (
-                self.fts_db.search_ocr_exact(trimmed, limit=route_limit * (3 if author_allowed_ids is not None else 1), flt=flt)
-                if run_ocr_exact
-                else []
-            )
+            t_ids = self.fts_db.search_text_exact(trimmed, limit=route_limit, flt=flt) if run_text_exact else []
+            o_hits = self.fts_db.search_ocr_exact(trimmed, limit=route_limit, flt=flt) if run_ocr_exact else []
             f_allowed = self.fts_db.get_matching_record_ids(flt) if (run_text_sem or run_img_vis) else None
             return t_ids, o_hits, f_allowed
 
-        text_exact_ids, ocr_exact_hits, fts_allowed = await asyncio.to_thread(_run_fts_stage)
-        if author_allowed_ids is not None:
-            text_exact_ids = [rid for rid in text_exact_ids if rid in author_allowed_ids][:route_limit]
-            ocr_exact_hits = [h for h in ocr_exact_hits if int(h["record_id"]) in author_allowed_ids][:route_limit]
-
-        allowed_ids: set[int] | None = None
-        if run_text_sem or run_img_vis:
-            if fts_allowed is not None and author_allowed_ids is not None:
-                allowed_ids = fts_allowed & author_allowed_ids
-            elif fts_allowed is not None:
-                allowed_ids = fts_allowed
-            elif author_allowed_ids is not None:
-                allowed_ids = author_allowed_ids
+        text_exact_ids, ocr_exact_hits, allowed_ids = await asyncio.to_thread(_run_fts_stage)
+        if allowed_ids is not None and not allowed_ids:
+            return _empty_resp(terms_list=terms)
 
         used_vector = False
         semantic_error: str | None = None
@@ -270,8 +236,6 @@ class HybridSearchService:
                 if not q_vec:
                     return
                 used_vector = True
-                if allowed_ids is not None and len(allowed_ids) == 0:
-                    return
                 total_vecs = int(vec_info["count"])
 
                 def _search_text_adaptive() -> list[tuple[int, float, dict[str, Any] | None]]:
@@ -354,8 +318,6 @@ class HybridSearchService:
                 if not q_vec:
                     return
                 used_vector = True
-                if allowed_ids is not None and len(allowed_ids) == 0:
-                    return
                 is_siglip = "siglip" in (settings.vision.model or "").lower()
                 base_min_sim = 0.075 if is_siglip else 0.18
                 total_vis = int(vis_info["count"])

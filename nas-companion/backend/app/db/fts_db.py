@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS records_meta (
     image_count INTEGER NOT NULL DEFAULT 0,
     tags_text TEXT NOT NULL DEFAULT '',
     tags_json TEXT NOT NULL DEFAULT '[]',
-    author_name TEXT NOT NULL DEFAULT ''
+    author_name TEXT NOT NULL DEFAULT '',
+    author_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_fts_meta_platform ON records_meta(platform);
@@ -101,6 +102,8 @@ class SearchFtsDB:
             self._conn.execute("ALTER TABLE records_meta ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
         if "author_name" not in meta_cols:
             self._conn.execute("ALTER TABLE records_meta ADD COLUMN author_name TEXT NOT NULL DEFAULT ''")
+        if "author_id" not in meta_cols:
+            self._conn.execute("ALTER TABLE records_meta ADD COLUMN author_id TEXT NOT NULL DEFAULT ''")
         chunk_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(text_chunks)").fetchall()}
         if "full_text" not in chunk_cols:
             self._conn.execute("ALTER TABLE text_chunks ADD COLUMN full_text TEXT NOT NULL DEFAULT ''")
@@ -149,8 +152,8 @@ class SearchFtsDB:
             params.append(flt.tag.strip())
         if flt.author and flt.author.strip():
             escaped_author = flt.author.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            clauses.append(f"LOWER({alias}.author_name) LIKE ? ESCAPE '\\'")
-            params.append(f"%{escaped_author}%")
+            clauses.append(f"(LOWER({alias}.author_name) LIKE ? ESCAPE '\\' OR LOWER({alias}.author_id)=?)")
+            params.extend((f"%{escaped_author}%", flt.author.strip().lower()))
         return (" AND " + " AND ".join(clauses)) if clauses else "", params
 
     def upsert_records(
@@ -186,8 +189,8 @@ class SearchFtsDB:
                     """
                     INSERT INTO records_meta (
                         record_id, platform, record_type, capture_time, publish_time,
-                        is_primary, is_starred, image_count, tags_text, tags_json, author_name
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        is_primary, is_starred, image_count, tags_text, tags_json, author_name, author_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(record_id) DO UPDATE SET
                         platform=excluded.platform,
                         record_type=excluded.record_type,
@@ -198,7 +201,8 @@ class SearchFtsDB:
                         image_count=excluded.image_count,
                         tags_text=excluded.tags_text,
                         tags_json=excluded.tags_json,
-                        author_name=excluded.author_name
+                        author_name=excluded.author_name,
+                        author_id=excluded.author_id
                     """,
                     (
                         rid,
@@ -212,6 +216,7 @@ class SearchFtsDB:
                         tags_text,
                         tags_json_str,
                         author,
+                        str(r.get("author_id") or ""),
                     ),
                 )
                 if not fresh:
@@ -280,10 +285,12 @@ class SearchFtsDB:
                 with self._conn:
                     return self._conn.execute(
                         """UPDATE records_meta AS m
-                           SET capture_time = r.capture_time, image_count = r.image_count
+                           SET capture_time = r.capture_time, image_count = r.image_count,
+                               author_id = r.author_id, author_name = r.author_name
                            FROM origin.records AS r
                            WHERE m.record_id = r.id AND
-                                 (m.capture_time != r.capture_time OR m.image_count != r.image_count)"""
+                                 (m.capture_time != r.capture_time OR m.image_count != r.image_count
+                                  OR m.author_id != r.author_id OR m.author_name != r.author_name)"""
                     ).rowcount
             finally:
                 self._conn.execute("DETACH DATABASE origin")
@@ -438,7 +445,7 @@ class SearchFtsDB:
                     for r in conn.execute(
                         """
                         SELECT id, platform, record_type, title, content, content_format,
-                               author_name, plain_text, capture_time, publish_time,
+                               author_name, author_id, plain_text, capture_time, publish_time,
                                is_primary, is_starred, image_count, tags_json
                         FROM records WHERE id > ? ORDER BY id ASC LIMIT ?
                         """,

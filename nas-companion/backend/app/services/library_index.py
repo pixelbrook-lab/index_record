@@ -263,44 +263,96 @@ class LibraryIndex:
             self.ready.set()
             self.progress = {"phase": "完成", "done": sid, "total": snap_end}
 
-    def group(self, candidates: list[dict], *, by_topic: bool = False) -> list[dict]:
-        if not candidates:
-            return []
-        keys = [v["record_id"] for v in candidates]
+    def _search_rows(self, keys: list[int]) -> dict[int, sqlite3.Row]:
+        """One indexed join for matches. Do not materialize whole threads."""
+        if not keys:
+            return {}
         marks = ",".join("?" for _ in keys)
         with self.reader() as c:
-            data = {
+            return {
                 r["id"]: r
                 for r in c.execute(
                     f"""
-                SELECT r.id,r.platform,r.platform_id,r.author_name,substr(r.plain_text,1,135) AS preview,r.title,
-                       m.topic,subject.id AS topic_rid, subject.title AS topic_title,
-                       coalesce(nullif(d.root,0),r.id) AS anchor,
-                       coalesce(nullif(a.title,''),substr(a.plain_text,1,90)) AS subject,
-                       a.is_primary AS rooted
-                FROM src.records r LEFT JOIN docs d ON r.id=d.id LEFT JOIN src.records a ON a.id=d.root
-                LEFT JOIN topic_members m ON m.id=r.id
-                LEFT JOIN src.records subject ON subject.platform=r.platform AND subject.platform_id=m.topic
-                WHERE r.id IN ({marks})""",
+                    SELECT r.id,r.platform,r.platform_id,r.author_name,r.parent_id,r.record_type,
+                           substr(r.plain_text,1,135) AS preview,r.title,
+                           m.topic,m.branch,m.partial,subject.id AS topic_rid,subject.title AS topic_title,
+                           coalesce(a.id,r.id) AS anchor,coalesce(a.platform_id,r.platform_id) AS thread,
+                           coalesce(nullif(a.title,''),substr(a.plain_text,1,90)) AS subject,
+                           a.is_primary AS rooted
+                    FROM src.records r LEFT JOIN docs d
+                      ON r.id=d.id AND d.platform=r.platform AND d.storage=r.platform_id
+                    LEFT JOIN src.records a ON a.id=d.root AND a.platform=r.platform
+                    LEFT JOIN topic_members m ON m.id=d.id
+                    LEFT JOIN src.records subject ON subject.platform=r.platform AND subject.platform_id=m.topic
+                    WHERE r.id IN ({marks})""",
                     keys,
                 )
             }
+
+    @staticmethod
+    def _context(row: sqlite3.Row) -> dict:
+        thread = row["thread"]
+        topic = row["topic"] or thread
+        parent = row["parent_id"]
+        if row["platform"] == "stage1st" and row["record_type"] == "comment":
+            parent = topic
+        elif row["platform"] == "zhihu" and row["record_type"] == "answer" and topic != row["platform_id"]:
+            parent = topic
+        title = (row["subject"] or row["title"] or row["preview"] or "无标题讨论")[:120]
+        return {
+            "platform": row["platform"],
+            "platformId": row["platform_id"],
+            "threadId": thread,
+            "topicId": topic,
+            "branchId": row["branch"] or thread,
+            "parentId": parent,
+            "partial": bool(row["partial"] or not row["rooted"] or not row["topic_rid"]),
+            "threadTitle": title,
+            "topicTitle": (row["topic_title"] or title)[:120],
+        }
+
+    def attach_context(self, results: list[dict]) -> bool:
+        """Annotate source-specific hits without collapsing them or changing rank."""
+        indexed = self.thread is None or self.ready.is_set()
+        rows = self._search_rows([hit["record"]["id"] for hit in results]) if indexed else {}
+        pending = False
+        for hit in results:
+            record = hit["record"]
+            row = rows.get(record["id"])
+            if row and row["topic"] and (row["platform"], row["platform_id"]) == (
+                record["platform"], record["platformId"]
+            ):
+                hit["context"] = self._context(row)
+            else:
+                # During a rebuild the hit is still usable, but no ownership can be inferred.
+                pending = True
+                key = record["platformId"]
+                title = (record["title"] or record["plainSnippet"])[:120]
+                hit["context"] = {
+                    "platform": record["platform"], "platformId": key, "threadId": key,
+                    "branchId": key, "topicId": key, "parentId": record["parentId"],
+                    "partial": True, "threadTitle": title, "topicTitle": title,
+                }
+        return pending
+
+    def group(self, candidates: list[dict], *, by_topic: bool = False) -> list[dict]:
+        rows = self._search_rows([hit["record_id"] for hit in candidates])
         grouped = {}
         for cand in candidates:
             rid = cand["record_id"]
-            row = data.get(rid)
+            row = rows.get(rid)
             if row is None:
                 continue
-            topic = row["topic"] if by_topic else None
-            anchor = (row["platform"], topic) if topic else row["anchor"]
+            info = self._context(row)
+            anchor = (row["platform"], info["topicId" if by_topic else "threadId"])
             if anchor not in grouped:
                 grouped[anchor] = {
                     **cand,
                     "thread": {
-                        "rootId": (row["topic_rid"] if topic else None) or row["anchor"],
-                        "rooted": bool(row["topic_rid"]) if topic else bool(row["rooted"]),
-                        "title": ((row["topic_title"] if topic else "") or row["subject"] or row["title"] or row["preview"] or "无标题讨论")[:120],
-                        **({"topicId":topic} if topic else {}),
+                        "rootId": (row["topic_rid"] if by_topic else None) or row["anchor"],
+                        "rooted": bool(row["topic_rid"] and row["rooted"]) if by_topic else bool(row["rooted"]),
+                        "title": info["topicTitle" if by_topic else "threadTitle"],
+                        **({"topicId": info["topicId"]} if by_topic else {}),
                         "matches": [],
                     },
                 }
@@ -309,7 +361,10 @@ class LibraryIndex:
             target["thread"]["matches"].append(
                 {
                     "id": rid,
-                    "platformId":row["platform_id"],
+                    "platformId": row["platform_id"],
+                    "threadId": info["threadId"],
+                    "topicId": info["topicId"],
+                    "branchId": info["branchId"],
                     "author": row["author_name"],
                     "text": (row["preview"] or row["title"])[:135],
                     "sources": cand["sources"],

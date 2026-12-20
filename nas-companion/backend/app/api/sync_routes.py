@@ -74,6 +74,7 @@ def get_capabilities(
         **container.archive_db.identity(),
         "verifyBatchLimit": VERIFY_BATCH_LIMIT,
         "searchFacets": 1,
+        "threadContext": 1,
         "contentVerification": 1,
         "discussionTopology": 1,
         "mediaArchiveEnabled": settings.workers.media_archive_enabled,

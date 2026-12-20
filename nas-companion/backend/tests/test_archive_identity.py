@@ -158,7 +158,7 @@ def test_authenticated_lineage_headers_cover_records_and_media(tmp_path):
             assert all(data[k] == v for k, v in state.items())
         caps = admin.get(API + "capabilities").json()
         assert caps["verifyBatchLimit"] == 1000
-        assert caps["searchFacets"] == 1
+        assert caps["threadContext"] == caps["searchFacets"] == 1
         url = "https://pic1.zhimg.com/test.jpg"
         picture = io.BytesIO()
         Image.new("RGB", (48, 48), "black").save(picture, "JPEG")

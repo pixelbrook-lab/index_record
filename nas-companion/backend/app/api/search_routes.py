@@ -21,6 +21,7 @@ class SearchPayload(BaseModel):
     webPage: bool = False
     groupThreads: bool = False
     groupTopics: bool = False
+    includeThreadContext: bool = False
     startMillis: int | None = None
     endMillis: int | None = None
     platforms: list[str] = Field(default_factory=list)
@@ -71,6 +72,8 @@ async def hybrid_search_endpoint(
         group_index=container.library if grouping else None,
     )
     response = await container.search_service.search(params, container.settings_manager.get())
+    if body.includeThreadContext and response["results"]:
+        response["contextPending"] = await asyncio.to_thread(container.library.attach_context, response["results"])
     response.update(await asyncio.to_thread(container.archive_db.identity, expected))
     if grouped and not grouping:
         response["error_message"] = "资料索引正在准备，先显示逐条结果。稍后可再点按讨论。"
