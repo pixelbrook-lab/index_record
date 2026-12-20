@@ -9,6 +9,7 @@ import queue
 import sqlite3
 import threading
 import time
+import weakref
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -375,6 +376,17 @@ def _merge_json_dicts(older_json: str, newer_json: str) -> str:
     return json.dumps(merged, ensure_ascii=False)
 
 
+class _ThreadReader:
+    """Thread-local owner. Drop the connection as soon as its worker exits."""
+
+    def __init__(self, path: Path):
+        self.conn = sqlite3.connect(str(path), check_same_thread=False)
+        # The callback must not reference this owner. It also runs at most once if
+        # shutdown closes a live worker's connection before the thread exits.
+        self.close = weakref.finalize(self, self.conn.close)
+        _configure_conn(self.conn)
+
+
 class ArchiveDB:
     """
     Authoritative SQLite store using WAL + Single-Writer Queue so concurrent sync pushes,
@@ -389,7 +401,7 @@ class ArchiveDB:
         )
         self._closed = False
         self._local = threading.local()
-        self._read_conns: list[sqlite3.Connection] = []
+        self._read_conns: weakref.WeakSet[_ThreadReader] = weakref.WeakSet()
         self._read_conns_lock = threading.Lock()
         self._platform_stats_lock = threading.Lock()
         self._platform_stats_cache: tuple[float, list[dict[str, Any]]] | None = None
@@ -445,29 +457,29 @@ class ArchiveDB:
                 conn.close()
 
     def _get_read_conn(self) -> sqlite3.Connection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            # Each thread gets its own dedicated read connection, while check_same_thread=False
-            # lets shutdown close() cleanly release all thread-local connections without leaking handles.
-            conn = _configure_conn(sqlite3.connect(str(self.db_path), check_same_thread=False))
-            self._local.conn = conn
+        if self._closed:
+            raise RuntimeError("ArchiveDB already closed")
+        reader = getattr(self._local, "reader", None)
+        if reader is None:
+            reader = _ThreadReader(self.db_path)
             with self._read_conns_lock:
-                self._read_conns.append(conn)
-        return conn
+                if self._closed:
+                    reader.close()
+                    raise RuntimeError("ArchiveDB already closed")
+                self._read_conns.add(reader)
+                self._local.reader = reader
+        return reader.conn
 
     def _reset_read_conn(self) -> sqlite3.Connection:
-        old = getattr(self._local, "conn", None)
+        old = getattr(self._local, "reader", None)
         if old is not None:
             with self._read_conns_lock:
-                try:
-                    self._read_conns.remove(old)
-                except ValueError:
-                    pass
+                self._read_conns.discard(old)
+            del self._local.reader
             try:
                 old.close()
             except Exception:
                 pass
-            self._local.conn = None
         return self._get_read_conn()
 
     def read(self, fn: Callable[[sqlite3.Connection], T]) -> T:
@@ -503,9 +515,9 @@ class ArchiveDB:
         self._write_queue.put(None)
         self._writer_thread.join(timeout=10.0)
         with self._read_conns_lock:
-            for conn in self._read_conns:
+            for reader in list(self._read_conns):
                 try:
-                    conn.close()
+                    reader.close()
                 except Exception:
                     pass
             self._read_conns.clear()
