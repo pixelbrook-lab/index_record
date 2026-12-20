@@ -743,7 +743,8 @@ private fun NasDashboardCard(
             Text(
                 text = buildString {
                     if (archiveState.needsReview) {
-                        append(archiveState.condition.message)
+                        append(if (dashboard.countsReliable) "手机保留 $totalLocal 条记录" else "正在核对手机数据")
+                        append(" · 原进度未计入当前资料库")
                     } else if (!dashboard.countsReliable) {
                         append("正在核对手机待传进度")
                     } else if (totalLocal > 0L) {
@@ -757,10 +758,7 @@ private fun NasDashboardCard(
                     } else {
                         append("已确认入库 ${syncStatus.ackedRecordCount} 条")
                     }
-                    if (!archiveState.needsReview && dashboard.countsReliable && dashboard.pendingLocalSnapshots > 0L) {
-                        append(" · 待传快照 ${dashboard.pendingLocalSnapshots} 份")
-                    }
-                    if (syncStatus.lastSyncAt > 0L) {
+                    if (!archiveState.needsReview && syncStatus.lastSyncAt > 0L) {
                         append(" · ${formatShortTime(syncStatus.lastSyncAt)}")
                     }
                 },
@@ -780,6 +778,17 @@ private fun NasDashboardCard(
                 )
             }
 
+            if (cfg.isConfigured && !archiveState.needsReview) {
+                if (dashboard.countsReliable && dashboard.pendingLocalSnapshots > 0L) {
+                    DashboardMetricRow(label = "历史快照", value = "待传 ${dashboard.pendingLocalSnapshots} 份")
+                }
+                if (cfg.mediaRelayEnabled && pictureCount > 0) {
+                    DashboardMetricRow(label = "手机暂存", value = "$pictureCount 张图片待传")
+                }
+                if (retryAt > System.currentTimeMillis() && !syncStatus.syncing) {
+                    DashboardMetricRow(label = "下次重试", value = "预计 " + formatShortTime(retryAt))
+                }
+            }
             if (remote != null) {
                 Spacer(modifier = Modifier.height(10.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
@@ -787,12 +796,6 @@ private fun NasDashboardCard(
 
                 if (dashboard.online) remote.receipt?.let {
                     DashboardMetricRow(label = "最近一批", value = it.summary())
-                }
-                if (cfg.mediaRelayEnabled && pictureCount > 0) {
-                    DashboardMetricRow(label = "手机暂存", value = "$pictureCount 张图片待传")
-                }
-                if (!archiveState.needsReview && retryAt > System.currentTimeMillis() && !syncStatus.syncing) {
-                    DashboardMetricRow(label = "下次重试", value = "预计 " + formatShortTime(retryAt))
                 }
                 DashboardMetricRow(
                     label = "NAS 归档",
@@ -860,7 +863,7 @@ private fun NasDashboardCard(
                 }
             }
 
-            if (syncStatus.lastBatchSummary.isNotBlank()) {
+            if (!archiveState.needsReview && syncStatus.lastBatchSummary.isNotBlank()) {
                 Text(
                     text = syncStatus.lastBatchSummary,
                     style = MaterialTheme.typography.bodySmall,
@@ -869,7 +872,7 @@ private fun NasDashboardCard(
                 )
             }
 
-            if (!syncStatus.syncing && syncStatus.lastError.isNullOrBlank()) {
+            if (!archiveState.needsReview && !syncStatus.syncing && syncStatus.lastError.isNullOrBlank()) {
                 statusNotice?.let { notice ->
                     Text(
                         text = notice,
@@ -880,7 +883,7 @@ private fun NasDashboardCard(
                 }
             }
 
-            val errText = syncStatus.lastError ?: dashboard.probeError
+            val errText = if (archiveState.needsReview) dashboard.probeError else syncStatus.lastError ?: dashboard.probeError
             if (!syncStatus.syncing && !errText.isNullOrBlank()) {
                 Text(
                     text = "异常提示：$errText",
