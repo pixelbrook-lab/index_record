@@ -12,7 +12,8 @@ from app import __version__
 from app.api.admin_routes import router as admin_router
 from app.api.auth_routes import router as auth_router
 from app.api.deps import AppContainer
-from app.api import library_routes, preservation_routes
+from app.api import library_routes, preservation_routes, drop_routes
+from app.services.backup_inbox import Inbox
 from app.api.media_routes import router as media_router
 from app.api.records_routes import router as records_router
 from app.api.search_routes import router as search_router
@@ -118,9 +119,11 @@ def create_app(
         if start_workers:
             await container.worker_manager.start()
             container.library.start()
+            app.state.inbox.start()
         try:
             yield
         finally:
+            app.state.inbox.close()
             container.vault.close()
             container.library.close()
             await container.worker_manager.stop()
@@ -136,6 +139,7 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.container = container
+    app.state.inbox = Inbox(container)
     app.add_middleware(SecurityHardeningMiddleware)
 
     @app.get("/healthz")
@@ -144,6 +148,8 @@ def create_app(
 
     app.include_router(auth_router)
     app.include_router(sync_router)
+    app.include_router(drop_routes.router)
+    app.include_router(drop_routes.admin)
     app.include_router(records_router)
     app.include_router(search_router)
     app.include_router(media_router)

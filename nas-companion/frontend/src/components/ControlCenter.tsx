@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import { BackupInbox } from './BackupInbox';
 import {
   Activity,
   Check,
@@ -1324,6 +1325,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
                 )}
               </div>
 
+              <BackupInbox />
               <div className="card-panel">
                 <h3>历史备份导入与全量归档导出</h3>
                 <div
