@@ -2,11 +2,24 @@
 
 小茵阅览室把手机同步过来的记录、历史快照和原图保存在自己的 NAS 上。浏览器可以查找和导出归档，手机也可以直接搜索 NAS。服务端用 FastAPI 提供接口，React 前端和后端打包在同一个镜像里。标准部署只需一个容器，另有可选的 Intel GPU 配置用于运行 Ollama。
 
-**[下载 NAS 1.2.0](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0)** · [Android 模块](https://github.com/pixelbrook-lab/index_record/releases/latest) · [首次部署](#首次部署) · [完整备份和恢复演练](#完整备份和恢复演练)
+**[下载 NAS 1.3.0](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.3.0)** · [Android 模块](https://github.com/pixelbrook-lab/index_record/releases/latest) · [首次部署](#首次部署) · [完整备份和恢复演练](#完整备份和恢复演练)
 
-手机端的知乎单篇回答分享直接在本机生成文件，不依赖本服务。下表中的「离线摘录」从 NAS 已归档的内容导出，两者可以独立使用。
+手机端的知乎单篇回答分享和小红书图文分享直接在本机生成文件，不依赖本服务。下表中的「离线摘录」从 NAS 已归档的内容导出，两者可以独立使用。
 
-## 1.2.0 新增功能
+## 1.3.0 讨论目录和备份收件箱
+
+知乎回答按问题编号归入目录。即便问题原页没有收录，也能在同题回答之间跳转，各篇回答的评论独立展示。贴吧、NGA、Stage1st 支持楼层定位，引用可向前查来源，也可以反查哪些楼层引用过当前楼层。搜索可以逐条、按讨论或按问题和主题归并。
+
+升级时沿用原来的 `DATA_DIR`，先备份数据库、配置和媒体，再更新源码并重新构建服务。首次运行会重新生成 `library.sqlite` 中的主题和引用关系，已有主库正文、快照和向量文件保留。关系索引未就绪时稍后重试即可。后续只重算变更涉及的记录及后代。旧版手机可继续使用原同步接口。
+
+若希望原版小茵将备份直接保存到 NAS，在控制中心的「同步配对与安全」打开「备份收件箱」，为归档助手签发单独的投递凭据。配套 APK 在 [Android 发布页](https://github.com/pixelbrook-lab/index_record/releases/latest)，[安装和恢复说明](https://github.com/pixelbrook-lab/index_record/blob/feat/custom-enhancements/backup-drop/README.md)介绍了系统文件选择器和投递回执。
+
+- 每个 ZIP 最大 512 MiB，解压后总量不超过 1 GiB。配置反向代理时检查请求体大小限制。
+- NAS 保留 ZIP，按 SHA-256 确认同一投递凭据下的重试。新包缺少前序备份会等待，补齐后继续。旧包缺少连续性标识时，请自行确认增量链是否齐全。
+- 原始 ZIP、回执和投递授权存放在 `/data/backup-inbox/`。当前完整备份包含导入到主库的内容，收件箱原件和投递记录需要另行备份。原始采集队列仅保存在 ZIP 内。
+- 建议每台设备单独签发，配对信息只显示一次。投递凭据不提供数据库查询或下载权限，管理员可在收件箱下载原件和吊销凭据。
+
+## 阅览室主要功能
 
 | 入口 | 能做什么 |
 | --- | --- |
@@ -74,7 +87,7 @@ docker exec index-record-ollama ollama pull bge-m3
 3. 在手机「设置 → NAS 伴生协同」粘贴配对链接，或手动填写地址与令牌。测试连接后，按需启用增量同步、远程检索和手机原图直传。
 4. 需要导入现有手机备份时，可在网页的「同步配对与安全」中导入小茵导出的 ZIP（`BackupArchiveFormat` v1）。
 
-## 从 1.0.x 升级到 1.2.0
+## 从 1.0.x 升级
 
 请先备份挂载目录中的数据库和配置，保留原有数据卷、反向代理和端口设置。更新服务端后再更新 Android 模块。启动时会按归档库校正有图标记和采集时间，无需重算向量。重新浏览未改正文的帖子也会更新搜索时间。
 

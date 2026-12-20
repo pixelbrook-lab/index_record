@@ -3,7 +3,7 @@
   <h1>小茵记录 · Index Record</h1>
   <p>
     <a href="https://github.com/pixelbrook-lab/index_record/releases/latest"><img alt="Android 版本" src="https://img.shields.io/github/v/release/pixelbrook-lab/index_record?label=Android"></a>
-    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0"><img alt="NAS 1.2.0" src="https://img.shields.io/badge/NAS-1.2.0-2496ED"></a>
+    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.3.0"><img alt="NAS 1.3.0" src="https://img.shields.io/badge/NAS-1.3.0-2496ED"></a>
     <a href="https://github.com/pixelbrook-lab/index_record/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/pixelbrook-lab/index_record/total"></a>
     <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/github/license/pixelbrook-lab/index_record"></a>
     <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
@@ -11,17 +11,39 @@
   </p>
 </div>
 
-小茵记录是一个基于 LSPosed 的 Android 归档工具。模块在手机上保存所选应用已经加载的帖子、回答和评论，客户端提供离线阅读、全文检索和图片文字识别。知乎回答还可以单篇导出为 HTML、PDF 或 Markdown。
+小茵记录是一个基于 LSPosed 的 Android 归档工具。模块在手机上保存所选应用已经加载的帖子、回答和评论，客户端提供离线阅读、全文检索和图片文字识别。知乎回答支持导出为 HTML、PDF 或 Markdown，小红书图文笔记可以导出为带横向图集的单文件 HTML。
 
 本分支基于 [zimya/index_record](https://github.com/zimya/index_record)，增加了小红书和 Stage1st 适配、知乎回答分享、息屏索引和 HyperOS 离线队列补传。另附一套可选的 [NAS 服务](nas-companion/README.md)，用 Docker Compose 部署，提供原图归档、远程检索和 Web 阅览室。手机端可以独立使用。
 
-**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.2.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.2.0) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
+**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.3.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.3.0) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
 
 ## 安装 Android 模块
 
 1. Android 客户端和模块共用一个 APK，要求 Android 8.0 或以上版本。64 位 ARM 设备选 `arm64-v8a`，不确定架构时选 `universal`。从其他发行版迁移前请先备份，签名不同的 APK 无法直接覆盖安装。
 2. 安装后，在支持 LibXposed API 102 的框架中启用「小茵记录」，例如 LSPosed Next 或 JingMatrix Vector。只勾选需要记录的应用。
 3. 完全退出并重新打开勾选的应用。浏览内容后，打开小茵查看收录结果。更新模块后也需要重启对应应用。
+
+## 讨论导航
+
+在知乎回答详情点问题标题或「同题回答」，可以看已收录的其他回答，再从每篇回答单独打开评论。只收录了回答时，小茵会按问题编号整理目录。问题页保存的摘要会单独标注，缺少正文时不会把摘要当作完整回答。目录显示的数量只反映已收录内容。
+
+贴吧支持按楼层查看主帖和楼中楼。Stage1st 和 NGA 可以从楼层查看引用与被引用，在目录内按作者筛选或输入 `#23` 定位楼层。引用与直接回复分别处理。没有可靠依据的关联会保留缺失状态。
+
+手机先显示本地记录。开启 NAS 详情回源后，客户端从支持 `discussionTopology` 的 NAS 获取每页 40 条的目录预览，按平台和原始编号合并。点开远端条目时再取正文。如果 NAS 离线或版本较旧，仍可使用本机目录。
+
+## 小红书图文分享
+
+打开小茵已收录的图文笔记，点右上角「分享图文」。也可以将小红书的单篇笔记链接通过系统分享给小茵，或粘贴到小茵搜索栏，按提示匹配本机记录。短链接解析需要联网。如果手机没有收录这篇笔记，先在小红书打开图文详情，再回小茵刷新。
+
+默认生成一个离线 HTML。图集在上、正文在下，左右滑动换图，向上滑动看正文。点击长图按宽度展开，收起后仍停在原位置。「调整图文」支持挑选图片、取消正文或在原图、高清和适合转发之间切换。节选保留笔记原顺序，新采集的笔记可保留重复出现的图片位置。
+
+排版不依赖 NAS。小茵优先读取手机图片缓存，再尝试下载。链接失效时预览页会标出缺图。原图模式可能保留源文件元数据，转发前请检查。网页不包含评论、推荐和原始签名图片地址。不同应用对本地 HTML 的预览能力不同，若附件无法滑动，可保存后用浏览器打开。
+
+## 备份与投递
+
+从 0.13.0 起，手动增量与启动自动备份分别记录进度，升级后各自的第一次备份写全量包，旧文件不会被删除。换目录或不能可靠识别目录时也会重新建立全量基线。自动备份在启动时检查，可以从数据管理中选择系统授权的目录。
+
+[小茵归档助手](backup-drop/README.md) 是可选的独立 Android 应用。它把 NAS 作为系统文件选择器里的保存位置，适用于原版手动导出和定制版自选备份目录。使用定制版的日常同步无需安装它。
 
 ## 知乎回答分享
 
@@ -97,7 +119,7 @@
 
 | 入口 | 功能 |
 | --- | --- |
-| 时间流和搜索 | 按平台、类型、作者、时间、星标和标签筛选，限定主帖或含图记录。搜索结果可逐条查看，也可按讨论归并，定位到命中的评论 |
+| 时间流和搜索 | 按平台、类型、作者、时间、星标和标签筛选，限定主帖或含图记录。搜索结果可逐条查看，也可按讨论或按问题和主题归并，定位到命中的评论 |
 | 记录详情 | 分页查看讨论，追溯回复关系，放大评论配图，对比历史快照。可将单篇内容或已归档的讨论导出为 HTML、Markdown |
 | 时光机 | 按收录日期浏览，检索旧版正文。相同标题和正文的快照折叠展示 |
 | 图廊 | 放大、平移原图，跳回原帖。以图搜图支持文件哈希、感知哈希和视觉向量 |
