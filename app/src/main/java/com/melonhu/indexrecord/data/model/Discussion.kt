@@ -8,6 +8,12 @@ internal enum class DiscussionOrder(val wire: String) {
     ORIGINAL("default"), LATEST("publish_desc"), CAPTURED("capture_desc"), VOTES("votes")
 }
 
+/** Keep the directory and reply filters reachable even for illustrated questions. */
+internal fun shouldFoldDescription(body: String): Boolean =
+    body.length > 90 || body.count { it == '\n' } > 2 || body.contains("<img", ignoreCase = true) ||
+        body.contains("<figure", ignoreCase = true) || body.contains("![") ||
+        body.contains("<video", ignoreCase = true)
+
 internal data class DiscussionFilter(
     val view: DiscussionView = DiscussionView.MEMBERS,
     val order: DiscussionOrder = DiscussionOrder.ORIGINAL,

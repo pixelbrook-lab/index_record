@@ -72,7 +72,7 @@
             android:theme="@style/Theme.Webrecorder"
             android:exported="true"
             android:excludeFromRecents="true"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode" />
 
         <activity
             android:name=".share.XhsShareActivity"

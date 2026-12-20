@@ -45,7 +45,11 @@ internal fun XhsOptionsSheet(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("选择图片  $count / ${note.images.size}", style = MaterialTheme.typography.titleMedium)
+                val compact = compactShareControls()
+                Text(
+                    if (compact) "已选 $count/${note.images.size}" else "选择图片  $count / ${note.images.size}",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium
+                )
                 if (note.images.isNotEmpty()) {
                     val all = count == note.images.size
                     TextButton(onClick = {

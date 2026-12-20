@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.share
 
 import android.content.Intent
+import android.view.ContextThemeWrapper
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -8,6 +9,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
+import com.melonhu.indexrecord.ui.theme.LocalIsDarkTheme
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.ByteArrayInputStream
@@ -21,10 +24,20 @@ internal enum class OfflineSource(val path: String, val host: String, val app: S
 /** Display the exact document, without page scripts, local file access or remote resources. */
 @Composable
 internal fun OfflineArticle(file: File, modifier: Modifier, source: OfflineSource) {
+    // WebView derives prefers-color-scheme from its Android theme, independent of Compose.
+    val dark = LocalIsDarkTheme.current
+    val theme = if (dark) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar
+    key(theme) {
+        PreviewWebView(file, modifier, source, theme)
+    }
+}
+
+@Composable
+private fun PreviewWebView(file: File, modifier: Modifier, source: OfflineSource, theme: Int) {
     AndroidView(
         modifier = modifier,
         factory = { context ->
-            WebView(context).apply {
+            WebView(ContextThemeWrapper(context, theme)).apply {
                 // WRAP_CONTENT can make the initial CSS viewport height zero in AndroidView.
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT

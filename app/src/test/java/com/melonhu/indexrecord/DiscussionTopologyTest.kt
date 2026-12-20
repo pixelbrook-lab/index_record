@@ -15,6 +15,21 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class DiscussionTopologyTest {
+    @Test fun keepShortQuestionAboveDirectory() {
+        assertFalse(shouldFoldDescription(""))
+        assertFalse(shouldFoldDescription("想知道哪条路更近。"))
+        assertFalse(shouldFoldDescription("甲".repeat(90)))
+        assertTrue(shouldFoldDescription("甲".repeat(91)))
+        assertTrue(shouldFoldDescription("第一段\n第二段\n第三段\n第四段"))
+    }
+
+    @Test fun foldIllustratedQuestionEvenWithShortText() {
+        assertTrue(shouldFoldDescription("<IMG src='sample.jpg'>"))
+        assertTrue(shouldFoldDescription("![说明](sample.jpg)"))
+        assertTrue(shouldFoldDescription("<figure>示意图</figure>"))
+        assertTrue(shouldFoldDescription("<video></video>"))
+    }
+
     @get:Rule val temp = TemporaryFolder()
     private val q = DetailRecord(platform = "zhihu", platformId = "zhihu_question_52",
         recordType = "question", title = "同一道题", content = "题目描述")

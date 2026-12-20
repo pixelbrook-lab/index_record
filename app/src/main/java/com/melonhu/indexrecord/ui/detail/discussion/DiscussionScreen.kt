@@ -48,6 +48,7 @@ import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.RelatedTargetState
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.hasDiscussion
+import com.melonhu.indexrecord.data.model.shouldFoldDescription
 import com.melonhu.indexrecord.data.model.toDetailRecord
 import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.markdown.RenderMarkdownText
@@ -179,7 +180,10 @@ internal fun DiscussionScreen(
     val selected = if (zhihu) page.branch?.id else seed.platformId
     val stored = page.items.count { it.canOpen }
     val summaries = page.items.count { it.state == RelatedTargetState.REFERENCE_ONLY }
+    val missing = page.items.count { it.state == RelatedTargetState.MISSING }
     val description = topic?.takeIf { it.content.isNotBlank() && zhihu }?.let { recordBodyPresentation(it) }
+    val foldable = zhihu && shouldFoldDescription(description?.content ?: page.description)
+    var expanded by rememberSaveable(page.topicId) { mutableStateOf(false) }
     val heading = if (zhihu) "同题回答" else "楼层目录"
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -215,6 +219,13 @@ internal fun DiscussionScreen(
                         when {
                             page.topicId == null && !state.remoteBusy -> Note("暂时无法确定所属主题，只展示可追溯的讨论。")
                             page.topic == null && page.topicId != null -> Note(if (zhihu) "问题原页未收录，按已有回答整理" else "主帖未收录，按已有楼层整理")
+                            foldable && !expanded -> {
+                                val excerpt = page.description.ifBlank { page.topic?.excerpt.orEmpty() }
+                                if (excerpt.isNotBlank()) Text(
+                                    excerpt, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
                             description != null -> RenderMarkdownText(
                                 markdown = description.content, contentFormat = description.contentFormat,
                                 enableMath = description.enableMath, modifier = Modifier.fillMaxWidth(),
@@ -222,6 +233,9 @@ internal fun DiscussionScreen(
                             )
                             page.description.isNotBlank() -> Text(page.description, style = MaterialTheme.typography.bodyMedium)
                             zhihu && page.topic != null -> Note("尚未收录问题描述")
+                        }
+                        if (foldable) TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起问题描述" else "展开问题描述")
                         }
                         if (page.tags.isNotEmpty()) Note(page.tags.joinToString("   ") { "#$it" })
                         page.topic?.takeIf { !zhihu && it.id != seed.platformId }?.let { item ->
@@ -252,8 +266,9 @@ internal fun DiscussionScreen(
                         state.remoteNotice?.let { Note(it) }
                         if (state.remoteRetry) TextButton(onClick = { model.requestPage() }) { Text("重新连接 NAS") }
                         val label = buildList {
-                            add("已加载 $stored 条")
+                            add("已收录 $stored 条")
                             if (summaries > 0) add("仅有摘要 $summaries 条")
+                            if (missing > 0) add("未收录 $missing 条")
                             if (page.nextPage != null) add("NAS 已载入 ${state.remoteLoaded} / ${page.total}")
                         }.joinToString(" · ")
                         Note(label)
@@ -305,7 +320,7 @@ private fun DirectoryFilters(
                     Text(when (view) {
                         DiscussionView.MEMBERS -> heading
                         DiscussionView.REPLIES -> if (seed.recordType == "answer") "回答评论" else "回复"
-                        DiscussionView.REFERENCES -> "引用"
+                        DiscussionView.REFERENCES -> "引用来源"
                         DiscussionView.BACKLINKS -> "被引用"
                     })
                 }
