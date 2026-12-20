@@ -8,7 +8,7 @@ import java.io.OutputStream
 internal object XhsWeb {
     private const val CSS = """
 :root{color-scheme:light dark;--paper:#fff;--ink:#252629;--sub:#64666f;--pale:#f4f4f6;--dot:#cfcfd5;--red:#c92b46;--frame:55vh}
-@supports(height:min(1vh,1vw)){:root{--frame:min(55vh,126vw,760px)}}
+@supports(height:min(1vh,1vw)){:root{--frame:min(max(55vh,min(75vw,220px)),126vw,760px)}}
 @media(prefers-color-scheme:dark){:root{--paper:#17181b;--ink:#eeeef1;--sub:#b0b2be;--pale:#23252a;--dot:#52565c;--red:#ff8699}}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--paper);color:var(--ink);-webkit-text-size-adjust:100%}

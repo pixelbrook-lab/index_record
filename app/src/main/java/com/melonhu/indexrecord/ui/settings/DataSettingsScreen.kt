@@ -242,9 +242,13 @@ internal fun DataSettingsScreen(
             onCheckedChange = viewModel::setAutoBackupEnabled
         )
 
-        val folderName = backupTree?.let {
-            runCatching { android.provider.DocumentsContract.getTreeDocumentId(it) }
-                .getOrNull()?.takeUnless { id -> id.startsWith("ir:") } ?: it.authority
+        val folderName = backupTree?.let { tree ->
+            if (tree.authority == "com.pixelbrook.indexrecord.drop.documents") {
+                "小茵阅览室 · NAS"
+            } else {
+                runCatching { android.provider.DocumentsContract.getTreeDocumentId(tree) }
+                    .getOrNull() ?: tree.authority
+            }
         }
         DataActionRow(
             title = stringResource(R.string.data_auto_folder),

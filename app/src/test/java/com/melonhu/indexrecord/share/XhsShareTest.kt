@@ -127,6 +127,7 @@ class XhsShareTest {
         assertFalse(doc.select("header").text().contains("节选"))
         assertTrue(raw.contains("scroll-snap-type:x mandatory"))
         assertTrue(raw.contains("55vh"))
+        assertTrue(raw.contains("max(55vh,min(75vw,220px))"))
         assertTrue(raw.contains("object-fit:contain"))
         assertTrue(raw.contains("prefers-color-scheme:dark"))
         assertTrue(raw.contains("default-src 'none'"))

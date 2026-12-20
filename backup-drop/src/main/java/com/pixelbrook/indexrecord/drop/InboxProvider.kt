@@ -37,7 +37,7 @@ class InboxProvider : DocumentsProvider() {
             Root.COLUMN_TITLE -> app.getString(R.string.root_name)
             Root.COLUMN_SUMMARY -> "投递备份 ZIP · " + pair.origin.substringAfter("://")
             Root.COLUMN_ICON -> R.drawable.drop_icon
-            Root.COLUMN_FLAGS -> Root.FLAG_SUPPORTS_CREATE
+            Root.COLUMN_FLAGS -> Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD
             Root.COLUMN_MIME_TYPES -> "application/zip"
             else -> null
         } })

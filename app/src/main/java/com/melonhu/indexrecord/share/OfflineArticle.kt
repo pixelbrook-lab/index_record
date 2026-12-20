@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.share
 
 import android.content.Intent
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -24,6 +25,10 @@ internal fun OfflineArticle(file: File, modifier: Modifier, source: OfflineSourc
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                // WRAP_CONTENT can make the initial CSS viewport height zero in AndroidView.
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 val local = "https://appassets.androidplatform.net/${source.path}/index.html"
                 settings.javaScriptEnabled = false
                 settings.allowFileAccess = false

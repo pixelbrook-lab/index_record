@@ -126,7 +126,12 @@ fun RecordDetailScreen(
                 }
                 item { RecordDetailBody(detailRecord, onImageClick) }
                 item { RecordDetailMetadata(data.statistics, data.hasMetadata) }
-                item { RecordDetailRelatedRecord(data.snapshot.record, data.snapshot.related, onOpenRecord) }
+                // An absent question page already has a navigable directory above the answer.
+                if (detailRecord.platform != "zhihu" || detailRecord.recordType != "answer" ||
+                    data.snapshot.related?.record != null || onOpenQuestion == null
+                ) {
+                    item { RecordDetailRelatedRecord(data.snapshot.record, data.snapshot.related, onOpenRecord) }
+                }
 
                 item {
                     RecordDetailCommentsHeader(
