@@ -17,6 +17,8 @@ from app.search.tokenizer import tokenize_for_fts
 from app.security import sanitize_external_url
 from app.services.content_render import extract_plain_text
 from app.services.relations import _canonical_identity_id
+from app.services import discussion_index
+from app.services.discussion_index import resolve_graph as resolve_graph
 
 log = logging.getLogger("index_record_nas.library")
 SCHEMA = """
@@ -83,67 +85,6 @@ def canonical(p: str, key: str) -> str:
     return _canonical_identity_id(p, key)
 
 
-def fallback_parent(p: str, key: str) -> tuple[str, ...]:
-    if p == "bilibili":
-        m = re.match(r"bilibili_comment_(1|11|17)_([^_]+)_", key)
-        if m:
-            return (("bilibili_video_" if m[1] == "1" else "bilibili_opus_") + m[2],)
-    if p in ("xiaohongshu", "stage1st"):
-        m = re.match(r"(?:xiaohongshu|stage1st)_comment_([^_]+)_", key)
-        if m:
-            return (("xiaohongshu_note_" if p == "xiaohongshu" else "stage1st_post_") + m[1],)
-    return ()
-
-
-def resolve_graph(rows):
-    """Resolve each ancestor at most once. Missing roots keep a reachable subthread."""
-    keys = {}
-    aliases = {}
-    for rid, p, storage, norm, parent, main, *_ in rows:
-        keys[p, storage] = rid
-        if main or (p, norm) not in aliases:
-            aliases[p, norm] = rid
-    parents: dict[int, int | None] = {}
-    for rid, platform, key, norm, parent, main, *_ in rows:
-        target = None
-        if not main:
-            for pid in (parent, *fallback_parent(platform, key)):
-                if not pid:
-                    continue
-                target = keys.get((platform, pid)) or aliases.get((platform, canonical(platform, pid)))
-                if target and target != rid:
-                    break
-                target = None
-        parents[rid] = target
-    roots: dict[int, tuple[int, int]] = {}
-    for rid in parents:
-        if rid in roots:
-            continue
-        path = {}
-        node = rid
-        while node not in roots and node not in path and parents[node] is not None:
-            path[node] = len(path)
-            node = parents[node]
-        if node in path:
-            cycle = list(path)[path[node] :]
-            node = min(cycle)
-            parents[node] = None
-            # Revisit the broken chain in parent order.
-            path.clear()
-            step = rid
-            while step != node:
-                path[step] = len(path)
-                step = parents[step]
-        root, depth = roots.setdefault(node, (node, 0))
-        for current in reversed(path):
-            depth += 1
-            roots[current] = root, depth
-    for rid, _, _, _, _, _, old, par, dep in rows:
-        root, depth = roots[rid]
-        if (old, par, dep) != (root, parents[rid], depth):
-            yield root, parents[rid], depth, rid
-
-
 class LibraryIndex:
     def __init__(self, paths):
         self.paths = paths
@@ -202,7 +143,14 @@ class LibraryIndex:
         with self.lock, closing(self._connect()) as c:
             if not self.ready.is_set():
                 c.execute("PRAGMA journal_mode=WAL")
-                c.executescript(SCHEMA)
+                c.executescript(SCHEMA + discussion_index.SCHEMA)
+                # Upgrading from 1.2: only the rebuildable record projection
+                # needs backfilling. Leave existing snapshot and search data intact.
+                if not c.execute("SELECT 1 FROM meta WHERE k='topology'").fetchone():
+                    with c:
+                        c.execute("DELETE FROM docs")
+                        c.execute("DELETE FROM links")
+                        c.execute("INSERT OR REPLACE INTO meta VALUES('docs',0),('graph',0),('topology',1)")
             c.execute("PRAGMA synchronous=NORMAL")
             meta = dict(c.execute("SELECT k,v FROM meta"))
             last = meta.get("docs", 0)
@@ -235,14 +183,18 @@ class LibraryIndex:
                     self.progress = {"phase": "讨论与链接", "done": last, "total": rec_end}
                     ids = [(int(r[1]),) for r in batch]
                     with c:
+                        discussion_index.remove_facts(c, ids)
                         c.executemany("DELETE FROM links WHERE record_id=?", ids)
                         c.executemany("DELETE FROM docs WHERE id=?", ids)
-                        for rid, p, key, parent, primary, body in c.execute(
-                            "SELECT id,platform,platform_id,parent_id,is_primary,content FROM src.records WHERE id IN ("
+                        for row in c.execute(
+                            "SELECT id,platform,platform_id,parent_id,is_primary,content,record_type,extra_metadata,source_url"
+                            " FROM src.records WHERE id IN ("
                             + ",".join("?" for _ in ids)
                             + ")",
                             [v[0] for v in ids],
                         ):
+                            rid, p, key, parent, primary, body = row[:6]
+                            discussion_index.index_facts(c, row)
                             c.execute(
                                 "INSERT INTO docs(id,platform,storage,canonical,parent,main) VALUES(?,?,?,?,?,?)",
                                 (rid, p, key, canonical(p, key), parent, primary),
@@ -255,14 +207,10 @@ class LibraryIndex:
                             "INSERT OR REPLACE INTO meta VALUES(?,?)",
                             [("docs", last), ("edits", seq), ("graph", 0)],
                         )
-                rows = [
-                    tuple(r)
-                    for r in c.execute("SELECT id,platform,storage,canonical,parent,main,root,par,depth FROM docs")
-                ]
                 with c:
-                    c.executemany("UPDATE docs SET root=?,par=?,depth=? WHERE id=?", resolve_graph(rows))
+                    if not discussion_index.update_graph(c, self.stop_event.is_set):
+                        return
                     c.execute("INSERT OR REPLACE INTO meta VALUES('graph',1)")
-                del rows
             while sid < snap_end:
                 if self.stop_event.is_set():
                     return
@@ -315,7 +263,7 @@ class LibraryIndex:
             self.ready.set()
             self.progress = {"phase": "完成", "done": sid, "total": snap_end}
 
-    def group(self, candidates: list[dict]) -> list[dict]:
+    def group(self, candidates: list[dict], *, by_topic: bool = False) -> list[dict]:
         if not candidates:
             return []
         keys = [v["record_id"] for v in candidates]
@@ -325,11 +273,14 @@ class LibraryIndex:
                 r["id"]: r
                 for r in c.execute(
                     f"""
-                SELECT r.id,r.author_name,substr(r.plain_text,1,135) AS preview,r.title,
+                SELECT r.id,r.platform,r.platform_id,r.author_name,substr(r.plain_text,1,135) AS preview,r.title,
+                       m.topic,subject.id AS topic_rid, subject.title AS topic_title,
                        coalesce(nullif(d.root,0),r.id) AS anchor,
                        coalesce(nullif(a.title,''),substr(a.plain_text,1,90)) AS subject,
                        a.is_primary AS rooted
                 FROM src.records r LEFT JOIN docs d ON r.id=d.id LEFT JOIN src.records a ON a.id=d.root
+                LEFT JOIN topic_members m ON m.id=r.id
+                LEFT JOIN src.records subject ON subject.platform=r.platform AND subject.platform_id=m.topic
                 WHERE r.id IN ({marks})""",
                     keys,
                 )
@@ -340,14 +291,16 @@ class LibraryIndex:
             row = data.get(rid)
             if row is None:
                 continue
-            anchor = row["anchor"]
+            topic = row["topic"] if by_topic else None
+            anchor = (row["platform"], topic) if topic else row["anchor"]
             if anchor not in grouped:
                 grouped[anchor] = {
                     **cand,
                     "thread": {
-                        "rootId": anchor,
-                        "rooted": bool(row["rooted"]),
-                        "title": (row["subject"] or row["title"] or row["preview"] or "无标题讨论")[:120],
+                        "rootId": (row["topic_rid"] if topic else None) or row["anchor"],
+                        "rooted": bool(row["topic_rid"]) if topic else bool(row["rooted"]),
+                        "title": ((row["topic_title"] if topic else "") or row["subject"] or row["title"] or row["preview"] or "无标题讨论")[:120],
+                        **({"topicId":topic} if topic else {}),
                         "matches": [],
                     },
                 }
@@ -356,6 +309,7 @@ class LibraryIndex:
             target["thread"]["matches"].append(
                 {
                     "id": rid,
+                    "platformId":row["platform_id"],
                     "author": row["author_name"],
                     "text": (row["preview"] or row["title"])[:135],
                     "sources": cand["sources"],

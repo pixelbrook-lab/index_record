@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS library_edits (
     record_id INTEGER UNIQUE NOT NULL
 );
 CREATE TRIGGER IF NOT EXISTS library_edit AFTER UPDATE OF platform, platform_id, record_type,
-    title, content, parent_id, is_primary, source_url ON records BEGIN
+    title, content, parent_id, is_primary, source_url, extra_metadata ON records BEGIN
     DELETE FROM library_edits WHERE record_id=NEW.id;
     INSERT INTO library_edits(record_id) VALUES(NEW.id);
 END;
@@ -405,6 +405,11 @@ class ArchiveDB:
         conn: sqlite3.Connection | None = None
         try:
             conn = _configure_conn(sqlite3.connect(str(self.db_path), check_same_thread=True))
+            # A v1.2 writer only watched parent_id and content. Upgrade that
+            # trigger once, before accepting any writes to the queue.
+            prior = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='library_edit'").fetchone()
+            if prior and "extra_metadata" not in prior[0]:
+                conn.execute("DROP TRIGGER library_edit")
             conn.executescript(SCHEMA_SQL)
             conn.commit()
         except BaseException as exc:

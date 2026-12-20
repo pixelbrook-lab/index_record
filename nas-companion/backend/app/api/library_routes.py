@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
+from app.api.discussion import router as discussion_router
 from app.api.deps import (
     AppContainer,
     build_media_url_map,
@@ -29,6 +30,7 @@ from app.search.tokenizer import (
 from app.services.offline_page import write_page
 
 router = APIRouter(prefix="/api/v1/library", tags=["library"], dependencies=[Depends(require_auth)])
+router.include_router(discussion_router)
 admin = APIRouter(prefix="/api/v1/library", tags=["library"], dependencies=[Depends(require_admin_session)])
 LIMIT = 40
 

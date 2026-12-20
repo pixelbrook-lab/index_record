@@ -67,6 +67,7 @@ def get_capabilities(
         "mediaProxyEnabled": True,
         "mediaUploadEnabled": True,
         "contentVerification": 1,
+        "discussionTopology": 1,
         "mediaArchiveEnabled": settings.workers.media_archive_enabled,
         "ocrAvailable": ocr_info["available"],
         "vectorReady": vec_info["text"]["count"] > 0,

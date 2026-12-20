@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import { supportsDirectory, type OpenDiscussion } from '../api/discussion';
 import { ArrowLeft, ArrowRight, BookOpen, Download, X } from 'lucide-react';
 import {type Reader,type Version,type Article,type Page,type Thread,type ThreadRow,useRead} from '../api/library';
 import {formatTime,platformDisplayName} from '../utils/format';
@@ -49,7 +50,7 @@ function Historical({r,open}:{r:Reader;open:(id:number)=>void}){
     <article className="lib-text"><Mark text={data.text||'此版本没有可提取的正文文字'} terms={r.terms}/></article></>
 }
 
-function ThreadView({r,open,go}:{r:Reader;open:(id:number)=>void;go:(r:Reader)=>void}){
+function ThreadView({r,open,go,onDiscussion}:{onDiscussion:OpenDiscussion;r:Reader;open:(id:number)=>void;go:(r:Reader)=>void}){
   const [page,set]=useState<number|null>(null);
   const [target,setTarget]=useState(r.id);
   const focus=useRef<HTMLDivElement>(null);
@@ -70,14 +71,19 @@ function ThreadView({r,open,go}:{r:Reader;open:(id:number)=>void;go:(r:Reader)=>
       <p className="lib-text"><Mark text={item.plainText||item.title||'（图片或附件）'} terms={r.terms}/></p>
       <div className="lib-actions">{item.media?.filter(m=>m.status==='DONE').map(img=>
         <a key={img.media_id} href={img.orig_url} target="_blank" rel="noreferrer"><img className="lib-mini" loading="lazy" src={img.thumb_url} alt="已归档配图"/></a>)}
-        <button className="lib-inline" onClick={()=>open(item.id)}>打开详情</button>
+        <button className="lib-inline" onClick={()=>supportsDirectory(item)
+          ? onDiscussion({platform:item.platform,platformId:item.platformId,article:true,terms:r.terms})
+          : open(item.id)}>打开详情</button>
         <button className="lib-inline" onClick={()=>go({type:'versions',id:item.id})}>文本版本</button>
       </div>
     </div>
   }
   return <>
     <div className="lib-row-head"><span>{platformDisplayName(data.root.platform)} · {data.total} 条关联回复</span>
-      <button className="btn" onClick={()=>open(data.root.id)}><BookOpen size={14}/>打开{data.partial?'上级':'主帖'}</button></div>
+      {supportsDirectory(data.root)&&<button className="btn" onClick={()=>onDiscussion({platform:data.root.platform,platformId:data.root.platformId,terms:r.terms})}>讨论目录</button>}
+      <button className="btn" onClick={()=>supportsDirectory(data.root)
+          ? onDiscussion({platform:data.root.platform,platformId:data.root.platformId,article:true,terms:r.terms})
+          : open(data.root.id)}><BookOpen size={14}/>打开{data.partial?'上级':'主帖'}</button></div>
     <h2 className="lib-heading">{data.root.title||data.root.plainSnippet||data.root.authorName||'归档讨论'}</h2>
     {data.partial&&<Notice>主帖未完整收录，下面展示可追溯的讨论分支。</Notice>}
     {data.root.plainText&&<details><summary>展开起始正文</summary><p className="lib-text">{data.root.plainText}</p></details>}
@@ -126,7 +132,7 @@ function ExportView({id}:{id:number}){
   </div>
 }
 
-export function LibraryReader({r,close,open}:{r:Reader;close:()=>void;open:(id:number)=>void}){
+export function LibraryReader({r,close,open,onDiscussion}:{onDiscussion:OpenDiscussion;r:Reader;close:()=>void;open:(id:number)=>void}){
   const [stack,setStack]=useState<Reader[]>([r]);
   const current=stack[stack.length-1];
   const dialog=useRef<HTMLDialogElement>(null);
@@ -140,7 +146,7 @@ export function LibraryReader({r,close,open}:{r:Reader;close:()=>void;open:(id:n
       <button className="btn-icon" aria-label="关闭阅读" onClick={close}><X size={19}/></button>
     </div>
     <div className="lib-dialog-body" key={current.type+current.id}>
-      {current.type==='thread'&&<ThreadView r={current} go={go} open={jump}/>}
+      {current.type==='thread'&&<ThreadView r={current} go={go} open={jump} onDiscussion={onDiscussion}/>}
       {current.type==='versions'&&<VersionList record={current.id} onOpen={go}/>}
       {current.type==='article'&&<Historical r={current} open={jump}/>}
       {current.type==='export'&&<ExportView id={current.id}/>}
