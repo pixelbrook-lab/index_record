@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.api.deps import AppContainer, AuthPrincipal, get_container, require_auth
+from app.api.deps import AppContainer, AuthPrincipal, get_container, require_archive, require_auth
+from app.db.archive_identity import ArchiveGuard
 from app.security import SHA256_HEX_RE, SecurityError, is_well_formed_http_url
 from app.services.content_render import url_match_candidates
 
@@ -20,7 +21,7 @@ class MediaExistsRequest(BaseModel):
 @router.post("/exists")
 def check_media_exists(
     body: MediaExistsRequest,
-    _: AuthPrincipal = Depends(require_auth),
+    _: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     """Batch check whether image URLs are already archived on NAS before mobile relay uploads."""
@@ -32,7 +33,7 @@ def check_media_exists(
 async def upload_relayed_media(
     request: Request,
     url: str = Query(min_length=8, max_length=4096),
-    _: AuthPrincipal = Depends(require_auth),
+    expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     """
@@ -63,6 +64,7 @@ async def upload_relayed_media(
             url.strip(),
             bytes(buf),
             settings,
+            expected=expected,
         )
     except SecurityError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
@@ -86,7 +88,7 @@ async def media_proxy(
     url: str = Query(min_length=8, max_length=4096),
     thumb: int = Query(default=0),
     force_retry: int = Query(default=0),
-    _: AuthPrincipal = Depends(require_auth),
+    _: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> FileResponse:
     """

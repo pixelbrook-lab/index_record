@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
@@ -19,8 +19,10 @@ from app.api.deps import (
     AuthPrincipal,
     get_container,
     require_admin_session,
+    require_archive,
     require_auth,
 )
+from app.db.archive_identity import ArchiveGuard
 from app.security import SecurityError
 from app.services.exporter import write_backup_zip, write_markdown_bundle_zip
 from app.services.importer import import_backup_zip
@@ -30,6 +32,7 @@ router = APIRouter(prefix="/api/v1", tags=["sync"])
 MAX_PUSH_DECOMPRESSED_BYTES = 32 * 1024 * 1024
 MAX_ZIP_UPLOAD_BYTES = 512 * 1024 * 1024
 _RETRY_COOLDOWN_SECONDS = 10.0
+VERIFY_BATCH_LIMIT = 1000
 
 
 class MobileRetryQueuePayload(BaseModel):
@@ -47,9 +50,11 @@ class VerifyRequest(BaseModel):
 
 @router.get("/capabilities")
 def get_capabilities(
+    response: Response,
     _: AuthPrincipal = Depends(require_auth),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
     settings = container.settings_manager.get()
     vec_info = container.vector_store.active_info()
     ocr_info = container.worker_manager.ocr_worker.status_info()
@@ -66,6 +71,9 @@ def get_capabilities(
         "searchSources": sources,
         "mediaProxyEnabled": True,
         "mediaUploadEnabled": True,
+        **container.archive_db.identity(),
+        "verifyBatchLimit": VERIFY_BATCH_LIMIT,
+        "searchFacets": 1,
         "contentVerification": 1,
         "discussionTopology": 1,
         "mediaArchiveEnabled": settings.workers.media_archive_enabled,
@@ -75,13 +83,26 @@ def get_capabilities(
     }
 
 
+@router.get("/sync/identity")
+def sync_identity(
+    response: Response,
+    _: AuthPrincipal = Depends(require_auth),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return container.archive_db.identity()
+
+
 @router.get("/sync/status")
 async def get_sync_status(
+    response: Response,
     _: AuthPrincipal = Depends(require_auth),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     """Read-only companion status telemetry for mobile app dashboard (exposes zero secrets/admin config)."""
     report = await asyncio.to_thread(container.worker_manager.build_sync_status)
+    response.headers["Cache-Control"] = "no-store"
+    report.update(await asyncio.to_thread(container.archive_db.identity))
     report["version"] = __version__
     return report
 
@@ -89,7 +110,7 @@ async def get_sync_status(
 @router.post("/sync/retry-failed")
 async def mobile_retry_failed_queues(
     body: MobileRetryQueuePayload,
-    _: AuthPrincipal = Depends(require_auth),
+    _: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     """Least-privilege mobile remote action: retries failed media/OCR/vector queue items with cooldown."""
@@ -126,6 +147,7 @@ def _decompress_capped_gzip(raw: bytes, max_bytes: int) -> bytes:
 async def sync_push(
     request: Request,
     principal: AuthPrincipal = Depends(require_auth),
+    expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     cl_header = request.headers.get("content-length", "").strip()
@@ -183,8 +205,9 @@ async def sync_push(
         raw_snaps = payload.get("snapshots") or []
         if not isinstance(raw_recs, list) or not isinstance(raw_snaps, list):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="records / snapshots 必须是数组")
-        records = [r for r in raw_recs if isinstance(r, dict)]
-        snapshots = [s for s in raw_snaps if isinstance(s, dict)]
+        # Keep malformed entries in place so rejected indices match the sent arrays.
+        records = [r if isinstance(r, dict) else {} for r in raw_recs]
+        snapshots = [s if isinstance(s, dict) else {} for s in raw_snaps]
 
     if len(records) + len(snapshots) > 2000:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="单批最多推送 2000 条记录与快照")
@@ -197,6 +220,7 @@ async def sync_push(
         device_name=device_name,
         protocol_version=protocol_version,
         fsync_wal=True,
+        expected=expected,
     )
     if result["revisits"]:
         await asyncio.to_thread(container.fts_db.update_revisits, result["revisits"])
@@ -213,10 +237,12 @@ async def sync_push(
     return {
         "ok": True,
         "protocolVersion": PROTOCOL_VERSION,
+        **result["identity"],
         "recordsInserted": result["records_inserted"],
         "recordsMerged": result["records_merged"],
         "recordsUnchanged": result["records_unchanged"],
         "recordsRejected": result["records_rejected"],
+        "snapshotsReceived": len(snapshots),
         "snapshotsInserted": result["snapshots_inserted"],
         "snapshotsSkipped": result["snapshots_skipped"],
         "snapshotsRejected": result["snapshots_rejected"],
@@ -227,30 +253,31 @@ async def sync_push(
 
 
 class ContentVerificationRequest(BaseModel):
-    identities: list[VerifyIdentityItem] = Field(default_factory=list, max_length=200)
-    snapshotKeys: list[str] = Field(default_factory=list, max_length=200)
+    identities: list[VerifyIdentityItem] = Field(default_factory=list, max_length=VERIFY_BATCH_LIMIT)
+    snapshotKeys: list[str] = Field(default_factory=list, max_length=VERIFY_BATCH_LIMIT)
 
 
 @router.post("/sync/verify-content")
 def sync_verify_content(
     body: ContentVerificationRequest,
-    _: AuthPrincipal = Depends(require_auth),
+    expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
-    if not 1 <= len(body.identities) + len(body.snapshotKeys) <= 200:
-        raise HTTPException(status_code=422, detail="每批须核对 1 至 200 条记录或快照")
+    limit = VERIFY_BATCH_LIMIT if expected and expected.archive_id else 200
+    if not 1 <= len(body.identities) + len(body.snapshotKeys) <= limit:
+        raise HTTPException(status_code=422, detail=f"每批须核对 1 至 {limit} 条记录或快照")
     pairs = [(item.platform, item.platformId) for item in body.identities]
     return {
         "ok": True,
         "version": 1,
-        "digests": container.archive_db.content_digests(pairs, body.snapshotKeys),
+        "digests": container.archive_db.content_digests(pairs, body.snapshotKeys, expected=expected),
     }
 
 
 @router.post("/sync/verify")
 def sync_verify(
     body: VerifyRequest,
-    _: AuthPrincipal = Depends(require_auth),
+    _: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     pairs = [(item.platform.strip(), item.platformId.strip()) for item in body.identities]

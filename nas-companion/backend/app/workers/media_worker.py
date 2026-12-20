@@ -26,6 +26,7 @@ except Exception:
 
 from app.config import AppSettings, DataPaths, atomic_write_bytes
 from app.db.archive_db import ArchiveDB
+from app.db.archive_identity import ArchiveGuard, guard_write
 from app.security import (
     ALLOWED_MEDIA_EXTS,
     SecurityError,
@@ -712,6 +713,8 @@ class MediaWorker:
         raw_url: str,
         data: bytes,
         settings: AppSettings,
+        *,
+        expected: ArchiveGuard | None = None,
     ) -> dict[str, Any]:
         """Accept raw image bytes relayed from the mobile host app, verify safely, store & enqueue OCR/vision."""
         clean_url = (raw_url or "").strip()
@@ -733,6 +736,8 @@ class MediaWorker:
         thumb_path = safe_media_path(self.paths.media_thumb_dir, sha256_hex, "webp")
 
         def _persist_files() -> None:
+            if expected is not None:
+                self.archive_db.identity(expected)
             if not orig_path.is_file():
                 atomic_write_bytes(orig_path, stored_orig)
             if not thumb_path.is_file():
@@ -746,6 +751,7 @@ class MediaWorker:
         is_smiley = is_s1_emoticon_url(clean_url)
 
         def _commit(conn) -> tuple[int, bool]:
+            guard_write(conn, expected)
             placeholders = ",".join("?" for _ in candidates)
             rows = conn.execute(
                 f"SELECT id, url, status, ocr_status, vision_status FROM media_map WHERE url IN ({placeholders})",

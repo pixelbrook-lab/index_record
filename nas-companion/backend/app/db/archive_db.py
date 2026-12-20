@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
+from app.db.archive_identity import ArchiveGuard, guard_write, install_identity, read_identity
 from app.services.content_render import (
     KNOWN_CONTENT_FORMATS,
     extract_image_urls,
@@ -128,6 +129,7 @@ CREATE TABLE IF NOT EXISTS records (
 CREATE INDEX IF NOT EXISTS idx_records_capture_time ON records(capture_time DESC);
 CREATE INDEX IF NOT EXISTS idx_records_publish_time ON records(publish_time DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_records_platform_capture ON records(platform, capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_facet ON records(platform,record_type);
 CREATE INDEX IF NOT EXISTS idx_records_parent ON records(platform, parent_id);
 CREATE INDEX IF NOT EXISTS idx_records_primary_capture ON records(is_primary, capture_time DESC);
 CREATE INDEX IF NOT EXISTS idx_records_starred ON records(is_starred, capture_time DESC);
@@ -423,7 +425,7 @@ class ArchiveDB:
             if prior and "extra_metadata" not in prior[0]:
                 conn.execute("DROP TRIGGER library_edit")
             conn.executescript(SCHEMA_SQL)
-            conn.commit()
+            install_identity(conn)
         except BaseException as exc:
             self._writer_init_error = exc
             self._writer_ready.set()
@@ -522,6 +524,24 @@ class ArchiveDB:
                     pass
             self._read_conns.clear()
 
+    def identity(self, expected: ArchiveGuard | None = None) -> dict[str, str | int]:
+        return self.read(lambda conn: read_identity(conn, expected))
+
+    def search_facets(self, expected: ArchiveGuard | None = None) -> dict[str, Any]:
+        def _query(conn):
+            with conn:
+                conn.execute("BEGIN")
+                state = read_identity(conn, expected)
+                pairs = conn.execute(
+                    "SELECT DISTINCT platform,record_type FROM records ORDER BY platform,record_type"
+                ).fetchall()
+                return {
+                    **state,
+                    "platforms": list(dict.fromkeys(p for p, _ in pairs)),
+                    "types": [f"{p}:{t}" for p, t in pairs if t],
+                }
+        return self.read(_query)
+
     def upsert_batch(
         self,
         records: list[dict[str, Any]],
@@ -530,6 +550,7 @@ class ArchiveDB:
         device_name: str = "",
         protocol_version: int = 1,
         fsync_wal: bool = True,
+        expected: ArchiveGuard | None = None,
     ) -> dict[str, Any]:
         """
         Two-phase ACK authoritative ingestion:
@@ -553,6 +574,7 @@ class ArchiveDB:
                 rejected_snapshots.append({"index": idx, "error": str(exc)})
 
         def _tx(conn: sqlite3.Connection) -> dict[str, Any]:
+            guard_write(conn, expected)
             now = _now_ms()
             inserted = 0
             merged = 0
@@ -724,6 +746,7 @@ class ArchiveDB:
                         "content": chosen_content,
                         "content_format": chosen_format,
                         "author_name": merged_author_name,
+                        "author_id": merged_author_id,
                         "plain_text": merged_plain,
                         "capture_time": merged_capture,
                         "publish_time": merged_publish,
@@ -843,13 +866,13 @@ class ArchiveDB:
                     snapshots_skipped += 1
                 acked_snapshot_keys.append(snap["snap_key"])
 
-            if norm_records or norm_snapshots:
+            if records or snapshots:
                 conn.execute(
                     """
                     INSERT INTO sync_audit (
                         device_name, protocol_version, records_received, records_inserted,
-                        records_merged, snapshots_inserted, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        records_merged, snapshots_inserted, created_at, snapshots_received, snapshots_skipped, snapshots_rejected
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         device_name[:120],
@@ -859,6 +882,9 @@ class ArchiveDB:
                         merged,
                         snapshots_inserted,
                         now,
+                        len(snapshots),
+                        snapshots_skipped,
+                        len(snapshot_errors),
                     ),
                 )
 
@@ -876,6 +902,7 @@ class ArchiveDB:
                 "revisits": revisits,
                 "new_media_ids": new_media_ids,
                 "server_time": now,
+                "identity": read_identity(conn),
             }
 
         result = self.write(_tx)
@@ -897,7 +924,9 @@ class ArchiveDB:
                     # On Windows O_RDONLY fsync may raise EBADF/EACCES; SQLite commit already flushed WAL
                     pass
 
-    def content_digests(self, identities: list[tuple[str, str]], keys: list[str]) -> list[str | None]:
+    def content_digests(
+        self, identities: list[tuple[str, str]], keys: list[str], *, expected: ArchiveGuard | None = None
+    ) -> list[str | None]:
         """Read back the stored version rather than a digest supplied during upload."""
         def fetch(conn: sqlite3.Connection) -> list[str | None]:
             out: list[str | None] = []
@@ -915,7 +944,12 @@ class ArchiveDB:
                 out.append(content_digest("snapshot-v1", *row) if row else None)
             return out
 
-        return self.read(fetch)
+        def consistent_read(conn):
+            with conn:
+                conn.execute("BEGIN")
+                read_identity(conn, expected)
+                return fetch(conn)
+        return self.read(consistent_read)
 
     def verify_identities(self, identities: list[tuple[str, str]]) -> dict[str, Any]:
         """Confirm a sample of (platform, platform_id) rows are durably present and readable in archive.sqlite."""
@@ -982,8 +1016,9 @@ class ArchiveDB:
 
     def get_counts_and_stats(self, *, include_platform_breakdown: bool = True) -> dict[str, Any]:
         def _q(conn: sqlite3.Connection) -> dict[str, Any]:
-            rec_count = int(conn.execute("SELECT COUNT(*) FROM records").fetchone()[0])
-            snap_count = int(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0])
+            identity = read_identity(conn)
+            rec_count = identity["recordsCount"]
+            snap_count = identity["snapshotsCount"]
             m = conn.execute(
                 """
                 SELECT
@@ -1073,7 +1108,8 @@ class ArchiveDB:
                     with self._platform_stats_lock:
                         self._platform_stats_cache = (now_mono, [dict(x) for x in by_platform])
             last_sync = conn.execute(
-                "SELECT device_name, protocol_version, records_received, records_inserted, records_merged, snapshots_inserted, created_at FROM sync_audit ORDER BY id DESC LIMIT 1"
+                "SELECT device_name, protocol_version, records_received, records_inserted, records_merged, snapshots_inserted, "
+                "snapshots_received, snapshots_skipped, snapshots_rejected, created_at FROM sync_audit ORDER BY id DESC LIMIT 1"
             ).fetchone()
             return {
                 "records": rec_count,

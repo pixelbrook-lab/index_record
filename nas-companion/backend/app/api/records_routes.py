@@ -12,6 +12,7 @@ from app.api.deps import (
     AuthPrincipal,
     build_media_url_map,
     get_container,
+    require_archive,
     require_auth,
     serialize_record,
 )
@@ -203,7 +204,7 @@ def list_records(
     return container.archive_db.read(_q)
 
 
-@router.get("/records/by-identity")
+@router.get("/records/by-identity", dependencies=[Depends(require_archive)])
 def get_record_by_identity(
     platform: str = Query(min_length=1),
     platform_id: str = Query(min_length=1),

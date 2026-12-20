@@ -20,6 +20,7 @@ from app.api.search_routes import router as search_router
 from app.api.sync_routes import router as sync_router
 from app.config import DataPaths, SettingsManager, configure_logging, resolve_data_dir
 from app.db.archive_db import ArchiveDB
+from app.db.archive_identity import ArchiveMismatch
 from app.db.fts_db import SearchFtsDB
 from app.search.embedder import EmbeddingClient
 from app.search.hybrid_search import HybridSearchService
@@ -141,6 +142,14 @@ def create_app(
     app.state.container = container
     app.state.inbox = Inbox(container)
     app.add_middleware(SecurityHardeningMiddleware)
+
+    @app.exception_handler(ArchiveMismatch)
+    async def archive_changed(_request: Request, _exc: ArchiveMismatch):
+        return JSONResponse(
+            status_code=409,
+            content={"detail": "NAS 归档库已切换或回退，请重新核对同步状态", "code": "archive_mismatch"},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/healthz")
     def healthz():

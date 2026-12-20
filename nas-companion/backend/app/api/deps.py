@@ -14,6 +14,7 @@ from app.config import DataPaths, SettingsManager
 from app.services.library_index import LibraryIndex
 from app.services.vault import Vault
 from app.db.archive_db import ArchiveDB
+from app.db.archive_identity import ArchiveGuard
 from app.db.fts_db import SearchFtsDB
 from app.search.embedder import EmbeddingClient
 from app.search.hybrid_search import HybridSearchService
@@ -197,6 +198,23 @@ def require_auth(
             detail="未登录或凭证无效",
         )
     return principal
+
+
+def require_archive(
+    request: Request,
+    _: AuthPrincipal = Depends(require_auth),
+    container: AppContainer = Depends(get_container),
+) -> ArchiveGuard | None:
+    """Optional precondition. Older clients sent neither header."""
+    archive_id = request.headers.get("x-archive-id", "").strip()
+    minimum = request.headers.get("x-archive-min-generation", "").strip()
+    if not minimum and not archive_id:
+        return None
+    if minimum and (len(minimum) > 19 or not minimum.isascii() or not minimum.isdecimal()):
+        raise HTTPException(status_code=422, detail="归档代数必须是非负整数")
+    guard = ArchiveGuard(archive_id, int(minimum or 0))
+    container.archive_db.identity(guard)
+    return guard
 
 
 def require_admin_session(

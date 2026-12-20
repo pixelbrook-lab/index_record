@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
-from app.api.deps import AppContainer, AuthPrincipal, get_container, require_auth
+from app.api.deps import AppContainer, get_container, require_archive
+from app.db.archive_identity import ArchiveGuard
 from app.search.hybrid_search import ALL_SOURCES, SearchRequestParams
 
 router = APIRouter(prefix="/api/v1", tags=["search"])
@@ -31,10 +33,20 @@ class SearchPayload(BaseModel):
     sort: Literal["relevance", "capture_desc", "capture_asc", "publish_desc"] = "relevance"
 
 
+@router.get("/search/facets")
+def get_search_facets(
+    response: Response,
+    expected: ArchiveGuard | None = Depends(require_archive),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return container.archive_db.search_facets(expected)
+
+
 @router.post("/search")
 async def hybrid_search_endpoint(
     body: SearchPayload,
-    _: AuthPrincipal = Depends(require_auth),
+    expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     grouped = body.groupThreads or body.groupTopics
@@ -59,6 +71,7 @@ async def hybrid_search_endpoint(
         group_index=container.library if grouping else None,
     )
     response = await container.search_service.search(params, container.settings_manager.get())
+    response.update(await asyncio.to_thread(container.archive_db.identity, expected))
     if grouped and not grouping:
         response["error_message"] = "资料索引正在准备，先显示逐条结果。稍后可再点按讨论。"
         response["groupingPending"] = True

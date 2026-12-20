@@ -276,6 +276,9 @@ class Vault:
             with closing(ArchiveDB(paths.archive_db)) as archive, closing(SearchFtsDB(paths.fts_db)) as fts:
 
                 def reset(c):
+                    # An independent restore may diverge from the live archive.
+                    # Never reuse device acknowledgements from its parent lineage.
+                    c.execute("UPDATE archive_identity SET uid=randomblob(16),generation=1")
                     c.execute("DELETE FROM sessions")
                     c.execute("INSERT OR IGNORE INTO vector_status(record_id) SELECT id FROM records")
                     c.execute("UPDATE vector_status SET status='PENDING',chunk_count=0,last_error=''")

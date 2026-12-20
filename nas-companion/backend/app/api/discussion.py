@@ -11,6 +11,7 @@ from app.api.deps import (
     AppContainer,
     build_media_url_map,
     get_container,
+    require_archive,
     serialize_record,
 )
 
@@ -267,7 +268,7 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
     return rows, total, page, target_index, previous, following
 
 
-@router.get("/topic")
+@router.get("/topic", dependencies=[Depends(require_archive)])
 def topic_detail(
     container: Annotated[AppContainer, Depends(get_container)],
     platform: str = Query(min_length=1, max_length=100),
