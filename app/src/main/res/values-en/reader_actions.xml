@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ux_icon_auto">Version default icon</string>
+    <string name="ux_icon_fixed">Fixed style</string>
+    <string name="ux_icon_reset">Use default</string>
+    <string name="ux_star">Star</string>
+    <string name="ux_later">Read later</string>
+    <string name="ux_tags">Tags</string>
+    <string name="ux_tags_hint">Separate tags with commas</string>
+    <string name="ux_tag_edit">Edit tags</string>
+    <string name="ux_collection_empty">No saved items here yet</string>
+    <string name="ux_pending">Waiting to sync</string>
+    <string name="ux_saved_locally">Saved locally for the next sync</string>
+    <string name="ux_s1_attach">Post image</string>
+    <string name="ux_s1_fill">Add image from phone</string>
+    <string name="ux_s1_source">View original post</string>
+    <string name="ux_s1_wait">Waiting for phone upload</string>
+    <string name="ux_s1_denied">Source denied access</string>
+    <string name="ux_s1_retry">Temporarily unavailable</string>
+    <string name="ux_s1_done">Original image saved</string>
+    <string name="ux_share_part">Share selection</string>
+    <string name="ux_share_book">Share merged answers</string>
+    <string name="ux_share_retry">Retry missing images</string>
+    <string name="ux_share_nas">Try NAS for images</string>
+    <string name="ux_share_excerpt">Excerpt only</string>
+    <string name="ux_share_full">Body available</string>
+    <string name="ux_share_unknown">Completeness unknown</string>
+    <string name="ux_select_all">Select all</string>
+    <string name="ux_select_none">Clear selection</string>
+    <string name="ux_apply">Done</string>
+    <string name="ux_cancel">Cancel</string>
+    <string name="ux_share_expand">Expand the full answer first</string>
+    <string name="ux_tagged">Tagged</string>
+    <string name="ux_retry">Retry</string>
+    <string name="ux_load_more">Load more</string>
+    <string name="ux_offline">Showing local items only</string>
+    <string name="ux_not_loaded">Try again once the item is synced</string>
+    <string name="ux_fail">Unable to update. Try again</string>
+    <string name="ux_s1_pick">Select the matching image</string>
+    <string name="ux_s1_waitwifi">Waiting for Wi-Fi</string>
+    <string name="ux_s1_status">Image status</string>
+    <string name="ux_s1_missing">Image unavailable</string>
+    <string name="ux_s1_bad">Check the image size and format</string>
+    <string name="ux_share_retrying">Loading missing images</string>
+    <string name="ux_share_check">Review before sharing</string>
+</resources>

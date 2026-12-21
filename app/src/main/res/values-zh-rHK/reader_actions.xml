@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ux_icon_auto">跟隨版本預設圖標</string>
+    <string name="ux_icon_fixed">固定造型</string>
+    <string name="ux_icon_reset">跟隨預設</string>
+    <string name="ux_star">星標</string>
+    <string name="ux_later">稍後閱讀</string>
+    <string name="ux_tags">標籤</string>
+    <string name="ux_tags_hint">多個標籤用逗號分隔</string>
+    <string name="ux_tag_edit">編輯標籤</string>
+    <string name="ux_collection_empty">這裡還沒有收藏的內容</string>
+    <string name="ux_pending">等候同步</string>
+    <string name="ux_saved_locally">已儲存在本機，連接後同步</string>
+    <string name="ux_s1_attach">帖子配圖</string>
+    <string name="ux_s1_fill">從手機補圖</string>
+    <string name="ux_s1_source">回原帖查看</string>
+    <string name="ux_s1_wait">等候手機上載</string>
+    <string name="ux_s1_denied">來源站拒絕存取</string>
+    <string name="ux_s1_retry">暫時無法連接</string>
+    <string name="ux_s1_done">原圖已儲存</string>
+    <string name="ux_share_part">選段分享</string>
+    <string name="ux_share_book">合併分享回答</string>
+    <string name="ux_share_retry">重試缺圖</string>
+    <string name="ux_share_nas">嘗試從 NAS 補圖</string>
+    <string name="ux_share_excerpt">只有摘要</string>
+    <string name="ux_share_full">已取得正文</string>
+    <string name="ux_share_unknown">正文完整性未知</string>
+    <string name="ux_select_all">全選</string>
+    <string name="ux_select_none">清空選擇</string>
+    <string name="ux_apply">完成</string>
+    <string name="ux_cancel">取消</string>
+    <string name="ux_share_expand">正文未展開</string>
+    <string name="ux_tagged">有標籤</string>
+    <string name="ux_retry">重試</string>
+    <string name="ux_load_more">載入更多</string>
+    <string name="ux_offline">目前只顯示本機記錄</string>
+    <string name="ux_not_loaded">等記錄同步後再試</string>
+    <string name="ux_fail">暫時無法更新，請重試</string>
+    <string name="ux_s1_pick">選擇對應原圖</string>
+    <string name="ux_s1_waitwifi">等候連接 Wi-Fi</string>
+    <string name="ux_s1_status">查看圖片狀態</string>
+    <string name="ux_s1_missing">暫缺原圖</string>
+    <string name="ux_s1_bad">請檢查圖片尺寸和格式</string>
+    <string name="ux_share_retrying">正在補齊圖片</string>
+    <string name="ux_share_check">檢查分享內容</string>
+</resources>

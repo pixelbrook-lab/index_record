@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ux_icon_auto">跟随版本默认图标</string>
+    <string name="ux_icon_fixed">固定造型</string>
+    <string name="ux_icon_reset">跟随默认</string>
+    <string name="ux_star">星标</string>
+    <string name="ux_later">稍后读</string>
+    <string name="ux_tags">标签</string>
+    <string name="ux_tags_hint">多个标签用逗号分隔</string>
+    <string name="ux_tag_edit">编辑标签</string>
+    <string name="ux_collection_empty">这里还没有收藏的内容</string>
+    <string name="ux_pending">等待同步</string>
+    <string name="ux_saved_locally">已保存在本机，连接资料库后同步</string>
+    <string name="ux_s1_attach">帖子配图</string>
+    <string name="ux_s1_fill">从手机补图</string>
+    <string name="ux_s1_source">回原帖查看</string>
+    <string name="ux_s1_wait">等待手机上传</string>
+    <string name="ux_s1_denied">源站拒绝访问</string>
+    <string name="ux_s1_retry">暂时无法连接</string>
+    <string name="ux_s1_done">原图已存</string>
+    <string name="ux_share_part">选段分享</string>
+    <string name="ux_share_book">合并分享回答</string>
+    <string name="ux_share_retry">重试缺图</string>
+    <string name="ux_share_nas">尝试从 NAS 补图</string>
+    <string name="ux_share_excerpt">仅有摘要</string>
+    <string name="ux_share_full">已获取正文</string>
+    <string name="ux_share_unknown">正文完整性未知</string>
+    <string name="ux_select_all">全选</string>
+    <string name="ux_select_none">清空选择</string>
+    <string name="ux_apply">完成</string>
+    <string name="ux_cancel">取消</string>
+    <string name="ux_share_expand">正文未展开</string>
+    <string name="ux_tagged">有标签</string>
+    <string name="ux_retry">重试</string>
+    <string name="ux_load_more">继续加载</string>
+    <string name="ux_offline">当前仅显示本机记录</string>
+    <string name="ux_not_loaded">等记录同步后再试</string>
+    <string name="ux_fail">暂时无法更新，请重试</string>
+    <string name="ux_s1_pick">选择对应的原图</string>
+    <string name="ux_s1_waitwifi">等待连接 Wi-Fi</string>
+    <string name="ux_s1_status">查看配图状态</string>
+    <string name="ux_s1_missing">原图暂缺</string>
+    <string name="ux_s1_bad">图片未保存，请检查尺寸和文件格式</string>
+    <string name="ux_share_retrying">正在补齐配图</string>
+    <string name="ux_share_check">检查分享内容</string>
+</resources>

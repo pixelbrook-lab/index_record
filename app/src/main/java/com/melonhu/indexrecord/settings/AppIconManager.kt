@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.settings
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.content.pm.PackageManager
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
@@ -100,35 +101,39 @@ object AppIconManager {
         }
     }
 
-    /**
-     * 切换桌面图标；若当前已为目标图标且各别名状态一致则直接返回 false，避免触发无意义的桌面刷新。
-     */
-    fun applyIcon(context: Context, target: AppIconOption): Boolean {
-        val pm = context.packageManager
-        val pkg = context.packageName
+    fun followsDefault(context: Context): Boolean = AppIconOption.entries.all { option ->
+        context.packageManager.getComponentEnabledSetting(ComponentName(context, option.aliasClassName)) ==
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+    }
 
-        val transitions = planTransitions(target)
-        var changed = false
-        for (step in transitions) {
-            val component = ComponentName(pkg, step.option.aliasClassName)
-            val currentState = pm.getComponentEnabledSetting(component)
-            val desiredState = if (step.enable) {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+    // A user can pin today's default even if a future release changes it.
+    internal fun changes(
+        target: AppIconOption?,
+        state: (AppIconOption) -> Int
+    ): List<Pair<AppIconOption, Int>> =
+        planTransitions(target ?: AppIconOption.DEFAULT).mapNotNull { step ->
+            val desired = when {
+                target == null -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                step.enable -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             }
-            val alreadyEffective = if (step.enable) {
-                currentState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                    (step.option.isManifestDefault && currentState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-            } else {
-                currentState == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                    (!step.option.isManifestDefault && currentState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-            }
-            if (!alreadyEffective) {
-                pm.setComponentEnabledSetting(component, desiredState, PackageManager.DONT_KILL_APP)
-                changed = true
+            if (state(step.option) != desired) step.option to desired else null
+        }
+
+    fun applyIcon(context: Context, target: AppIconOption?): Boolean {
+        val pm = context.packageManager
+        fun component(option: AppIconOption) = ComponentName(context.packageName, option.aliasClassName)
+        val pending = changes(target) { pm.getComponentEnabledSetting(component(it)) }
+        if (pending.isEmpty()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.setComponentEnabledSettings(pending.map { (icon, state) ->
+                PackageManager.ComponentEnabledSetting(component(icon), state, PackageManager.DONT_KILL_APP)
+            })
+        } else {
+            for ((icon, state) in pending) {
+                pm.setComponentEnabledSetting(component(icon), state, PackageManager.DONT_KILL_APP)
             }
         }
-        return changed
+        return true
     }
 }

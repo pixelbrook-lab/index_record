@@ -2,6 +2,8 @@ package com.melonhu.indexrecord.ui.settings
 
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +56,7 @@ internal fun AppearanceSettingsScreen(
     val monetDynamicColor by viewModel.monetDynamicColor.collectAsState()
     val themeColor by viewModel.themeColor.collectAsState()
     val appIcon by viewModel.appIcon.collectAsState()
+    val follow by viewModel.iconFollowsDefault.collectAsState()
     val appLanguage by viewModel.appLanguage.collectAsState()
     val collapseMultipleItems by viewModel.collapseMultipleItems.collectAsState()
 
@@ -108,6 +111,7 @@ internal fun AppearanceSettingsScreen(
         )
         AppIconSettingRow(
             selected = appIcon,
+            follow = follow,
             onClick = { showIconPicker = true }
         )
         SettingsDropdownRow(
@@ -139,10 +143,11 @@ internal fun AppearanceSettingsScreen(
     if (showIconPicker) {
         AppIconPickerDialog(
             selected = appIcon,
+            follow = follow,
             onDismiss = { showIconPicker = false },
             onSelect = { option ->
                 showIconPicker = false
-                if (option != appIcon) {
+                if (option != (if (follow) null else appIcon)) {
                     appHaptics.toggle(true)
                     if (viewModel.setAppIcon(option)) {
                         Toast.makeText(
@@ -160,6 +165,7 @@ internal fun AppearanceSettingsScreen(
 @Composable
 private fun AppIconSettingRow(
     selected: AppIconOption,
+    follow: Boolean,
     onClick: () -> Unit
 ) {
     Row(
@@ -177,7 +183,8 @@ private fun AppIconSettingRow(
                 style = MaterialTheme.typography.bodyLarge
             )
             Text(
-                text = stringResource(selected.labelRes),
+                text = if (follow) stringResource(R.string.ux_icon_reset) + " · " + stringResource(selected.labelRes)
+                    else stringResource(selected.labelRes),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp)
@@ -196,8 +203,9 @@ private fun AppIconSettingRow(
 @Composable
 private fun AppIconPickerDialog(
     selected: AppIconOption,
+    follow: Boolean,
     onDismiss: () -> Unit,
-    onSelect: (AppIconOption) -> Unit
+    onSelect: (AppIconOption?) -> Unit
 ) {
     val rows = remember { AppIconOption.entries.chunked(3) }
 
@@ -212,16 +220,20 @@ private fun AppIconPickerDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                androidx.compose.material3.FilterChip(
+                    selected = follow, onClick = { onSelect(null) },
+                    label = { Text(stringResource(R.string.ux_icon_auto)) }
+                )
                 rows.forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         rowItems.forEach { option ->
-                            val isSelected = option == selected
+                            val isSelected = !follow && option == selected
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)

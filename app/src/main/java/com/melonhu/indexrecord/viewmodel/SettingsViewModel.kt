@@ -69,6 +69,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _appIcon = MutableStateFlow(AppIconManager.currentIcon(application))
     val appIcon: StateFlow<AppIconOption> = _appIcon.asStateFlow()
+    private val _iconFollowsDefault = MutableStateFlow(AppIconManager.followsDefault(application))
+    val iconFollowsDefault = _iconFollowsDefault.asStateFlow()
 
     private val _tweetRecordMode = MutableStateFlow(RecordSettings.tweetRecordMode)
     val tweetRecordMode: StateFlow<TweetRecordMode> = _tweetRecordMode.asStateFlow()
@@ -240,9 +242,10 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _themeColor.value = color
     }
 
-    fun setAppIcon(option: AppIconOption): Boolean {
+    fun setAppIcon(option: AppIconOption?): Boolean {
         val changed = AppIconManager.applyIcon(getApplication(), option)
         _appIcon.value = AppIconManager.currentIcon(getApplication())
+        _iconFollowsDefault.value = AppIconManager.followsDefault(getApplication())
         return changed
     }
 
