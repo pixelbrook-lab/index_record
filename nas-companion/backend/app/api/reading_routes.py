@@ -198,26 +198,30 @@ def put_collection(body: Edit, guard: Guard, services: Services):
 @router.get("/collection/list")
 def list_collection(
     guard: Guard, services: Services, response: Response,
-    scope: Literal["starred", "later", "tagged"] = "starred",
+    scope: Literal["starred", "later", "tagged", "all"] = "starred",
     tag: str = Query("", max_length=32),
     page: int = Query(0, ge=0, le=100_000),
     size: int = Query(40, ge=1, le=80),
 ):
     response.headers["Cache-Control"] = "no-store"
-    where = {"starred": "r.is_starred=1", "later": "m.later=1", "tagged": "r.tags_json!='[]'"}[scope]
+    where = {
+        "starred": "r.is_starred=1", "later": "m.later=1", "tagged": "r.tags_json!='[]'",
+        "all": "(r.is_starred=1 OR m.later=1 OR r.tags_json!='[]')",
+    }[scope]
     values = []
     if tag.strip():
         where += " AND EXISTS (SELECT 1 FROM json_each(r.tags_json) WHERE value=?)"
         values.append(tag.strip())
     base = " FROM records r LEFT JOIN reading_marks m ON r.id=m.record_id WHERE " + where
-    order = {"starred": "starred_at", "later": "later_at", "tagged": "tags_at"}[scope]
+    order = {"starred": "starred_at", "later": "later_at", "tagged": "tags_at"}.get(scope)
+    order_by = f"coalesce(nullif(m.{order},0),r.updated_at) DESC,r.id DESC" if order else "r.id DESC"
 
     def load(c):
         count = c.execute("SELECT count(*)" + base, values).fetchone()[0]
         rows = c.execute(
             """SELECT r.id,r.platform,r.platform_id,r.title,r.author_name,r.is_starred,
                r.tags_json,substr(r.plain_text,1,130) AS snippet,r.capture_time""" + base +
-            f" ORDER BY coalesce(nullif(m.{order},0),r.updated_at) DESC,r.id DESC LIMIT ? OFFSET ?",
+            f" ORDER BY {order_by} LIMIT ? OFFSET ?",
             [*values, size, page * size],
         ).fetchall()
         return {"ok": True, "items": [_summary(c, r) for r in rows], "page": page, "size": size, "total": count}
