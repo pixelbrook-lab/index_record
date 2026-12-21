@@ -84,7 +84,7 @@ export function PositionTools({platform, topicId, target, reading, since, jump, 
 
   if(error)return <button className="lib-inline" onClick={()=>check(n=>n+1)}>重新读取进度</button>;
   const anchor = previous ?? saved;
-  return <div className="lib-actions" aria-label="讨论阅读进度">
+  return <div className="lib-actions reading-position" aria-label="讨论阅读进度">
     {anchor && (anchor.platformId!==key || !reading) &&
       <button className="lib-inline" onClick={()=>jump(anchor.platformId)}>
         <History size={14}/> 继续阅读{anchor.floor!=null?' · #'+anchor.floor:''}

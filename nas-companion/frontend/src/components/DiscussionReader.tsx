@@ -340,13 +340,13 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
             )}
           </div>
         )}
-      </div>
-      {topic && <PositionTools
+        {topic && <PositionTools
         key={platform + ':' + topic.platformId} platform={platform} topicId={topic.platformId}
         target={target} reading={article && !!record} since={current.sinceMillis}
         jump={(key) => move(place(key, 'members', true))}
         filter={(sinceMillis) => move({...place(selected, 'all'), page:0, sinceMillis, sort:'capture_desc'})}
-      />}
+        />}
+      </div>
       <div className="discussion-switch" role="group" aria-label="切换目录或正文">
         <button className="lib-tab" aria-pressed={!article} onClick={() => showPanel(false)}>
           目录

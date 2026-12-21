@@ -289,3 +289,14 @@
     font-size: 16px;
   }
 }
+
+.discussion-head .reading-position {
+  padding-top: 3px;
+  gap: 10px;
+}
+.discussion-head .reading-position:empty { display:none }
+.discussion-head .reading-position .lib-inline { min-height: 28px }
+@media(max-width: 480px) {
+  .discussion-head .reading-position { gap: 3px 10px }
+  .discussion-head .reading-position .lib-meta { font-size: 11px }
+}
