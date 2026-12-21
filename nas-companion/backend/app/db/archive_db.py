@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from app.db.archive_identity import ArchiveGuard, guard_write, install_identity, read_identity
+from app.services.reading_flags import apply_flags, roles
 from app.services.content_render import (
     KNOWN_CONTENT_FORMATS,
     extract_image_urls,
@@ -666,6 +667,12 @@ class ArchiveDB:
                     final_row["id"] = record_id
                     final_row["is_starred"] = 0
                     final_row["tags_json"] = "[]"
+                    if rec["platform"] in ("twitter", "coolapk"):
+                        siblings = roles(conn, rec["platform"], rec["platform_id"])
+                        if len(siblings) > 1:
+                            selected, _ = apply_flags(conn, siblings)
+                            final_row["is_starred"] = int(selected["starred"])
+                            final_row["tags_json"] = json.dumps(selected["tags"], ensure_ascii=False)
                 else:
                     record_id = int(row["id"])
                     incoming_newer = rec["capture_time"] > row["capture_time"] or (

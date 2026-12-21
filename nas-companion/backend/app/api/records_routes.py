@@ -22,6 +22,7 @@ from app.services.content_render import (
     extract_plain_text,
 )
 from app.db.archive_identity import ArchiveGuard, guard_write
+from app.services.reading_flags import apply_flags, publish_flags, roles
 from app.services.relations import _canonical_identity_id, fetch_record_with_relations, record_for_identity
 
 router = APIRouter(prefix="/api/v1", tags=["records"])
@@ -375,28 +376,7 @@ def set_record_bookmark(
     expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
-    now = int(time.time() * 1000)
-
-    def _tx(conn):
-        guard_write(conn, expected)
-        row = conn.execute("SELECT tags_json FROM records WHERE id = ?", (int(record_id),)).fetchone()
-        if row is None:
-            return None
-        conn.execute(
-            "UPDATE records SET is_starred = ?, updated_at = ? WHERE id = ?",
-            (1 if body.starred else 0, now, int(record_id)),
-        )
-        conn.execute(
-            """INSERT INTO reading_marks(record_id,starred_at) VALUES(?,?)
-               ON CONFLICT(record_id) DO UPDATE SET starred_at=max(starred_at,excluded.starred_at)""",
-            (record_id, now),
-        )
-        return json.loads(row["tags_json"] or "[]")
-
-    tags = container.archive_db.write(_tx)
-    if tags is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="记录不存在")
-    container.fts_db.update_record_meta_flags(record_id, is_starred=1 if body.starred else 0, tags=tags)
+    _change_selection(container, expected, record_id, starred=body.starred)
     return {"ok": True, "id": record_id, "isStarred": body.starred}
 
 
@@ -414,29 +394,20 @@ def set_record_tags(
         if s and s not in seen:
             seen.add(s)
             cleaned.append(s)
-    now = int(time.time() * 1000)
+    _change_selection(container, expected, record_id, tags=cleaned)
+    return {"ok": True, "id": record_id, "tags": cleaned}
 
+
+def _change_selection(container, expected, record_id, **attrs):
     def _tx(conn):
         guard_write(conn, expected)
-        row = conn.execute("SELECT is_starred FROM records WHERE id = ?", (int(record_id),)).fetchone()
+        row = conn.execute("SELECT platform,platform_id FROM records WHERE id=?", (record_id,)).fetchone()
         if row is None:
-            return None
-        conn.execute(
-            "UPDATE records SET tags_json = ?, updated_at = ? WHERE id = ?",
-            (json.dumps(cleaned, ensure_ascii=False), now, int(record_id)),
-        )
-        conn.execute(
-            """INSERT INTO reading_marks(record_id,tags_at) VALUES(?,?)
-               ON CONFLICT(record_id) DO UPDATE SET tags_at=max(tags_at,excluded.tags_at)""",
-            (record_id, now),
-        )
-        return int(row["is_starred"])
+            raise HTTPException(404, "记录不存在")
+        return apply_flags(conn, roles(conn, row["platform"], row["platform_id"]), **attrs)
 
-    starred = container.archive_db.write(_tx)
-    if starred is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="记录不存在")
-    container.fts_db.update_record_meta_flags(record_id, is_starred=starred, tags=cleaned)
-    return {"ok": True, "id": record_id, "tags": cleaned}
+    values, changed = container.archive_db.write(_tx)
+    publish_flags(container, values, changed)
 
 
 @router.get("/gallery")

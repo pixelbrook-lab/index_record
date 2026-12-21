@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from app.api.deps import AppContainer, get_container, require_archive
 from app.db.archive_identity import ArchiveGuard, guard_write
+from app.services.reading_flags import roles, flags, apply_flags, publish_flags
 from app.services.relations import _canonical_identity_id, _storage_ids_for_identity
 
 router = APIRouter(prefix="/api/v1/library", tags=["reading"])
@@ -138,14 +139,11 @@ class Edit(BaseModel):
 
 
 def _summary(c, row):
-    marks = c.execute("SELECT * FROM reading_marks WHERE record_id=?", (row["id"],)).fetchone()
     return {
         "platform": row["platform"], "platformId": _canonical_identity_id(row["platform"], row["platform_id"]),
         "id": row["id"], "title": row["title"][:180], "excerpt": row["snippet"], "author": row["author_name"],
-        "captureTime": row["capture_time"], "starred": bool(row["is_starred"]),
-        "later": bool(marks and marks["later"]), "tags": json.loads(row["tags_json"] or "[]"),
-        "starredAt": marks["starred_at"] if marks else 0, "laterAt": marks["later_at"] if marks else 0,
-        "tagsAt": marks["tags_at"] if marks else 0,
+        "captureTime": row["capture_time"],
+        **flags(roles(c, row["platform"], row["platform_id"])),
     }
 
 
@@ -171,27 +169,15 @@ def put_collection(body: Edit, guard: Guard, services: Services):
         row = _record(c, body.platform, body.platformId)
         if not row:
             raise HTTPException(404, "这条记录尚未同步到资料库")
-        rid = row["id"]
-        prev = _summary(c, row)
-        c.execute("INSERT OR IGNORE INTO reading_marks(record_id) VALUES(?)", (rid,))
-        if body.later is not None and stamp > prev["laterAt"]:
-            c.execute("UPDATE reading_marks SET later=?,later_at=? WHERE record_id=?", (int(body.later), stamp, rid))
-        starred, tags = prev["starred"], prev["tags"]
-        if body.starred is not None and stamp > prev["starredAt"]:
-            starred = body.starred
-            c.execute("UPDATE reading_marks SET starred_at=? WHERE record_id=?", (stamp, rid))
-        if body.tags is not None and stamp > prev["tagsAt"]:
-            tags = list(dict.fromkeys(x.strip() for x in body.tags if x.strip()))
-            c.execute("UPDATE reading_marks SET tags_at=? WHERE record_id=?", (stamp, rid))
-        changed = starred != prev["starred"] or tags != prev["tags"]
-        if changed:
-            c.execute("UPDATE records SET is_starred=?,tags_json=?,updated_at=? WHERE id=?",
-                      (int(starred), json.dumps(tags, ensure_ascii=False), _now(), rid))
-        return _summary(c, _record(c, body.platform, body.platformId)), changed
+        labels = list(dict.fromkeys(t.strip() for t in body.tags if t.strip())) if body.tags is not None else None
+        _, changed = apply_flags(
+            c, roles(c, body.platform, body.platformId), stamp=stamp,
+            starred=body.starred, later=body.later, tags=labels,
+        )
+        return _summary(c, row), changed
 
     item, changed = services.archive_db.write(save)
-    if changed:
-        services.fts_db.update_record_meta_flags(item["id"], is_starred=int(item["starred"]), tags=item["tags"])
+    publish_flags(services, item, changed)
     return {"ok": True, "item": item}
 
 
@@ -214,16 +200,22 @@ def list_collection(
         values.append(tag.strip())
     base = " FROM records r LEFT JOIN reading_marks m ON r.id=m.record_id WHERE " + where
     order = {"starred": "starred_at", "later": "later_at", "tagged": "tags_at"}.get(scope)
-    order_by = f"coalesce(nullif(m.{order},0),r.updated_at) DESC,r.id DESC" if order else "r.id DESC"
+    stamp = f"coalesce(nullif(m.{order},0),r.updated_at)" if order else "r.id"
 
     def load(c):
-        count = c.execute("SELECT count(*)" + base, values).fetchone()[0]
-        rows = c.execute(
-            """SELECT r.id,r.platform,r.platform_id,r.title,r.author_name,r.is_starred,
-               r.tags_json,substr(r.plain_text,1,130) AS snippet,r.capture_time""" + base +
-            f" ORDER BY {order_by} LIMIT ? OFFSET ?",
-            [*values, size, page * size],
-        ).fetchall()
-        return {"ok": True, "items": [_summary(c, r) for r in rows], "page": page, "size": size, "total": count}
+        # Group only eligible rows, before applying page limits. A tweet and
+        # its captured reply may otherwise occupy positions on different pages.
+        c.create_function("collection_key", 2, _canonical_identity_id, deterministic=True)
+        grouped = ("SELECT r.platform AS platform,collection_key(r.platform,r.platform_id) AS identity,"
+                   f"max({stamp}) AS at, max(r.id) AS rid" + base + " GROUP BY r.platform,identity")
+        count = c.execute("SELECT count(*) FROM (" + grouped + ")", values).fetchone()[0]
+        ids = c.execute(grouped + " ORDER BY at DESC,rid DESC LIMIT ? OFFSET ?",
+                        [*values, size, page * size]).fetchall()
+        items = []
+        for row in ids:
+            item = _record(c, row["platform"], row["identity"])
+            if item:
+                items.append(_summary(c, item))
+        return {"ok": True, "items": items, "page": page, "size": size, "total": count}
 
     return services.archive_db.read(load)
