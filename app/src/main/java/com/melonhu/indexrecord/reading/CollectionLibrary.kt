@@ -82,7 +82,7 @@ internal object CollectionLibrary {
                 if (!manual && !ReadingLibrary.canSendNow())return false
                 try {
                     val ack=NasReadingTransport.put(cfg,"collection",s.request(field),target.archive)
-                    val item=SavedArticle.parse(target.archive,ack.getAsJsonObject("item"))
+                    val item=CollectionEntry.parse(target.archive,ack.getAsJsonObject("item"))
                     check(item.key==s.key)
                     db.reconcile(item,field to stamp)
                     changed()
@@ -97,10 +97,10 @@ internal object CollectionLibrary {
         return !waiting
     }
 
-    suspend fun read(key:ShelfKey):SavedArticle?=withContext(Dispatchers.IO){db.item(key)}
-    suspend fun rows(archive:String):List<SavedArticle> = withContext(Dispatchers.IO){db.entries(archive).filter {it.active}}
+    suspend fun read(key:ShelfKey):CollectionEntry?=withContext(Dispatchers.IO){db.item(key)}
+    suspend fun rows(archive:String):List<CollectionEntry> = withContext(Dispatchers.IO){db.entries(archive).filter {it.active}}
 
-    fun change(initial:SavedArticle,field:String,labels:List<String>?=null){
+    fun change(initial:CollectionEntry,field:String,labels:List<String>?=null){
         if(ReadingLibrary.access.value.archive!=initial.key.archive)return
         scope.launch{
             try {
@@ -118,7 +118,7 @@ internal object CollectionLibrary {
             val data=NasReadingTransport.get(NasSettings.current(),"collection",
                 mapOf("platform" to key.identity.platform,"platformId" to key.identity.contentId),target.archive)
             val obj=data["item"]?.takeIf {it.isJsonObject}?.asJsonObject?:return@attempt
-            val remote=SavedArticle.parse(target.archive,obj)
+            val remote=CollectionEntry.parse(target.archive,obj)
             check(remote.key==key)
             if(db.item(key)!=remote){db.reconcile(remote);changed()}
         }
@@ -127,7 +127,7 @@ internal object CollectionLibrary {
     suspend fun refresh()=withContext(Dispatchers.IO) {
         val target=ReadingLibrary.access.value
         attempt(target){
-            val rows=mutableListOf<SavedArticle>()
+            val rows=mutableListOf<CollectionEntry>()
             val cfg=NasSettings.current()
             val started=System.currentTimeMillis()
             var page=0
@@ -140,7 +140,7 @@ internal object CollectionLibrary {
                 if(expected==-1)expected=total
                 check(total==expected && result["page"].asInt==page)
                 val items=result.getAsJsonArray("items")
-                items.forEach { rows+=SavedArticle.parse(target.archive,it.asJsonObject) }
+                items.forEach { rows+=CollectionEntry.parse(target.archive,it.asJsonObject) }
                 check(items.size()>0 || rows.size==total)
                 page++
             }while(rows.size<expected)

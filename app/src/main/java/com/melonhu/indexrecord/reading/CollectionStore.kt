@@ -9,7 +9,7 @@ import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.identity
 import java.io.File
 
-internal data class SavedArticle(
+internal data class CollectionEntry(
     val key:ShelfKey, val title:String, val author:String, val starred:Boolean=false,
     val later:Boolean=false, val tags:List<String> = emptyList(), val modified:Long=0,
     val pending:Map<String,Long> = emptyMap()
@@ -42,13 +42,13 @@ internal data class SavedArticle(
         const val LATER = "later"
         const val TAGS = "tags"
 
-        fun local(archive:String, r:RecordContent)=SavedArticle(
+        fun local(archive:String, r:RecordContent)=CollectionEntry(
             ShelfKey(archive,r.identity),
             r.title.trim().ifBlank {r.content.take(300).replace(Regex("<[^>]*>"),"").trim()}
                 .ifBlank {r.authorName}.take(180),r.authorName.take(90)
         )
 
-        fun parse(archive:String, obj:JsonObject, cached:Boolean=false):SavedArticle {
+        fun parse(archive:String, obj:JsonObject, cached:Boolean=false):CollectionEntry {
             fun text(k:String)=obj[k]?.takeIf{it.isJsonPrimitive}?.asString.orEmpty()
             val key=RecordIdentity.of(text("platform"),text("platformId"))
             require(key.platform.isNotEmpty() && key.contentId.isNotEmpty())
@@ -56,7 +56,7 @@ internal data class SavedArticle(
                 else emptyMap()
             val time=if(cached)obj["modified"].asLong else
                 listOf("starredAt","laterAt","tagsAt").maxOf { obj[it]?.asLong?:0L }.takeIf {it>0}?:obj["captureTime"]?.asLong?:0L
-            return SavedArticle(ShelfKey(archive,key),text("title").ifBlank {text("excerpt")}.take(180),
+            return CollectionEntry(ShelfKey(archive,key),text("title").ifBlank {text("excerpt")}.take(180),
                 text("author").take(90),obj[STAR].asBoolean,obj[LATER].asBoolean,
                 obj.getAsJsonArray(TAGS).map { it.asString },time,pending)
         }
@@ -78,15 +78,15 @@ internal class CollectionStore(file:File):AutoCloseable {
         execute("CREATE INDEX IF NOT EXISTS change_order ON saved(archive,dirty,modified)")
     }
     private fun execute(q:String) {db.prepare(q).use{it.step()}}
-    private fun decode(archive:String,data:String)=SavedArticle.parse(archive,JsonParser.parseString(data).asJsonObject,true)
+    private fun decode(archive:String,data:String)=CollectionEntry.parse(archive,JsonParser.parseString(data).asJsonObject,true)
 
-    @Synchronized fun item(k:ShelfKey):SavedArticle? =
+    @Synchronized fun item(k:ShelfKey):CollectionEntry? =
         db.prepare("SELECT data FROM saved WHERE archive=? AND platform=? AND key=?").use {
             it.bindText(1,k.archive);it.bindText(2,k.identity.platform);it.bindText(3,k.identity.contentId)
             if(it.step())decode(k.archive,it.getText(0))else null
         }
 
-    private fun store(s:SavedArticle) {
+    private fun store(s:CollectionEntry) {
         val remove=!s.active && s.pending.isEmpty()
         val sql=if(remove)"DELETE FROM saved WHERE archive=? AND platform=? AND key=?"
             else "INSERT OR REPLACE INTO saved VALUES(?,?,?,?,?,?)"
@@ -100,12 +100,12 @@ internal class CollectionStore(file:File):AutoCloseable {
         }
     }
 
-    @Synchronized fun edit(initial:SavedArticle,field:String,tags:List<String>?=null,now:Long=System.currentTimeMillis()): SavedArticle {
+    @Synchronized fun edit(initial:CollectionEntry,field:String,tags:List<String>?=null,now:Long=System.currentTimeMillis()): CollectionEntry {
         val old=item(initial.key)?:initial
         val next=when(field){
-            SavedArticle.STAR->old.copy(starred=!old.starred)
-            SavedArticle.LATER->old.copy(later=!old.later)
-            SavedArticle.TAGS->old.copy(tags=requireNotNull(tags))
+            CollectionEntry.STAR->old.copy(starred=!old.starred)
+            CollectionEntry.LATER->old.copy(later=!old.later)
+            CollectionEntry.TAGS->old.copy(tags=requireNotNull(tags))
             else->error("Invalid field")
         }
         val stamp=maxOf(now,old.modified+1)
@@ -114,21 +114,21 @@ internal class CollectionStore(file:File):AutoCloseable {
     }
 
     /** A response may acknowledge only the field and edit version actually sent. */
-    @Synchronized fun reconcile(remote:SavedArticle,sent:Pair<String,Long>?=null) {
+    @Synchronized fun reconcile(remote:CollectionEntry,sent:Pair<String,Long>?=null) {
         val old=item(remote.key)
         if(old==null) { if(sent==null)store(remote);return }
         val dirty=if(sent!=null && old.pending[sent.first]==sent.second) old.pending-sent.first else old.pending
         if(sent==null && dirty.isEmpty() && remote.modified<old.modified)return
         store(remote.copy(
-            starred=if(SavedArticle.STAR in dirty)old.starred else remote.starred,
-            later=if(SavedArticle.LATER in dirty)old.later else remote.later,
-            tags=if(SavedArticle.TAGS in dirty)old.tags else remote.tags,
+            starred=if(CollectionEntry.STAR in dirty)old.starred else remote.starred,
+            later=if(CollectionEntry.LATER in dirty)old.later else remote.later,
+            tags=if(CollectionEntry.TAGS in dirty)old.tags else remote.tags,
             modified=if(dirty.isEmpty())remote.modified else maxOf(old.modified,remote.modified),
             pending=dirty
         ))
     }
 
-    @Synchronized fun entries(archive:String,dirty:Boolean=false):List<SavedArticle> {
+    @Synchronized fun entries(archive:String,dirty:Boolean=false):List<CollectionEntry> {
         val clause=if(dirty)" AND dirty=1" else ""
         return db.prepare("SELECT data FROM saved WHERE archive=?"+clause+" ORDER BY modified DESC").use {
             it.bindText(1,archive)
@@ -136,7 +136,7 @@ internal class CollectionStore(file:File):AutoCloseable {
         }
     }
 
-    @Synchronized fun reconcileAll(archive:String,rows:List<SavedArticle>,started:Long) {
+    @Synchronized fun reconcileAll(archive:String,rows:List<CollectionEntry>,started:Long) {
         require(rows.all { it.key.archive==archive })
         val keys=rows.mapTo(hashSetOf()){it.key}
         execute("BEGIN IMMEDIATE")

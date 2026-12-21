@@ -22,7 +22,7 @@ internal fun ReadingActions(record:RecordContent) {
     val state by ReadingLibrary.access.collectAsState()
     val revision by CollectionLibrary.revision.collectAsState()
     val error by CollectionLibrary.failure.collectAsState()
-    val initial=remember(state.archive,record.platformId,record.content) { SavedArticle.local(state.archive,record) }
+    val initial=remember(state.archive,record.platformId,record.content) { CollectionEntry.local(state.archive,record) }
     var current by remember(initial.key){ mutableStateOf(initial) }
     var ready by remember(initial.key){ mutableStateOf(false) }
     var edit by remember(initial.key){ mutableStateOf(false) }
@@ -31,9 +31,9 @@ internal fun ReadingActions(record:RecordContent) {
         ready=true
     }
     LaunchedEffect(initial.key,state.connected) { if(state.connected)CollectionLibrary.load(initial.key) }
-    FilterChip(current.starred,onClick={CollectionLibrary.change(current,SavedArticle.STAR)},
+    FilterChip(current.starred,onClick={CollectionLibrary.change(current,CollectionEntry.STAR)},
         enabled=ready,label={Text(stringResource(R.string.ux_star))})
-    FilterChip(current.later,onClick={CollectionLibrary.change(current,SavedArticle.LATER)},
+    FilterChip(current.later,onClick={CollectionLibrary.change(current,CollectionEntry.LATER)},
         enabled=ready,label={Text(stringResource(R.string.ux_later))})
     FilterChip(current.tags.isNotEmpty(),onClick={edit=true},enabled=ready,label={
         Text(stringResource(R.string.ux_tags)+(if(current.tags.isNotEmpty())" · "+current.tags.size else ""))
@@ -51,7 +51,7 @@ internal fun ReadingActions(record:RecordContent) {
             text={OutlinedTextField(value=input,onValueChange={input=it.take(1100)},minLines=2,maxLines=6,
                 label={Text(stringResource(R.string.ux_tags_hint))})},
             confirmButton={TextButton(onClick={
-                CollectionLibrary.change(current,SavedArticle.TAGS,SavedArticle.labels(input))
+                CollectionLibrary.change(current,CollectionEntry.TAGS,CollectionEntry.labels(input))
                 edit=false
             }){Text(stringResource(R.string.ux_apply))}},
             dismissButton={TextButton(onClick={edit=false}){Text(stringResource(R.string.ux_cancel))}}
@@ -67,7 +67,7 @@ internal fun ReadingLibraryCollection(onOpen:(RecordIdentity)->Unit){
     val failure by CollectionLibrary.failure.collectAsState()
     var filter by rememberSaveable {mutableIntStateOf(0)}
     var tag by rememberSaveable(access.archive){mutableStateOf<String?>(null)}
-    var rows by remember(access.archive){mutableStateOf<List<SavedArticle>?>(null)}
+    var rows by remember(access.archive){mutableStateOf<List<CollectionEntry>?>(null)}
     var reload by remember{mutableIntStateOf(0)}
     var loading by remember{mutableStateOf(false)}
     LaunchedEffect(access,revision){rows=CollectionLibrary.rows(access.archive)}
