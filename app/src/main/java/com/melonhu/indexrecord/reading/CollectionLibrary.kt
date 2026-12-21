@@ -16,18 +16,19 @@ internal object CollectionLibrary {
     private lateinit var app: Context
     private val db by lazy { CollectionStore(File(app.noBackupFilesDir,"reading/saved.sqlite")) }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+    private val writes=CollectionWrites(scope)
     private val refreshLock=Mutex()
     private val wake=Channel<Unit>(Channel.CONFLATED)
     private val counter=MutableStateFlow(0L)
     val revision=counter.asStateFlow()
-    private val _failure=MutableStateFlow<String?>(null)
-    val failure=_failure.asStateFlow()
+    private val _saveFailure=MutableStateFlow<ShelfKey?>(null)
+    val saveFailure=_saveFailure.asStateFlow()
 
     fun init(context:Context) {
         app=context.applicationContext
         scope.launch {
             ReadingLibrary.access.collectLatest { active->
-                _failure.value=null
+                _saveFailure.value=null
                 if(active.connected)onConnected()
             }
         }
@@ -58,14 +59,12 @@ internal object CollectionLibrary {
     private suspend fun <T> attempt(target:ShelfAccess,block:suspend ()->T):T? {
         if(!target.connected || ReadingLibrary.access.value!=target)return null
         return try{
-            val r=refreshLock.withLock{block()}
-            if(ReadingLibrary.access.value==target)_failure.value=null
-            r
+            refreshLock.withLock {
+                if (ReadingLibrary.access.value != target) return@withLock null
+                block()
+            }
         }catch(e:CancellationException){throw e}
-        catch(_:Exception){
-            if(ReadingLibrary.access.value==target)_failure.value=target.archive
-            null
-        }
+        catch(_:Exception){ null }
     }
 
     suspend fun uploadManually() {
@@ -79,13 +78,17 @@ internal object CollectionLibrary {
         for(s in db.entries(target.archive,dirty=true)){
             if(ReadingLibrary.access.value!=target)return false
             for((field,stamp) in s.pending){
-                if (!manual && !ReadingLibrary.canSendNow())return false
+                fun allowed() = ReadingLibrary.access.value==target && (manual || ReadingLibrary.canSendNow())
+                if (!allowed())return false
                 try {
-                    val ack=NasReadingTransport.put(cfg,"collection",s.request(field),target.archive)
-                    val item=CollectionEntry.parse(target.archive,ack.getAsJsonObject("item"))
-                    check(item.key==s.key)
-                    db.reconcile(item,field to stamp)
-                    changed()
+                    val done=syncCollectionField(db,s,field,stamp,::allowed,
+                        readTags={ fetch(s.key) },
+                        put={ body ->
+                            val ack=NasReadingTransport.put(cfg,"collection",body,target.archive)
+                            check(ack["ok"]?.asBoolean==true)
+                            ack.getAsJsonObject("item")
+                        }, changed=::changed)
+                    if(!done)waiting=true
                 } catch(e:SearchHttpFailure){
                     if(e.code!=404)throw e
                     // May precede a pending article upload. Keep it and continue with other records.
@@ -97,36 +100,55 @@ internal object CollectionLibrary {
         return !waiting
     }
 
+    private suspend fun fetch(key:ShelfKey):JsonObject? {
+        val data=NasReadingTransport.get(NasSettings.current(),"collection",
+            mapOf("platform" to key.identity.platform,"platformId" to key.identity.contentId),key.archive)
+        check(data["ok"]?.asBoolean==true)
+        return data["item"]?.takeIf { it.isJsonObject }?.asJsonObject
+    }
     suspend fun read(key:ShelfKey):CollectionEntry?=withContext(Dispatchers.IO){db.item(key)}
-    suspend fun rows(archive:String):List<CollectionEntry> = withContext(Dispatchers.IO){db.entries(archive).filter {it.active}}
-
-    fun change(initial:CollectionEntry,field:String,labels:List<String>?=null){
-        if(ReadingLibrary.access.value.archive!=initial.key.archive)return
-        scope.launch{
-            try {
-                db.edit(initial,field,labels)
-                changed()
-                onConnected()
-            } catch(_:Exception){_failure.value=initial.key.archive}
-        }
+    suspend fun rows(archive:String):List<CollectionEntry> = withContext(Dispatchers.IO){
+        if(archive.isBlank() || archive!=ReadingLibrary.access.value.archive)return@withContext emptyList()
+        val scoped=db.entries(archive).filter {it.active}
+        if(archive==DEVICE_SHELF) scoped else scoped+db.entries(DEVICE_SHELF).filter {it.active}
     }
 
-    suspend fun load(key:ShelfKey)=withContext(Dispatchers.IO){
+    fun editing(key:ShelfKey)=writes.busy(key)
+
+    private fun completed(key:ShelfKey, saved:Boolean) {
+        if(!saved) _saveFailure.value=key
+        else _saveFailure.compareAndSet(key,null)
+        changed()
+        if (saved && key.archive!=DEVICE_SHELF) onConnected()
+    }
+
+    fun removeDeviceEntry(key:ShelfKey) {
+        if(key.archive!=DEVICE_SHELF || !ReadingLibrary.access.value.canReadCopy(key.archive))return
+        writes.enqueue(key,{ db.removeDeviceEntry(key) }) { completed(key,it) }
+    }
+
+    fun change(initial:CollectionEntry,field:String,labels:List<String>?=null,selected:Boolean?=null){
+        val key=initial.key
+        if(key.archive.isBlank() || ReadingLibrary.access.value.archive!=key.archive)return
+        require(if(field==CollectionEntry.TAGS) labels!=null else selected!=null)
+        writes.enqueue(key,{ db.edit(initial,field,labels,selected=selected) }) { completed(key,it) }
+    }
+
+    suspend fun load(key:ShelfKey):Boolean=withContext(Dispatchers.IO){
         val target=ReadingLibrary.access.value
-        if(key.archive!=target.archive)return@withContext
+        if(key.archive.isBlank() || key.archive!=target.archive)return@withContext false
         attempt(target) {
-            val data=NasReadingTransport.get(NasSettings.current(),"collection",
-                mapOf("platform" to key.identity.platform,"platformId" to key.identity.contentId),target.archive)
-            val obj=data["item"]?.takeIf {it.isJsonObject}?.asJsonObject?:return@attempt
+            val obj=fetch(key)?:return@attempt true
             val remote=CollectionEntry.parse(target.archive,obj)
             check(remote.key==key)
             if(db.item(key)!=remote){db.reconcile(remote);changed()}
-        }
+            true
+        }==true
     }
 
-    suspend fun refresh()=withContext(Dispatchers.IO) {
+    suspend fun refresh():Boolean=withContext(Dispatchers.IO) {
         val target=ReadingLibrary.access.value
-        attempt(target){
+        val success=attempt(target){
             val rows=mutableListOf<CollectionEntry>()
             val cfg=NasSettings.current()
             val started=System.currentTimeMillis()
@@ -136,6 +158,7 @@ internal object CollectionLibrary {
                 val result=NasReadingTransport.get(cfg,"collection/list",mapOf(
                     "scope" to "all","page" to page.toString(),"size" to "80"
                 ),target.archive)
+                check(result["ok"]?.asBoolean==true)
                 val total=result["total"].asInt
                 if(expected==-1)expected=total
                 check(total==expected && result["page"].asInt==page)
@@ -147,7 +170,9 @@ internal object CollectionLibrary {
             check(rows.size==expected && ReadingLibrary.access.value==target)
             db.reconcileAll(target.archive,rows,started)
             changed()
+            true
         }
         onConnected()
+        success==true
     }
 }

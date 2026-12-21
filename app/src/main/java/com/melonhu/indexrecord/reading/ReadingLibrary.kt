@@ -207,6 +207,17 @@ internal object ReadingLibrary {
         if (access.value.canReadCopy(key.archive)) pins.read(key) else null
     }
 
+    /** Device-only bookmarks predate pairing. A matching id on the currently connected
+     * archive is not evidence that it supplied this record. Never resolve against it. */
+    suspend fun deviceCollectionArticle(key: ShelfKey) = withContext(Dispatchers.IO) {
+        if (key.archive != DEVICE_SHELF || !access.value.canReadCopy(key.archive)) return@withContext null
+        pins.read(key)?.let { return@withContext it }
+        val record = local(key.identity) ?: return@withContext null
+        val info = PinSummary(key, record.readingTitle(), 0, false, 0, 0)
+        val copy = OfflineRecord(info, record, emptyList(), null)
+        SavedArticle(copy, offlineDocument(copy, emptyMap()))
+    }
+
     suspend fun resolve(key: ShelfKey, allowRemote: Boolean): UniversalRecord? = withContext(Dispatchers.IO) {
         if (key.archive != access.value.archive) return@withContext null
         val record = local(key.identity) ?: if (allowRemote && access.value.connected) {

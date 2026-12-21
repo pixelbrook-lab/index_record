@@ -12,7 +12,10 @@ import java.io.File
 internal data class CollectionEntry(
     val key:ShelfKey, val title:String, val author:String, val starred:Boolean=false,
     val later:Boolean=false, val tags:List<String> = emptyList(), val modified:Long=0,
-    val pending:Map<String,Long> = emptyMap()
+    val pending:Map<String,Long> = emptyMap(),
+    // An offline edit describes additions/removals relative to what the user saw.
+    // Keep that baseline until the NAS returns a receipt for this version.
+    val tagBase:List<String>? = null
 ) {
     val active get()=starred || later || tags.isNotEmpty()
 
@@ -26,6 +29,7 @@ internal data class CollectionEntry(
         add("tags",JsonArray().also { arr-> tags.forEach { arr.add(it) } })
         addProperty("modified",modified)
         add("pending",JsonObject().apply { pending.forEach { (k,t)->addProperty(k,t) } })
+        tagBase?.let { base -> add("tagBase",JsonArray().apply { base.forEach { add(it) } }) }
     }
 
     fun request(field:String) = json().let { all ->
@@ -58,11 +62,21 @@ internal data class CollectionEntry(
                 listOf("starredAt","laterAt","tagsAt").maxOf { obj[it]?.asLong?:0L }.takeIf {it>0}?:obj["captureTime"]?.asLong?:0L
             return CollectionEntry(ShelfKey(archive,key),text("title").ifBlank {text("excerpt")}.take(180),
                 text("author").take(90),obj[STAR].asBoolean,obj[LATER].asBoolean,
-                obj.getAsJsonArray(TAGS).map { it.asString },time,pending)
+                obj.getAsJsonArray(TAGS).map { it.asString },time,pending,
+                if(cached)obj.getAsJsonArray("tagBase")?.map { it.asString } else null)
         }
 
-        fun labels(value:String):List<String> =
-            value.split(',', '，','\n').map { it.trim().take(32) }.filter { it.isNotEmpty() }.distinct().take(32)
+        fun labels(value:String, existing:List<String> = emptyList()):List<String> =
+            value.lineSequence().flatMap { line ->
+                // The Web editor also accepts commas inside a single tag.
+                if(line.trim() in existing) sequenceOf(line) else line.splitToSequence(',', '，')
+            }.map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+
+        fun mergeTags(base:List<String>, edited:List<String>, latest:List<String>):List<String> {
+            if (base == latest) return edited
+            val removed = base.toSet() - edited.toSet()
+            return (latest.filterNot { it in removed } + edited.filterNot { it in base }).distinct()
+        }
     }
 }
 
@@ -100,16 +114,23 @@ internal class CollectionStore(file:File):AutoCloseable {
         }
     }
 
-    @Synchronized fun edit(initial:CollectionEntry,field:String,tags:List<String>?=null,now:Long=System.currentTimeMillis()): CollectionEntry {
-        val old=item(initial.key)?:initial
+    @Synchronized fun edit(initial:CollectionEntry,field:String,tags:List<String>?=null,
+                           now:Long=System.currentTimeMillis(),selected:Boolean?=null): CollectionEntry {
+        require(initial.key.archive.isNotBlank())
+        val old=item(initial.key)?:initial.copy(starred=false,later=false,tags=emptyList(),pending=emptyMap(),tagBase=null)
+        val local=initial.key.archive==DEVICE_SHELF
         val next=when(field){
-            CollectionEntry.STAR->old.copy(starred=!old.starred)
-            CollectionEntry.LATER->old.copy(later=!old.later)
-            CollectionEntry.TAGS->old.copy(tags=requireNotNull(tags))
+            CollectionEntry.STAR->old.copy(starred=selected ?: !old.starred)
+            CollectionEntry.LATER->old.copy(later=selected ?: !old.later)
+            CollectionEntry.TAGS->old.copy(
+                tags=CollectionEntry.mergeTags(initial.tags,requireNotNull(tags),old.tags),
+                tagBase=if(local)null else old.tagBase ?: old.tags
+            )
             else->error("Invalid field")
         }
+        if (next.starred==old.starred && next.later==old.later && next.tags==old.tags) return old
         val stamp=maxOf(now,old.modified+1)
-        return next.copy(modified=stamp,pending=if(initial.key.archive==DEVICE_SHELF) emptyMap()
+        return next.copy(modified=stamp,pending=if(local) emptyMap()
             else old.pending+(field to stamp)).also { store(it) }
     }
 
@@ -119,10 +140,19 @@ internal class CollectionStore(file:File):AutoCloseable {
         if(old==null) { if(sent==null)store(remote);return }
         val dirty=if(sent!=null && old.pending[sent.first]==sent.second) old.pending-sent.first else old.pending
         if(sent==null && dirty.isEmpty() && remote.modified<old.modified)return
+        val editingTags=CollectionEntry.TAGS in dirty
+        val tags = when {
+            !editingTags -> remote.tags
+            // A's receipt arrived after the user had already replaced A with B.
+            // A is not an independent remote addition.
+            sent?.first==CollectionEntry.TAGS -> old.tags
+            else -> CollectionEntry.mergeTags(old.tagBase.orEmpty(),old.tags,remote.tags)
+        }
         store(remote.copy(
             starred=if(CollectionEntry.STAR in dirty)old.starred else remote.starred,
             later=if(CollectionEntry.LATER in dirty)old.later else remote.later,
-            tags=if(CollectionEntry.TAGS in dirty)old.tags else remote.tags,
+            tags=tags,
+            tagBase=if(editingTags) remote.tags else null,
             modified=if(dirty.isEmpty())remote.modified else maxOf(old.modified,remote.modified),
             pending=dirty
         ))
@@ -137,8 +167,9 @@ internal class CollectionStore(file:File):AutoCloseable {
     }
 
     @Synchronized fun reconcileAll(archive:String,rows:List<CollectionEntry>,started:Long) {
-        require(rows.all { it.key.archive==archive })
+        require(archive.isNotBlank() && archive!=DEVICE_SHELF && rows.all { it.key.archive==archive })
         val keys=rows.mapTo(hashSetOf()){it.key}
+        check(keys.size == rows.size) { "收藏列表分页发生变化，请重新加载" }
         execute("BEGIN IMMEDIATE")
         try {
             for (s in entries(archive)) {
@@ -148,6 +179,12 @@ internal class CollectionStore(file:File):AutoCloseable {
             rows.forEach { reconcile(it) }
             execute("COMMIT")
         }catch(t:Throwable){execute("ROLLBACK");throw t}
+    }
+
+    @Synchronized fun removeDeviceEntry(key:ShelfKey) {
+        require(key.archive==DEVICE_SHELF)
+        val old=item(key) ?: return
+        store(old.copy(starred=false,later=false,tags=emptyList(),pending=emptyMap(),tagBase=null))
     }
     override fun close()=db.close()
 }

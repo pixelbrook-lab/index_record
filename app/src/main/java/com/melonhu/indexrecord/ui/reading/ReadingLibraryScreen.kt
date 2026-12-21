@@ -167,7 +167,7 @@ private fun Note(text: String) {
 }
 
 @Composable
-internal fun OfflineReader(key: ShelfKey, onClose: () -> Unit) {
+internal fun OfflineReader(key: ShelfKey, deviceCollection: Boolean = false, onClose: () -> Unit) {
     val access by ReadingLibrary.access.collectAsState()
     val jobs by ReadingLibrary.working.collectAsState()
     val revision by ReadingLibrary.revision.collectAsState()
@@ -188,14 +188,14 @@ internal fun OfflineReader(key: ShelfKey, onClose: () -> Unit) {
             if (article != null && article?.item?.summary == ReadingLibrary.summary(key)) {
                 return@LaunchedEffect
             }
-            val copy = ReadingLibrary.read(key)
+            val copy = if(deviceCollection) ReadingLibrary.deviceCollectionArticle(key) else ReadingLibrary.read(key)
             if (copy == null) {
-                onClose()
+                if(deviceCollection) failed=true else onClose()
                 return@LaunchedEffect
             }
             article = copy
             failed = false
-            if (!noted) {
+            if (!noted && !deviceCollection) {
                 noted = true
                 ReadingLibrary.opened(key.archive, copy.item.record, null, copy.item.topic)
             }
@@ -206,9 +206,10 @@ internal fun OfflineReader(key: ShelfKey, onClose: () -> Unit) {
         }
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Scaffold(topBar = { DetailTopAppBar("离线副本", onClose) }) { padding ->
+        Scaffold(topBar = { DetailTopAppBar(if(deviceCollection) "配对前的收藏" else "离线副本", onClose) }) { padding ->
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-                if (failed) item { Note("离线副本暂时无法打开，请从原详情重新保留。") }
+                if (failed) item { Note(if(deviceCollection) "本机没有可打开的原文或离线副本，收藏信息仍保留。"
+                    else "离线副本暂时无法打开，请从原详情重新保留。") }
                 val copy = article
                 if (copy == null && !failed) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 if (copy != null) {
@@ -216,10 +217,11 @@ internal fun OfflineReader(key: ShelfKey, onClose: () -> Unit) {
                     val info = item.summary
                     item {
                         Text(info.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("${displayAuthor(item.record.authorName)} · ${displayTime(info.keptAt)} 保留",
+                        val source = if(info.keptAt==0L) "本机原文" else displayTime(info.keptAt)+" 保留"
+                        Text("${displayAuthor(item.record.authorName)} · $source",
                             Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                        ReadingToolbar(item.record, item.topic, privateCopy = key)
-                        if (info.expected > info.saved && key !in jobs) {
+                        if (!deviceCollection) ReadingToolbar(item.record, item.topic, privateCopy = key)
+                        if (!deviceCollection && info.expected > info.saved && key !in jobs) {
                             Text("还有 ${info.expected - info.saved} 张图片未保存。点上方离线按钮可重试。",
                                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                         }
