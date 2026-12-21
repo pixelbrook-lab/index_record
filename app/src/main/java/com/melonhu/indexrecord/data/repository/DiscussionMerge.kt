@@ -31,10 +31,11 @@ private fun mergeItems(first: List<DiscussionNode>, second: List<DiscussionNode>
 }
 
 /** Hold only small NAS summaries between pages. Never replace a stored answer with its feed excerpt. */
-internal fun appendDiscussionPage(previous: DiscussionPage?, page: DiscussionPage): DiscussionPage {
+internal fun appendDiscussionPage(previous: DiscussionPage?, page: DiscussionPage, before: Boolean = false): DiscussionPage {
     if (previous == null) return page
     require(previous.topicId == page.topicId)
-    return page.copy(items = mergeItems(previous.items, page.items))
+    return if (before) page.copy(items = mergeItems(page.items, previous.items), nextPage = previous.nextPage)
+        else page.copy(items = mergeItems(previous.items, page.items), previousPage = previous.previousPage)
 }
 
 internal fun mergeDiscussion(
@@ -44,7 +45,8 @@ internal fun mergeDiscussion(
 ): DiscussionPage {
     require(local.topicId == null || remote?.topicId == null || local.topicId == remote.topicId)
     val query = filter.query.trim()
-    val floor = filter.floor.takeUnless { local.topicId?.startsWith("zhihu_") == true }
+    val platform = (local.topicId ?: remote?.topicId ?: local.target?.id)?.substringBefore('_')
+    val floor = filter.floor.takeIf { platform in setOf("nga", "tieba", "stage1st") }
     val localItems = local.items.filter { item ->
         if (filter.authorId.isNotEmpty() && item.authorId != filter.authorId) return@filter false
         if (floor != null) return@filter item.floor == floor.toLong()
@@ -59,7 +61,10 @@ internal fun mergeDiscussion(
         DiscussionOrder.LATEST -> compareByDescending { it.published }
         DiscussionOrder.VOTES -> compareByDescending<DiscussionNode> { it.votes }.thenByDescending { it.published }
     }
-    val merged = mergeItems(localItems, remote?.items.orEmpty())
+    val merged = mergeItems(localItems, remote?.items.orEmpty()).let { entries ->
+        val since = filter.sinceMillis ?: return@let entries
+        immutableList(entries.filter { it.canOpen && it.captured > since })
+    }
     val items = if (filter.view == DiscussionView.REFERENCES) merged
         else immutableList(merged.sortedWith(compareByDescending<DiscussionNode> { it.canOpen }
             .then(order).thenBy { it.id }))
@@ -85,6 +90,7 @@ internal fun mergeDiscussion(
         items = items,
         partial = if (remote?.target != null) local.partial && remote.partial else local.partial,
         nextPage = remote?.nextPage,
+        previousPage = remote?.previousPage,
         total = remote?.total ?: items.size
     )
 }

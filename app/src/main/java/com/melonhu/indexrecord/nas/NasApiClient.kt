@@ -542,12 +542,13 @@ internal class NasApiClient(
         config: NasConfigSnapshot,
         target: RecordIdentity,
         filter: DiscussionFilter,
-        page: Int
+        page: Int,
+        locate: Boolean = false
     ): DiscussionPage? {
         val endpoint = resolver.resolve(config) ?: throw IOException("NAS 地址不可用")
         val expected = binding?.requireRead(config)
         val request = Request.Builder().guard(expected)
-            .url(discussionUrl(endpoint.baseUrl, target, filter, page))
+            .url(discussionUrl(endpoint.baseUrl, target, filter, page, locate))
             .header("Authorization", "Bearer ${config.bearerToken}")
             .build()
         return detailClient.newCall(request).execute().use { response ->
@@ -556,7 +557,7 @@ internal class NasApiClient(
                 throw NasArchiveHoldException("资料库已变更")
             if (response.code == 404) return null
             if (!response.isSuccessful) throw IOException("讨论目录返回 HTTP ${response.code}")
-            parseDiscussionPage(response.body?.string().orEmpty(), target, page)
+            parseDiscussionPage(response.body?.string().orEmpty(), target, page, locate)
         }
     }
 

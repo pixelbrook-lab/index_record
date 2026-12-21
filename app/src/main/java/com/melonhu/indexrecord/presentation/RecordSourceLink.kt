@@ -4,7 +4,7 @@ import com.google.gson.JsonObject
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.BilibiliTopic
 import com.melonhu.indexrecord.data.model.RecordContent
-import com.melonhu.indexrecord.data.model.bilibiliTopic
+import com.melonhu.indexrecord.data.model.bilibiliDiscussionOwner
 import com.melonhu.indexrecord.data.model.neteaseThread
 import com.melonhu.indexrecord.data.model.stage1stThread
 import com.melonhu.indexrecord.data.model.xiaohongshuNote
@@ -243,7 +243,7 @@ private fun resolveBilibiliWebUrl(record: RecordContent, rootRecord: RecordConte
         rootRecord?.takeIf { it.platform == "bilibili" && it.recordType != "comment" }?.let { root ->
             resolveBilibiliWebUrl(root, null)?.let { return it }
         }
-        val topic = record.bilibiliTopic()
+        val topic = record.bilibiliDiscussionOwner()
         if (topic != null && topic.type == BilibiliTopic.VIDEO) {
             return "https://www.bilibili.com/video/av${topic.oid}"
         }

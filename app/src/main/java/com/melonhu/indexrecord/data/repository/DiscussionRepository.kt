@@ -8,6 +8,8 @@ import com.melonhu.indexrecord.data.model.DiscussionView
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
+import com.melonhu.indexrecord.data.model.bilibiliDiscussionSubject
+import com.melonhu.indexrecord.data.model.resolveDiscussionStatus
 import com.melonhu.indexrecord.data.model.toDetailRecord
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasDetailFallback
@@ -24,7 +26,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 
 internal class DiscussionRepository(private val store: BoxStore = ObjectBox.store) {
-    @Volatile private var verifiedSource: NasConfigSnapshot? = null
+    @Volatile private var verifiedSource: Pair<NasConfigSnapshot, Int>? = null
 
     fun observe(seed: DetailRecord): Flow<Result<LocalDiscussion>> = observeRecordSnapshots(store) {
         val source = DiscussionQueries(store.boxFor(UniversalRecord::class.java), seed.platform)
@@ -33,16 +35,18 @@ internal class DiscussionRepository(private val store: BoxStore = ObjectBox.stor
 
     suspend fun fetchPage(
         config: NasConfigSnapshot, identity: RecordIdentity, filter: DiscussionFilter, page: Int,
-        topicId: String?
+        topicId: String?,
+        locate: Boolean = false
     ): DiscussionPage? = withContext(Dispatchers.IO) {
         if (!config.isConfigured || !config.detailFallbackEnabled) return@withContext null
         val api = NasSyncManager.apiClient
-        if (verifiedSource != config) {
-            if (api.fetchCapabilities(config, forceRefresh = false).discussionTopology < 1) throw OldTopicServer()
-            verifiedSource = config
+        val minimum = if (identity.platform == "twitter" || identity.platform == "bilibili" || filter.sinceMillis != null) 2 else 1
+        if (verifiedSource != (config to minimum)) {
+            if (api.fetchCapabilities(config, forceRefresh = false).discussionTopology < minimum) throw OldTopicServer()
+            verifiedSource = config to minimum
         }
         currentCoroutineContext().ensureActive()
-        val direct = api.fetchDiscussion(config, identity, filter, page)
+        val direct = api.fetchDiscussion(config, identity, filter, page, locate)
         if (direct != null || filter.view != DiscussionView.MEMBERS || topicId == null ||
             topicId == identity.contentId) return@withContext direct
         // A newly read answer may not have synced yet. Its already archived siblings still count.
@@ -68,8 +72,20 @@ internal class DiscussionQueries(private val box: Box<UniversalRecord>, private 
         return try { q.find().map { it.toDetailRecord() } } finally { q.close() }
     }
 
-    fun find(id: String): DetailRecord? = scoped().equal(UniversalRecord_.platformId, id, CASE_SENSITIVE)
-        .records().firstOrNull()
+    fun find(id: String): DetailRecord? {
+        if (platform != "twitter") return scoped().equal(UniversalRecord_.platformId, id, CASE_SENSITIVE)
+            .records().firstOrNull()
+        val ids = RecordIdentity.of(platform, id).storageIds()
+        return resolveDiscussionStatus(scoped().`in`(UniversalRecord_.platformId, ids.toTypedArray(), CASE_SENSITIVE).records())
+    }
+
+    /** Load alternate X roles in batches so the newest body can inherit an earlier explicit reply. */
+    private fun refreshStatuses(rows: List<DetailRecord>): List<DetailRecord> {
+        val ids = rows.flatMapTo(linkedSetOf()) { it.identity.storageIds() }
+        return ids.chunked(300).flatMap { batch ->
+            scoped().`in`(UniversalRecord_.platformId, batch.toTypedArray(), CASE_SENSITIVE).records()
+        }.groupBy { it.identity }.values.mapNotNull(::resolveDiscussionStatus)
+    }
 
     fun members(topicId: String): List<DetailRecord> {
         val kind = when (platform) {
@@ -82,6 +98,10 @@ internal class DiscussionQueries(private val box: Box<UniversalRecord>, private 
         // Narrow the candidate set in ObjectBox. Decoded topic id equality is checked again
         // by assembleLocalDiscussion (a substring hit is never sufficient evidence).
         return when (platform) {
+            "bilibili" -> bilibiliDiscussionSubject(topicId)?.let { owner ->
+                rows().startsWith(UniversalRecord_.platformId, owner.commentPrefix, CASE_SENSITIVE).records()
+            }.orEmpty()
+            "twitter" -> refreshStatuses(scoped().contains(UniversalRecord_.extraMetadata, number, CASE_SENSITIVE).records())
             "stage1st" -> rows().startsWith(UniversalRecord_.platformId, "stage1st_comment_${number}_", CASE_SENSITIVE).records()
             "nga" -> rows().contains(UniversalRecord_.extraMetadata, number, CASE_SENSITIVE).records() +
                 rows().equal(UniversalRecord_.parentId, topicId, CASE_SENSITIVE).records()
@@ -92,8 +112,15 @@ internal class DiscussionQueries(private val box: Box<UniversalRecord>, private 
         }
     }
 
-    fun comments(parents: Set<String>): List<DetailRecord> = parents.chunked(200).flatMap { ids ->
-        scoped().equal(UniversalRecord_.recordType, "comment", CASE_SENSITIVE)
-            .`in`(UniversalRecord_.parentId, ids.toTypedArray(), CASE_SENSITIVE).records()
+    fun comments(parents: Set<String>): List<DetailRecord> {
+        val ids = if (platform == "twitter") parents.flatMapTo(linkedSetOf()) {
+            RecordIdentity.of(platform, it).storageIds() + it
+        } else parents
+        val rows = ids.chunked(200).flatMap { batch ->
+            val q = scoped()
+            if (platform != "twitter") q.equal(UniversalRecord_.recordType, "comment", CASE_SENSITIVE)
+            q.`in`(UniversalRecord_.parentId, batch.toTypedArray(), CASE_SENSITIVE).records()
+        }
+        return if (platform == "twitter") refreshStatuses(rows) else rows
     }
 }

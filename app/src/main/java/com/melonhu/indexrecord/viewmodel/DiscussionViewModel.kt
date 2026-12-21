@@ -44,7 +44,8 @@ private data class RemoteDirectory(
     val page: DiscussionPage? = null,
     val busy: Boolean = false,
     val notice: String? = null,
-    val retry: Boolean = false
+    val retry: Boolean = false,
+    val retryPrevious: Boolean = false
 )
 
 /** Keep per-entry filters, pages and navigation state alive when a child detail covers this list. */
@@ -119,25 +120,28 @@ internal class DiscussionViewModel(
     fun setFilter(value: DiscussionFilter) { filter.value = value }
     fun retryLocal() = reads.retry()
 
-    fun requestPage(debounce: Boolean = false) {
+    fun requestPage(debounce: Boolean = false, previous: Boolean = false) {
         val current = remote.value
         if (current.busy || current.filter != filter.value || !config.isConfigured || !config.detailFallbackEnabled) return
         if (!config.remoteSearchEnabled && current.filter.query.isNotBlank()) {
             remote.value = current.copy(notice = "未开启 NAS 远程检索，仅筛选本机内容")
             return
         }
-        val page = current.page?.nextPage ?: 0
+        val before = previous || (current.retry && current.retryPrevious)
+        val page = if (before) current.page?.previousPage ?: return else current.page?.nextPage ?: 0
+        val locate = current.page == null && current.filter.view == DiscussionView.MEMBERS &&
+            (seed.platform == "bilibili" || seed.platform == "twitter")
         val cfg = config
         remote.value = current.copy(busy = true, notice = null, retry = false)
         request = viewModelScope.launch {
             if (debounce) delay(300)
             val result = try {
                 val fallbackTopic = local.value.first?.overview?.topicId ?: seed.topicId()
-                val fetched = repository.fetchPage(cfg, seed.identity, current.filter, page, fallbackTopic)
+                val fetched = repository.fetchPage(cfg, seed.identity, current.filter, page, fallbackTopic, locate)
                 ensureActive()
                 when {
                     fetched == null -> current.copy(notice = "NAS 尚未收录这条记录", retry = true)
-                    else -> RemoteDirectory(current.filter, appendDiscussionPage(current.page, fetched))
+                    else -> RemoteDirectory(current.filter, appendDiscussionPage(current.page, fetched, before))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -147,7 +151,9 @@ internal class DiscussionViewModel(
                 current.copy(notice = "NAS 目录暂时不可用，已保留加载的记录", retry = true)
             }
             ensureActive()
-            if (sameSource(cfg, NasSettings.current()) && filter.value == current.filter) remote.value = result
+            if (sameSource(cfg, NasSettings.current()) && filter.value == current.filter) {
+                remote.value = result.copy(retryPrevious = before && result.retry)
+            }
         }
     }
 

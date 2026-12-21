@@ -94,6 +94,9 @@ internal fun assembleLocalDiscussion(
     membersOf: (String) -> List<DetailRecord>,
     commentsOf: (Set<String>) -> List<DetailRecord>
 ): LocalDiscussion {
+    if (seed.platform == "twitter" || seed.platform == "bilibili") {
+        return assembleSocialDiscussion(seed, lookup, membersOf, commentsOf)
+    }
     val fetched = hashMapOf<String, DetailRecord?>()
     val find: (String) -> DetailRecord? = { id ->
         if (!fetched.containsKey(id)) fetched[id] = lookup(id)?.takeIf {
@@ -146,38 +149,13 @@ internal fun assembleLocalDiscussion(
         }
     }
 
-    val children = known.values.filter { it.recordType == "comment" }.groupBy { it.replyTarget()?.contentId }
+    val replies = DiscussionReplies(known.mapValues { (_, row) ->
+        row.takeIf { it.recordType == "comment" }?.replyTarget()?.contentId
+    })
     val references = known.mapValues { it.value.discussionReferences() }
     val backlinks = references.flatMap { (source, ids) -> ids.map { it to source } }
         .groupBy({ it.first }, { it.second })
 
-    fun descendants(id: String): List<DetailRecord> {
-        val seen = linkedSetOf(id)
-        val queue = java.util.ArrayDeque<String>().apply { addLast(id) }
-        val result = arrayListOf<DetailRecord>()
-        while (queue.isNotEmpty()) {
-            for (child in children[queue.removeFirst()].orEmpty()) {
-                if (seen.add(child.platformId)) {
-                    queue.addLast(child.platformId)
-                    result.add(child)
-                }
-            }
-        }
-        return result
-    }
-
-    // Accumulate reply counts bottom-up in one pass. Cyclic residue is left unknown.
-    val remaining = known.keys.associateWithTo(HashMap()) { children[it].orEmpty().size }
-    val leaves = java.util.ArrayDeque(remaining.filterValues { it == 0 }.keys)
-    val counts = HashMap<String, Int>()
-    while (leaves.isNotEmpty()) {
-        val child = leaves.removeFirst()
-        val parent = known[child]?.takeIf { it.recordType == "comment" }?.replyTarget()?.contentId ?: continue
-        val pending = remaining[parent] ?: continue
-        counts[parent] = (counts[parent] ?: 0) + (counts[child] ?: 0) + 1
-        remaining[parent] = pending - 1
-        if (pending == 1) leaves.addLast(parent)
-    }
     val nodes = HashMap<String, DiscussionNode>()
     fun node(item: DetailRecord): DiscussionNode = nodes.getOrPut(item.platformId) {
         val id = item.platformId
@@ -186,7 +164,7 @@ internal fun assembleLocalDiscussion(
             authorId = item.authorId, excerpt = item.bodyPlainText().take(220),
             published = item.publishTime, captured = item.captureTime, floor = item.floorNumber(),
             votes = item.discussionVotes(),
-            replies = if (remaining[id] == 0) counts[id] ?: 0 else null,
+            replies = replies.count(id),
             references = immutableList(references[id].orEmpty()), backlinks = backlinks[id].orEmpty().size
         )
     }
@@ -210,10 +188,46 @@ internal fun assembleLocalDiscussion(
             items = immutableList(entries), partial = trace.incomplete, total = entries.size,
             tags = immutableList(question?.topics.orEmpty().map { it.name })
         ),
-        replies = descendants(current.platformId).map(::node),
+        replies = replies.descendants(current.platformId).mapNotNull { known[it]?.let(::node) },
         references = references[current.platformId].orEmpty().map { id ->
             known[id]?.let(::node) ?: DiscussionNode(id, RelatedTargetState.MISSING)
         },
         backlinks = backlinks[current.platformId].orEmpty().mapNotNull { known[it]?.let(::node) }
     )
+}
+
+/** Accumulate reply counts once per directory. Cyclic residue stays unknown. */
+internal class DiscussionReplies(parents: Map<String, String?>) {
+    private val children = parents.keys.groupBy { parents[it] }
+    private val remaining = parents.keys.associateWithTo(HashMap()) { children[it].orEmpty().size }
+    private val counts = HashMap<String, Int>()
+
+    init {
+        val leaves = java.util.ArrayDeque(remaining.filterValues { it == 0 }.keys)
+        while (leaves.isNotEmpty()) {
+            val child = leaves.removeFirst()
+            val parent = parents[child] ?: continue
+            val pending = remaining[parent] ?: continue
+            counts[parent] = (counts[parent] ?: 0) + (counts[child] ?: 0) + 1
+            remaining[parent] = pending - 1
+            if (pending == 1) leaves.addLast(parent)
+        }
+    }
+
+    fun count(id: String): Int? = if (remaining[id] == 0) counts[id] ?: 0 else null
+
+    fun descendants(id: String): List<String> {
+        val seen = linkedSetOf(id)
+        val queue = java.util.ArrayDeque<String>().apply { addLast(id) }
+        val result = arrayListOf<String>()
+        while (queue.isNotEmpty()) {
+            for (child in children[queue.removeFirst()].orEmpty()) {
+                if (seen.add(child)) {
+                    queue.addLast(child)
+                    result.add(child)
+                }
+            }
+        }
+        return result
+    }
 }
