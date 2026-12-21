@@ -116,5 +116,6 @@ internal fun RecordDetailHeader(
             color = if (state.canShareAsAnswer) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary
         )
     }
+    S1AttachmentRow(record)
     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 }

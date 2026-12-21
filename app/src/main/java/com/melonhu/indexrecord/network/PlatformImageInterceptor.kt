@@ -18,7 +18,8 @@ object PlatformImageInterceptor : Interceptor {
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        return com.melonhu.indexrecord.nas.NasImageProxyInterceptor.intercept(chain, ::rewrite)
+        val response = com.melonhu.indexrecord.nas.NasImageProxyInterceptor.intercept(chain, ::rewrite)
+        return com.melonhu.indexrecord.nas.NasMediaRelayManager.offerS1Image(chain.request().url.toString(), response)
     }
 
     internal fun rewrite(request: Request): Request {

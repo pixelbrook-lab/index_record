@@ -144,6 +144,15 @@ internal object NasMediaRelayManager {
         scheduleDrain(debounceMs = 200L)
     }
 
+    fun offerS1Image(raw: String, response: okhttp3.Response): okhttp3.Response {
+        val context = appContext ?: return response
+        if (!raw.contains("/forum/") || S1Images.key(raw) == null) return response
+        val cfg = NasSettings.current()
+        if (!cfg.mediaRelayEnabled || !cfg.isConfigured || !NasSearchAccess.allowed(cfg)) return response
+        val archive = NasSearchAccess.header(cfg) ?: return response
+        return runCatching { S1Images.onImage(context, archive, raw, response) }.getOrDefault(response)
+    }
+
     fun stagingDir(context: Context): File {
         val dir = File(context.cacheDir, STAGING_DIR_NAME)
         if (!dir.exists()) dir.mkdirs()
@@ -207,7 +216,8 @@ internal object NasMediaRelayManager {
         token: String,
         url: String,
         hostApp: String,
-        contentType: String
+        contentType: String,
+        expectedArchive: String? = null
     ): Boolean {
         val ctx = context.applicationContext ?: context
         if (appContext == null) {
@@ -221,7 +231,8 @@ internal object NasMediaRelayManager {
         val cleanUrl = url.trim()
 
         val cfg = NasSettings.current()
-        if (!cfg.isConfigured || !cfg.mediaRelayEnabled || !isValidHttpUrl(cleanUrl)) {
+        if (!cfg.isConfigured || !cfg.mediaRelayEnabled || !isValidHttpUrl(cleanUrl) ||
+            (expectedArchive != null && expectedArchive != NasSearchAccess.header(cfg))) {
             binFile.delete()
             metaFile.delete()
             return false
@@ -241,14 +252,17 @@ internal object NasMediaRelayManager {
         }
 
         return try {
-            metaFile.writeText(
+            val work = File(dir, "$token.meta.part")
+            work.writeText(
                 buildString {
                     append(cleanUrl).append('\n')
-                    append(contentType.trim()).append('\n')
-                    append(hostApp.trim())
+                    append(contentType.lineSequence().first().trim()).append('\n')
+                    append(hostApp.lineSequence().first().trim())
+                    if (expectedArchive != null) append('\n').append(expectedArchive)
                 },
                 Charsets.UTF_8
             )
+            check(work.renameTo(metaFile))
             enforceStagingQuota(dir)
             _stats.value = _stats.value.copy(pendingCount = listStagedItems(dir).size)
             scheduleDrain()
@@ -296,7 +310,7 @@ internal object NasMediaRelayManager {
                 isWifiProvider = { isWifiConnected(ctx) },
                 checkExists = { cfg, urls -> NasSyncManager.apiClient.checkMediaExists(cfg, urls) },
                 uploadItem = { cfg, item ->
-                    NasSyncManager.apiClient.uploadRelayedMedia(cfg, item.url, item.binFile, item.contentType)
+                    NasSyncManager.apiClient.uploadRelayedMedia(cfg, item.url, item.binFile, item.contentType, item.archive)
                 },
                 onNetworkError = { NasSyncManager.resolver.invalidateCache() }
             )
@@ -347,7 +361,8 @@ internal object NasMediaRelayManager {
                 return
             }
 
-            val batch = listStagedItems(dir).take(MAX_BATCH_SIZE)
+            val target = NasSearchAccess.header(latestCfg)
+            val batch = listStagedItems(dir).filter { it.archive == null || it.archive == target }.take(MAX_BATCH_SIZE)
             if (batch.isEmpty()) {
                 _stats.value = _stats.value.copy(pendingCount = 0)
                 return
@@ -378,7 +393,8 @@ internal object NasMediaRelayManager {
 
             for (item in batch) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (archiveEpoch.get() != epoch) return
+                if (archiveEpoch.get() != epoch ||
+                    (item.archive != null && item.archive != NasSearchAccess.header(latestCfg))) return
                 if (configProvider() != latestCfg || (latestCfg.mediaRelayWifiOnly && !isWifiProvider())) break
                 if (item.url in existingSet || isUrlRecentlyHandled(item.url)) {
                     markUrlHandled(item.url)
@@ -453,7 +469,8 @@ internal object NasMediaRelayManager {
         val url: String,
         val contentType: String,
         val hostApp: String,
-        val lastModified: Long
+        val lastModified: Long,
+        val archive: String? = null
     )
 
     internal fun listStagedItems(dir: File): List<StagedMediaItem> {
@@ -476,7 +493,8 @@ internal object NasMediaRelayManager {
             }
             val ct = lines?.getOrNull(1)?.trim().orEmpty().ifBlank { "application/octet-stream" }
             val host = lines?.getOrNull(2)?.trim().orEmpty()
-            items.add(StagedMediaItem(token, bin, meta, url, ct, host, bin.lastModified()))
+            val archive = lines?.getOrNull(3)?.trim()?.takeIf { it.isNotEmpty() }
+            items.add(StagedMediaItem(token, bin, meta, url, ct, host, bin.lastModified(), archive))
         }
         items.sortBy { it.lastModified }
         return items
@@ -526,7 +544,7 @@ internal object NasMediaRelayManager {
     private fun isValidHttpUrl(url: String): Boolean =
         url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
 
-    private fun isWifiConnected(context: Context): Boolean {
+    internal fun isWifiConnected(context: Context): Boolean {
         return runCatching {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false

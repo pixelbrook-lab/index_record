@@ -43,4 +43,7 @@
     <string name="ux_s1_bad">Check the image size and format</string>
     <string name="ux_share_retrying">Loading missing images</string>
     <string name="ux_share_check">Review before sharing</string>
+    <string name="ux_enable_relay">Enable image relay in NAS settings to add a photo</string>
+    <string name="ux_refresh">Refresh</string>
+    <string name="ux_confirm_image">Check that this photo matches. The original file, including existing metadata, will be queued for this archive.</string>
 </resources>

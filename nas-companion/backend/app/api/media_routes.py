@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
@@ -103,7 +104,7 @@ async def media_proxy(
     placeholders = ",".join("?" for _ in candidates)
     existing = container.archive_db.read(
         lambda conn: conn.execute(
-            f"SELECT id, sha256, status FROM media_map WHERE url IN ({placeholders}) ORDER BY CASE WHEN status='DONE' THEN 0 ELSE 1 END, id ASC LIMIT 1",
+            f"SELECT id, sha256, status, last_error FROM media_map WHERE url IN ({placeholders}) ORDER BY CASE WHEN status='DONE' THEN 0 ELSE 1 END, id ASC LIMIT 1",
             tuple(candidates),
         ).fetchone()
     )
@@ -118,6 +119,12 @@ async def media_proxy(
                 headers={"Cache-Control": "private, max-age=86400"},
             )
 
+    # The forum denied an earlier attempt. Rendering the same floor should
+    # not cause another origin request. A phone upload or explicit retry can repair it.
+    if (not force_retry and existing is not None and existing["status"] == "GONE"
+            and "403" in str(existing["last_error"])
+            and urlsplit(clean_url).hostname in {"img.stage1st.com", "img.saraba1st.com"}):
+        raise HTTPException(404, "源站拒绝访问，可从手机或缺图修复页补入原图")
     media_id = int(existing["id"]) if existing is not None else None
     result = await container.worker_manager.media_worker.fetch_and_archive_url(
         url.strip(),

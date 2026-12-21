@@ -43,4 +43,7 @@
     <string name="ux_s1_bad">請檢查圖片尺寸和格式</string>
     <string name="ux_share_retrying">正在補齊圖片</string>
     <string name="ux_share_check">檢查分享內容</string>
+    <string name="ux_enable_relay">在 NAS 設定開啟原圖直傳以補圖</string>
+    <string name="ux_refresh">重新整理</string>
+    <string name="ux_confirm_image">請確認圖片相符，原始檔案可能包含拍攝資訊，會依設定上載至目前資料庫。</string>
 </resources>

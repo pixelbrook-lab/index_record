@@ -592,9 +592,13 @@ internal class NasApiClient(
         config: NasConfigSnapshot,
         imageUrl: String,
         file: File,
-        contentType: String
+        contentType: String,
+        expectedArchive: String? = null
     ): NasMediaUploadResult {
         val mark = binding?.requireWrite(config)
+        if (expectedArchive != null && mark?.id != expectedArchive) {
+            throw NasArchiveHoldException("已切换资料库，保留原库待传文件")
+        }
         val endpoint = resolver.resolve(config)
             ?: throw IOException("NAS 地址不可用")
         val encodedUrl = URLEncoder.encode(imageUrl, "UTF-8")

@@ -43,4 +43,7 @@
     <string name="ux_s1_bad">图片未保存，请检查尺寸和文件格式</string>
     <string name="ux_share_retrying">正在补齐配图</string>
     <string name="ux_share_check">检查分享内容</string>
+    <string name="ux_enable_relay">在 NAS 设置中开启原图直传后可手动补图</string>
+    <string name="ux_refresh">刷新</string>
+    <string name="ux_confirm_image">确认这就是对应的配图。原文件会按直传设置发往当前资料库，可能含有拍摄元数据。</string>
 </resources>
