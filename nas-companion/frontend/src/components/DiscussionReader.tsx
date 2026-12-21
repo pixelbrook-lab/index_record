@@ -11,6 +11,7 @@ import {
   type DiscussionView,
   type OpenDiscussion,
 } from '../api/discussion';
+import { PositionTools } from './ReadingTools';
 import type { RecordItem } from '../api/client';
 import { copyTextToClipboard, formatTime, platformDisplayName, typeDisplayName } from '../utils/format';
 import { Notice, Pages } from './LibraryReader';
@@ -67,6 +68,7 @@ export function DiscussionEntry({
 }
 
 type Place = {
+  sinceMillis?: number;
   selected: string;
   anchor: string;
   view: DiscussionView;
@@ -133,6 +135,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
   const list = useRead<DiscussionPage>(
     discussionPath(platform, anchor, {
       size: 30,
+      sinceMillis: current.sinceMillis,
       view,
       page,
       sort,
@@ -320,6 +323,12 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
           </div>
         )}
       </div>
+      {topic && <PositionTools
+        key={platform + ':' + topic.platformId} platform={platform} topicId={topic.platformId}
+        target={target} reading={article && !!record} since={current.sinceMillis}
+        jump={(key) => move(place(key, 'members', true))}
+        filter={(sinceMillis) => move({...place(selected, 'all'), page:0, sinceMillis, sort:'capture_desc'})}
+      />}
       <div className="discussion-switch" role="group" aria-label="切换目录或正文">
         <button className="lib-tab" aria-pressed={!article} onClick={() => showPanel(false)}>
           目录

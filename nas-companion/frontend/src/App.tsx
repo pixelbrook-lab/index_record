@@ -136,7 +136,7 @@ export const App: React.FC = () => {
     setMobileShowDetail(false);setFocusReading(false);setLibraryTab(tab);
     seed(media);setLightboxOpen(false);
     setActiveView(['calendar','versions','pictures','stats'].includes(tab)?'time':
-                  ['folders','links'].includes(tab)?'shelf':'manage');
+                  ['reading','folders','links'].includes(tab)?'shelf':'manage');
   }
   const [focusReading, setFocusReading] = useState(false);
 
@@ -706,7 +706,7 @@ export const App: React.FC = () => {
         selectedTag={selectedTag}
         summary={summary}
         tags={tags}
-        onLibrary={key=>showTab(key==='time'?'calendar':key==='shelf'?'folders':'storage')}
+        onLibrary={key=>showTab(key==='time'?'calendar':key==='shelf'?'reading':'storage')}
         onSelectStreamAll={() => {
           preservedJumpRecordIdRef.current = null;
           clearSearch();
@@ -1383,7 +1383,7 @@ export const App: React.FC = () => {
       )}
 
       {['time','shelf','manage'].includes(activeView)&&
-        <LibraryDesk tab={libraryTab} change={showTab} platforms={summary?.platforms.map(p=>p.platform)||[]}
+        <LibraryDesk open={showDiscussion} tab={libraryTab} change={showTab} platforms={summary?.platforms.map(p=>p.platform)||[]}
           similar={pictureSeed} onSimilar={id=>showTab('pictures',id)} read={read}
           search={query=>executeSearch(query)} menu={()=>setMobileMenuOpen(true)}/>}
       {reader&&<LibraryReader r={reader} close={()=>read(null)} open={jumpToRecord} onDiscussion={showDiscussion}/>}

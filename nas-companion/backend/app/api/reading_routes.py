@@ -72,7 +72,7 @@ def _position(c, platform, topic):
 def get_progress(platform: Platform, topicId: Key, guard: Guard, services: Services, response: Response):
     response.headers["Cache-Control"] = "no-store"
     topic = _canonical_identity_id(platform, topicId)
-    return {"ok": True, "progress": services.archive_db.read(lambda c: _mark(_position(c, platform, topic)))}
+    return {"ok": True, **services.archive_db.identity(guard), "progress": services.archive_db.read(lambda c: _mark(_position(c, platform, topic)))}
 
 
 @router.put("/progress")
@@ -157,7 +157,7 @@ def get_collection(platform: Platform, platformId: Key, guard: Guard, services: 
         row = _record(c, platform, platformId)
         return _summary(c, row) if row else None
 
-    return {"ok": True, "item": services.archive_db.read(load)}
+    return {"ok": True, **services.archive_db.identity(guard), "item": services.archive_db.read(load)}
 
 
 @router.put("/collection")

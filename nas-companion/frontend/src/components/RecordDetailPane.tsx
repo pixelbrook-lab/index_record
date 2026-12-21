@@ -14,6 +14,7 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import { LaterToggle, AnswerStatus } from './ReadingTools';
 import { api, type MediaItem, type RecordDetailResponse, type RecordItem } from '../api/client';
 import {
   copyTextToClipboard,
@@ -388,6 +389,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
               {typeDisplayName(detail.record.platform, detail.record.recordType)}
             </span>
           )}
+          {detail && <AnswerStatus record={detail.record}/>}
           {markCount > 0 && (
             <button
               type="button"
@@ -442,6 +444,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
               <Star size={13} fill={detail.record.isStarred ? 'currentColor' : 'none'} />
               {detail.record.isStarred ? '已星标' : '星标'}
             </button>
+            <LaterToggle key={detail.record.id} record={detail.record}/>
             <button type="button" className="pill-btn" onClick={handleCopyMarkdown} title="复制纯净 Markdown">
               {copiedMd ? <Check size={13} /> : <Copy size={13} />}
               {copiedMd ? '已复制' : 'Markdown'}

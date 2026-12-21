@@ -1,3 +1,5 @@
+import {ReadingShelf} from './ReadingTools';
+import type {OpenDiscussion} from '../api/discussion';
 import React,{useEffect,useRef,useState} from 'react';
 import {Archive,BookMarked,CalendarDays,ChartColumn,ChevronRight,FolderPlus,History,Images,Link2,Menu,ScanSearch,ShieldCheck,Trash2,UploadCloud} from 'lucide-react';
 import type {ActiveSearchQuery} from './CommandSearchModal';
@@ -13,13 +15,13 @@ type Folder={id:number;name:string;filters:ActiveSearchQuery};
 type Link=Source & {url:string;host:string;category:string;preview:string};
 const groups:[Tab,string,typeof Menu][][]=[
   [['calendar','收录日历',CalendarDays],['versions','历史版本',History],['pictures','以图搜图',Images],['stats','收录统计',ChartColumn]],
-  [['folders','智能文件夹',BookMarked],['links','资源链接',Link2]],
+  [['reading','阅读与收藏',History],['folders','智能文件夹',BookMarked],['links','资源链接',Link2]],
   [['storage','空间分析',ChartColumn],['media','缺图修复',ScanSearch],['backup','备份与校验',ShieldCheck]]
 ];
 const titles=['时光机','资料库','数据管理'];
 const tip:Record<Tab,string>={
   calendar:'按日期回到当时的收录现场',versions:'找回后来被改写的段落',pictures:'从已有图片或本地文件追溯出处',
-  folders:'保存检索条件，打开时自动纳入新内容',links:'从正文和回复中提取的外部链接',stats:'按平台和时段观察收录情况',
+  reading:'接着上次打开的回答或楼层阅读，整理手机和网页的收藏',folders:'保存检索条件，打开时自动纳入新内容',links:'从正文和回复中提取的外部链接',stats:'按平台和时段观察收录情况',
   media:'按来源查看下载异常，选择重试或手动补图',storage:'查看原图和索引占用，不会删除文件',backup:'独立备份、恢复演练与文件校验'
 };
 
@@ -140,10 +142,11 @@ function Pictures({id,onRecord,onSimilar}:{id?:number;onRecord:(id:number)=>void
 }
 
 interface Props{
+  open:OpenDiscussion;
   tab:Tab;change:(t:Tab)=>void;platforms:string[];similar? :number;
   onSimilar:(id:number)=>void;read:(r:Reader)=>void;search:(q:ActiveSearchQuery)=>void;menu:()=>void;
 }
-export function LibraryDesk({tab,change,platforms,similar,onSimilar,read,search,menu}:Props){
+export function LibraryDesk({open,tab,change,platforms,similar,onSimilar,read,search,menu}:Props){
   const section=groups.findIndex(g=>g.some(([k])=>k===tab));
   const [query,input]=useState(''),[q,commit]=useState(''),[platform,filter]=useState(''),[changed,select]=useState(false);
   const [pulse,refresh]=useState(0);
@@ -181,6 +184,7 @@ export function LibraryDesk({tab,change,platforms,similar,onSimilar,read,search,
         {tab==='versions'&&<VersionList key={q+platform+changed} q={q} changed={changed} platform={platform} onOpen={read}/>}
         {tab==='stats'&&<CollectionStats onRecord={record}/>}
         {tab==='pictures'&&<Pictures id={similar} onSimilar={onSimilar} onRecord={record}/>}
+        {tab==='reading'&&<ReadingShelf open={open} onRecord={record}/>}
         {tab==='folders'&&<Folders search={search}/>}
         {tab==='links'&&<ResourceLinks key={q+platform} q={q} platform={platform} onRecord={record}/>}
         {tab==='storage'&&<StorageBoard onSimilar={onSimilar} onRecord={record}/>}

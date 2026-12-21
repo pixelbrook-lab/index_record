@@ -33,7 +33,7 @@ export type Picture={sha:string;mediaId:number;width:number;height:number;kind:'
 export type ThreadRow=RecordItem & {parentRecordId:number|null;depth:number};
 export type Thread=Page<ThreadRow> & {root:ThreadRow;partial:boolean;target:number;targetIndex:number;ancestors:ThreadRow[];page:number};
 export type Reader={type:'thread'|'versions'|'export'|'article';id:number;terms?:string[]};
-export type Tab='calendar'|'versions'|'pictures'|'folders'|'links'|'stats'|'storage'|'media'|'backup';
+export type Tab='calendar'|'versions'|'pictures'|'reading'|'folders'|'links'|'stats'|'storage'|'media'|'backup';
 export type Action='backup'|'inspect'|'verify'|'recover'|'fingerprints';
 export type Job={action:Action;state:'running'|'done'|'failed'|'cancelled';phase:string;done:number;total:number;start:number;
   result?:{directory?:string;checked?:number;indexed?:number;skipped?:number;id?:string;written?:number}};

@@ -66,6 +66,7 @@ export function discussionPath(
     locate?: string;
     floor?: string;
     renderTarget?: boolean;
+    sinceMillis?: number;
   } = {},
 ) {
   const search = new URLSearchParams({ platform, platformId, brief: 'true' });
