@@ -3,6 +3,7 @@ package com.melonhu.indexrecord.ui.home
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -18,11 +19,15 @@ import com.melonhu.indexrecord.viewmodel.HomeViewModel
 @Composable
 internal fun HomeTopBar(
     filter: HomeViewModel.HomeFilter,
+    onReadingLibrary: () -> Unit,
     onOpenFilter: () -> Unit
 ) {
     MainTopAppBar(
         title = stringResource(R.string.app_name),
         actions = {
+            IconButton(onClick = onReadingLibrary) {
+                Icon(Icons.Outlined.Bookmarks, contentDescription = "继续阅读、离线和收藏")
+            }
             IconButton(onClick = onOpenFilter) {
                 val hasFilter = filter.isActive
                 BadgedBox(

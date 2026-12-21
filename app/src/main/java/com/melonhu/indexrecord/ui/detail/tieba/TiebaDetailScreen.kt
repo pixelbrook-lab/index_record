@@ -139,6 +139,7 @@ fun TiebaDetailScreen(
         }
     ) { padding ->
         DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+            com.melonhu.indexrecord.ui.reading.RecordVisit(current, thread, data.loadState == DetailLoadState.Ready)
             LazyColumn(
                 state = activeListState,
                 modifier = Modifier.fillMaxSize(),
@@ -172,6 +173,9 @@ fun TiebaDetailScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(vertical = 12.dp)
                         )
+                        if (data.loadState == DetailLoadState.Ready) {
+                            com.melonhu.indexrecord.ui.reading.ReadingToolbar(current)
+                        }
                         discussion(current)
                         if (!isThread && thread == null) {
                             TiebaLocalNotice("主帖尚未记录，暂时无法回主帖。")

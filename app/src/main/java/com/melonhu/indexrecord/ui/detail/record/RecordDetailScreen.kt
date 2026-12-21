@@ -41,6 +41,9 @@ import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.presentation.replySectionPresentation
 import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
+import com.melonhu.indexrecord.ui.reading.RecordVisit
+import com.melonhu.indexrecord.ui.reading.ReadingToolbar
+import com.melonhu.indexrecord.viewmodel.DetailLoadState
 import androidx.compose.runtime.collectAsState
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.ui.components.recordTypeLabel
@@ -108,6 +111,8 @@ fun RecordDetailScreen(
         }
     ) { padding ->
         DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+            RecordVisit(detailRecord, data.snapshot.rootRecord ?: data.snapshot.related?.record,
+                data.loadState == DetailLoadState.Ready)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -120,6 +125,7 @@ fun RecordDetailScreen(
                     }
                     RecordDetailHeader(detailRecord, onImageClick = onImageClick,
                         onOpenQuestion = questionClick?.let { open -> { open(detailRecord) } })
+                    if (data.loadState == DetailLoadState.Ready) ReadingToolbar(detailRecord)
                 }
                 if (detailRecord.platform != "zhihu" || data.snapshot.rootRecord?.recordType !in setOf("article", "pin")) {
                     item(key = "discussion-nav") { discussion(detailRecord) }

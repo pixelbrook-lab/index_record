@@ -23,6 +23,7 @@ import com.melonhu.indexrecord.logic.export.ExportRecord
 import com.melonhu.indexrecord.logic.export.ExportSnapshot
 import com.melonhu.indexrecord.logic.toExportRecord
 import com.melonhu.indexrecord.logic.toExportSnapshot
+import com.melonhu.indexrecord.reading.ReadingLibrary
 import com.melonhu.indexrecord.search.SearchRuntime
 import io.objectbox.Box
 import io.objectbox.BoxStore
@@ -241,7 +242,10 @@ internal object NasSyncManager {
         registerNetworkCallback(ctx)
         val power = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (NasSettings.current().syncChargingOnly) catchup.request()
+                if (NasSettings.current().syncChargingOnly) {
+                    ReadingLibrary.onConnected()
+                    catchup.request()
+                }
             }
         }
         val filter = IntentFilter(Intent.ACTION_POWER_CONNECTED)
@@ -312,6 +316,7 @@ internal object NasSyncManager {
         resolver.invalidateCache()
         if (!networkAvailable) return
         probeArchiveAsync(networkChanged = true)
+        ReadingLibrary.onConnected()
         catchup.request()
     }
 
@@ -485,6 +490,7 @@ internal object NasSyncManager {
                 online = false, lastCheckedAt = 0L, probeError = null) }
         } else _dashboardState.update { it.copy(lastCheckedAt = 0L, probeError = null) }
         probeArchiveAsync()
+        ReadingLibrary.onConnected()
         scope.launch {
             appContext?.let { NasSyncJobs.request(it, NasSyncJobs.PERIODIC) }
             val ledger = stateStore
@@ -697,7 +703,7 @@ internal object NasSyncManager {
     fun triggerFullCatchupSyncAsync() {
         _syncStatus.value = _syncStatus.value.copy(lastError = null)
         scope.launch {
-            syncAllPending(forceBypassConditions = true)
+            if (syncAllPending(forceBypassConditions = true).isSuccess) ReadingLibrary.uploadManually()
         }
     }
 
@@ -1017,10 +1023,15 @@ internal object NasSyncManager {
         val safeDays = retentionDays.coerceIn(1, 365)
         val cutoff = nowMillis - safeDays * 86_400_000L
         val records = ArrayList<PruneCandidate>()
+        val pinned = try {
+            ReadingLibrary.protectedIds()
+        } catch (_: Exception) {
+            return@withLock NasPruneResult(0, "无法读取离线保留清单，已保留本地数据")
+        }
         val survivors = HashSet<RecordIdentity>()
         val recordBox = store.boxFor(UniversalRecord::class.java)
         streamBoxPagesById(recordBox, UniversalRecord_.id, { it.id }) { r ->
-            if (r.captureTime in 1 until cutoff && cursor.isRecordSynced(r)) {
+            if (r.identity !in pinned && r.captureTime in 1 until cutoff && cursor.isRecordSynced(r)) {
                 records.add(PruneCandidate(r.id, r.platform, r.platformId, r.captureTime,
                     NasArchiveIntegrity.recordDigest(r), NasSyncCursorState.computeRecordSignature(r)))
             } else {
@@ -1028,8 +1039,8 @@ internal object NasSyncManager {
             }
         }
         if (records.isEmpty()) return@withLock NasPruneResult(0, "没有满足保留期且已确认入库的冷记录")
-        val evicted = records.mapTo(HashSet()) { RecordIdentity.of(it.platform, it.platformId) }
-        evicted.removeAll(survivors)
+        val candidates = records.mapTo(HashSet()) { RecordIdentity.of(it.platform, it.platformId) }
+        val evicted = candidates - survivors
         val snapshots = ArrayList<PruneSnapshot>()
         val snapshotBox = store.boxFor(RecordSnapshot::class.java)
         streamBoxPagesById(snapshotBox, RecordSnapshot_.id, { it.id }) { s ->
@@ -1062,7 +1073,11 @@ internal object NasSyncManager {
                     val hashes = apiClient.fetchContentDigests(cfg, snapshotKeys = batch.map { it.key })
                     NasArchiveIntegrity.requireMatch(batch.map { it.digest }, hashes, "快照")
                 }
-                NasArchiveIntegrity.deleteVerified(store, records, snapshots, ::mayDelete)
+                ReadingLibrary.whileUnpinned(candidates) {
+                    NasArchiveIntegrity.deleteVerified(store, records, snapshots) {
+                        mayDelete() && !ReadingLibrary.hasPendingPin(candidates)
+                    }
+                }
             },
             onLocalRecordsRemoved = onLocalRecordsRemoved,
             deleteLocalSnapshots = { snapshots.map { it.key } },
@@ -1214,7 +1229,7 @@ internal object NasSyncManager {
         return NasPruneResult(candidates.size, null)
     }
 
-    private fun canAutoSync(cfg: NasConfigSnapshot): Boolean {
+    internal fun canAutoSync(cfg: NasConfigSnapshot): Boolean {
         val ctx = appContext ?: return false
         val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
         return cfg.isConfigured && cfg.autoSyncEnabled && cm.activeNetwork != null && checkSyncConditions(cfg)

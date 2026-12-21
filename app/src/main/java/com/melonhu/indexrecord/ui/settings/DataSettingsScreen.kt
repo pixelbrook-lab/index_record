@@ -339,7 +339,7 @@ internal fun DataSettingsScreen(
             },
             text = {
                 Text(
-                    text = if (summary != null) {
+                    text = (if (summary != null) {
                         stringResource(
                             R.string.data_clear_confirm_message,
                             summary.recordCount,
@@ -347,7 +347,7 @@ internal fun DataSettingsScreen(
                         )
                     } else {
                         stringResource(R.string.data_clear_confirm_message_generic)
-                    },
+                    }) + "\n\n阅读进度和单独保留的离线副本不在清理范围内。可在首页的阅读页取消离线保留。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },

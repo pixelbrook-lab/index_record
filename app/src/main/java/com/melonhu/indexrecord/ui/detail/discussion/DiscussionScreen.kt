@@ -127,7 +127,10 @@ internal fun DiscussionShortcuts(
         ?.page?.items.orEmpty().filter { it.canOpen }
     val position = available.indexOfFirst { it.id == record.platformId }
     val open = if (fromDirectory != null && position >= 0) rememberOpener(fromDirectory) {
-        if (navigation.entries.lastOrNull() === entry) navigation.push(it)
+        if (navigation.entries.lastOrNull() === entry) {
+            navigation.push(it)
+            navigation.entries.lastOrNull()?.readingTopic = directory?.page?.topicId
+        }
     } else null
     fun show(view: DiscussionView) = navigation.pushDiscussion(record.toEntity(), view)
 
@@ -175,6 +178,7 @@ internal fun DiscussionScreen(
     val state by model.state.collectAsState()
     val retrying by model.isRetrying.collectAsState()
     val page = state.page
+    androidx.compose.runtime.SideEffect { entry.readingTopic = page.topicId }
     val topic = page.topic?.record
     val isMembers = state.filter.view == DiscussionView.MEMBERS
     val selected = if (zhihu) page.branch?.id else seed.platformId
@@ -216,6 +220,7 @@ internal fun DiscussionScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                         )
+                        com.melonhu.indexrecord.ui.reading.ReadingProgressRow(seed, state, model, onOpen)
                         when {
                             page.topicId == null && !state.remoteBusy -> Note("暂时无法确定所属主题，只展示可追溯的讨论。")
                             page.topic == null && page.topicId != null -> Note(if (zhihu) "问题原页未收录，按已有回答整理" else "主帖未收录，按已有楼层整理")

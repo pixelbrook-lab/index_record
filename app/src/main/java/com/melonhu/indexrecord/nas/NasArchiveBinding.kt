@@ -92,6 +92,10 @@ internal class NasArchiveBinding(
     val state = _state.asStateFlow()
     val revision get() = serial
 
+    /** Local bookshelf partition only. Never use the saved id to authorize a request. */
+    @Synchronized
+    fun offlineId(): String? = current().identity?.id
+
     @Synchronized
     fun invalidate() {
         checked = null

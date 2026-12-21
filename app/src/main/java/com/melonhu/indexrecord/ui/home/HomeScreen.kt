@@ -1,6 +1,9 @@
 package com.melonhu.indexrecord.ui.home
 
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.melonhu.indexrecord.ui.reading.ReadingLibraryScreen
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -28,14 +31,18 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
     val navigation: DetailNavigationViewModel = viewModel(key = "home_detail_nav")
     val homeListState = rememberLazyListState()
     var showFilterSheet by remember { mutableStateOf(false) }
+    var reading by rememberSaveable { mutableStateOf(false) }
 
     DetailOverlayHost(navigation = navigation) {
-        PullToRefreshListScreen(
+        BackHandler(enabled = reading && navigation.entries.isEmpty()) { reading = false }
+        if (reading) ReadingLibraryScreen({ reading = false }, navigation::push)
+        else PullToRefreshListScreen(
             records = records,
             recordsLoaded = isInitialLoaded,
             filter = filter,
             onRefresh = { viewModel.refreshData() },
             onOpenFilter = { showFilterSheet = true },
+            onReadingLibrary = { reading = true },
             listState = homeListState,
             rawPendingCount = rawPendingCount,
             syncProgress = syncProgress,
