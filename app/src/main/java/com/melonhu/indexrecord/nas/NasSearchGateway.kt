@@ -32,7 +32,7 @@ internal enum class SearchIssue {
 }
 
 internal fun searchIssue(error: Throwable): SearchIssue = when (error) {
-    is SearchHttpFailure -> when (error.code) {
+    is NasHttpFailure -> when (error.code) {
         409 -> SearchIssue.LIBRARY_CHANGED
         401, 403 -> SearchIssue.PAIRING
         408, 504 -> SearchIssue.TIMEOUT

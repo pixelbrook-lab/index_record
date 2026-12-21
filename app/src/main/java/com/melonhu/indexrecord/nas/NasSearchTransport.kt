@@ -12,8 +12,6 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 
-internal class SearchHttpFailure(val code: Int) : IOException("NAS HTTP $code")
-
 /** The endpoint probe is shared with uploads. Do not let an obsolete query join a blocking probe
  * or a large response decoder. The HTTP call itself belongs to this coroutine, not the resolver. */
 internal suspend fun <T> OkHttpClient.searchRequest(
@@ -26,7 +24,7 @@ internal suspend fun <T> OkHttpClient.searchRequest(
     val floor = NasSearchAccess.minimum(config)
     fun checkAccess() {
         if (!NasSearchAccess.allowed(config) ||
-            archive != NasSearchAccess.header(config)?.takeIf { it.isNotBlank() }) throw SearchHttpFailure(409)
+            archive != NasSearchAccess.header(config)?.takeIf { it.isNotBlank() }) throw NasHttpFailure(409)
     }
     Dispatchers.IO.dispatch(continuation.context) {
         try {
@@ -58,14 +56,14 @@ internal suspend fun <T> OkHttpClient.searchRequest(
                             if (!continuation.isActive) return
                             if (!it.isSuccessful) {
                                 if (it.code == 409 && archive == NasSearchAccess.header(config)) NasSearchAccess.conflict(config)
-                                throw SearchHttpFailure(it.code)
+                                throw NasHttpFailure(it.code)
                             }
                             val obj = JsonParser.parseReader(it.body?.charStream() ?: throw IOException("空响应")).asJsonObject
                             if (!continuation.isActive) return
                             val returned = obj.get("archiveId")?.takeIf { item -> item.isJsonPrimitive }?.asString
                             if (archive != null && !returned.isNullOrBlank() && archive != returned) {
                                 if (archive == NasSearchAccess.header(config)) NasSearchAccess.conflict(config)
-                                throw SearchHttpFailure(409)
+                                throw NasHttpFailure(409)
                             }
                             checkAccess()
                             decode(obj)

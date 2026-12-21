@@ -48,7 +48,37 @@ internal data class NasPairingPayload(
     val lanBaseUrl: String,
     val wanBaseUrl: String,
     val bearerToken: String
+) {
+    fun applyTo(current: NasConfigSnapshot) = current.copy(
+        enabled = true,
+        lanBaseUrl = lanBaseUrl.ifBlank { current.lanBaseUrl },
+        wanBaseUrl = wanBaseUrl.ifBlank { current.wanBaseUrl },
+        bearerToken = bearerToken.ifBlank { current.bearerToken }
+    )
+}
+
+/** Only effects that require explicit work. Search and reading already observe the settings flow. */
+internal data class NasConfigChanges(
+    val connection: Boolean,
+    val sync: Boolean,
+    val media: Boolean,
+    val startPruning: Boolean
 )
+
+internal fun NasConfigSnapshot.sameRelayConfig(other: NasConfigSnapshot) =
+    sameArchiveConfig(other) && mediaRelayEnabled == other.mediaRelayEnabled &&
+        mediaRelayWifiOnly == other.mediaRelayWifiOnly
+
+internal fun NasConfigSnapshot.changesTo(next: NasConfigSnapshot): NasConfigChanges {
+    val connection = !sameArchiveConfig(next)
+    return NasConfigChanges(
+        connection = connection,
+        sync = connection || autoSyncEnabled != next.autoSyncEnabled ||
+            syncWifiOnly != next.syncWifiOnly || syncChargingOnly != next.syncChargingOnly,
+        media = !sameRelayConfig(next),
+        startPruning = !autoPruneEnabled && next.autoPruneEnabled
+    )
+}
 
 /**
  * Isolated preferences store for NAS companion settings so RecordSettings remains untouched on upstream merges.
@@ -107,9 +137,10 @@ object NasSettings {
 
     internal fun current(): NasConfigSnapshot = _config.value
 
-    internal fun update(transform: (NasConfigSnapshot) -> NasConfigSnapshot) {
+    internal fun update(transform: (NasConfigSnapshot) -> NasConfigSnapshot): NasConfigChanges =
         synchronized(lock) {
-            val next = transform(_config.value).let { cfg ->
+            val previous = _config.value
+            val next = transform(previous).let { cfg ->
                 cfg.copy(
                     lanBaseUrl = normalizeBaseUrl(cfg.lanBaseUrl),
                     wanBaseUrl = normalizeBaseUrl(cfg.wanBaseUrl),
@@ -117,6 +148,8 @@ object NasSettings {
                     pruneRetentionDays = cfg.pruneRetentionDays.coerceIn(7, 365)
                 )
             }
+            val changes = previous.changesTo(next)
+            if (previous == next) return@synchronized changes
             _config.value = next
             prefs?.edit()
                 ?.putBoolean(KEY_ENABLED, next.enabled)
@@ -135,19 +168,8 @@ object NasSettings {
                 ?.putBoolean(KEY_AUTO_PRUNE, next.autoPruneEnabled)
                 ?.putLong(KEY_LAST_AUTO_PRUNE_AT, next.lastAutoPruneAt)
                 ?.apply()
+            changes
         }
-    }
-
-    internal fun applyPairing(payload: NasPairingPayload) {
-        update { cur ->
-            cur.copy(
-                enabled = true,
-                lanBaseUrl = payload.lanBaseUrl.ifBlank { cur.lanBaseUrl },
-                wanBaseUrl = payload.wanBaseUrl.ifBlank { cur.wanBaseUrl },
-                bearerToken = payload.bearerToken.ifBlank { cur.bearerToken }
-            )
-        }
-    }
 
     internal fun normalizeBaseUrl(raw: String): String =
         raw.trim().trimEnd('/')

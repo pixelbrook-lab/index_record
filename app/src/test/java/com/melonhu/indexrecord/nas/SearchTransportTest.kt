@@ -142,10 +142,10 @@ class SearchTransportTest {
             val api = NasApiClient(searchClient = client)
             assertEquals(setOf("bilibili:video"),api.searchFacets(config).types)
             val error = runCatching { api.searchDetailed(config,"example",filter,20) }.exceptionOrNull()
-            assertEquals(409, (error as? SearchHttpFailure)?.code)
+            assertEquals(409, (error as? NasHttpFailure)?.code)
             NasSearchAccess.allowed = { false }
             val blocked = runCatching { api.searchFacets(config) }.exceptionOrNull()
-            assertEquals(409,(blocked as? SearchHttpFailure)?.code)
+            assertEquals(409,(blocked as? NasHttpFailure)?.code)
             assertEquals(listOf("/api/v1/search/facets","/api/v1/platforms","/api/v1/search"), calls.toList())
             assertEquals(List(3) { expected to "Bearer fixture" }, headers.toList())
         } finally {

@@ -199,7 +199,7 @@ internal class NasApiClient(
             .header("Authorization", "Bearer " + config.bearerToken).build()
         searchClient.newCall(request).execute().use { resp ->
             if (resp.code != 404 && resp.code != 405) {
-                if (!resp.isSuccessful) throw IOException("核对资料库失败 (HTTP " + resp.code + ")")
+                if (!resp.isSuccessful) throw NasHttpFailure(resp.code, "核对资料库失败 (HTTP ${resp.code})")
                 val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
                 return NasArchiveIdentity.parse(obj) ?: throw IOException("无法确认资料库身份")
             }
@@ -234,7 +234,7 @@ internal class NasApiClient(
         syncClient.newCall(req).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException("NAS 鉴权或连接失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+                throw NasHttpFailure(resp.code, "NAS 鉴权或连接失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
             val obj = JsonParser.parseString(bodyStr).asJsonObject
             val sources = obj.getAsJsonArray("searchSources")
@@ -272,7 +272,7 @@ internal class NasApiClient(
         searchClient.newCall(req).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException("获取容器状态失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+                throw NasHttpFailure(resp.code, "获取容器状态失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
             val latency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started).coerceAtLeast(1L)
             return parseSyncStatusResponse(bodyStr, endpoint.route, endpoint.baseUrl, latency)
@@ -291,7 +291,7 @@ internal class NasApiClient(
         searchClient.newCall(req).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException("重试失败队列受阻 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+                throw NasHttpFailure(resp.code, "重试失败队列受阻 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
             val obj = JsonParser.parseString(bodyStr).asJsonObject
             val retried = obj.getAsJsonObject("retried") ?: JsonObject()
@@ -326,7 +326,7 @@ internal class NasApiClient(
             val bodyStr = resp.body?.string().orEmpty()
             checkBoundary(config, resp.code)
             if (!resp.isSuccessful) {
-                throw IOException("NAS 同步推送失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+                throw NasHttpFailure(resp.code, "NAS 同步推送失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
             val answer = parsePushResponse(bodyStr)
             if (expected != null) binding?.acceptPush(config, expected, answer.archive)
@@ -389,7 +389,7 @@ internal class NasApiClient(
             .build()
         syncClient.newCall(req).execute().use { resp ->
             checkBoundary(config, resp.code)
-            if (!resp.isSuccessful) throw IOException("NAS 内容核验失败 (HTTP ${resp.code})")
+            if (!resp.isSuccessful) throw NasHttpFailure(resp.code, "NAS 内容核验失败 (HTTP ${resp.code})")
             val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
             check(obj.boolOrDefault("ok", false) && obj.intOrDefault("version", 0) == 1)
             return obj.getAsJsonArray("digests").map { item ->
@@ -423,7 +423,7 @@ internal class NasApiClient(
         searchClient.newCall(req).execute().use { resp ->
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException("NAS 抽样核验失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+                throw NasHttpFailure(resp.code, "NAS 抽样核验失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
             val obj = JsonParser.parseString(bodyStr).asJsonObject
             return NasVerifyResponse(
@@ -440,7 +440,7 @@ internal class NasApiClient(
         )
         return try {
             get("search/facets")
-        } catch (e: SearchHttpFailure) {
+        } catch (e: NasHttpFailure) {
             if (e.code != 404 && e.code != 405) throw e
             get("platforms")
         }
@@ -557,7 +557,7 @@ internal class NasApiClient(
             if (expected != null && binding?.requireRead(config)?.id != expected.id)
                 throw NasArchiveHoldException("资料库已变更")
             if (response.code == 404) return null
-            if (!response.isSuccessful) throw IOException("讨论目录返回 HTTP ${response.code}")
+            if (!response.isSuccessful) throw NasHttpFailure(response.code, "讨论目录返回 HTTP ${response.code}")
             parseDiscussionPage(response.body?.string().orEmpty(), target, page, locate)
         }
     }
@@ -582,7 +582,7 @@ internal class NasApiClient(
             checkBoundary(config, resp.code)
             val bodyStr = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw IOException("NAS 媒体去重预检失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+                throw NasHttpFailure(resp.code, "NAS 媒体去重预检失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
             }
             val obj = JsonParser.parseString(bodyStr).asJsonObject
             return obj.stringList("existing").toSet()
@@ -633,7 +633,7 @@ internal class NasApiClient(
                     error = "HTTP ${resp.code}: ${extractError(bodyStr)}"
                 )
             }
-            throw IOException("NAS 旁路传图失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
+            throw NasHttpFailure(resp.code, "NAS 旁路传图失败 (HTTP ${resp.code}): ${extractError(bodyStr)}")
         }
     }
 

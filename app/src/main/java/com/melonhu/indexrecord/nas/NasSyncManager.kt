@@ -21,8 +21,6 @@ import com.melonhu.indexrecord.logic.RecordStorageEvents
 import com.melonhu.indexrecord.logic.RecordStorageObserver
 import com.melonhu.indexrecord.logic.export.ExportRecord
 import com.melonhu.indexrecord.logic.export.ExportSnapshot
-import com.melonhu.indexrecord.logic.toExportRecord
-import com.melonhu.indexrecord.logic.toExportSnapshot
 import com.melonhu.indexrecord.reading.ReadingLibrary
 import com.melonhu.indexrecord.search.SearchRuntime
 import io.objectbox.Box
@@ -91,7 +89,6 @@ internal object NasSyncManager {
     private const val SYNC_STREAM_PAGE_SIZE = 150L
     private const val PUSH_BATCH_SIZE = 150
     private const val PUSH_BATCH_MAX_BYTES = 3 * 1024 * 1024
-    private const val CURSOR_FLUSH_INTERVAL = 1800
     private const val MAX_BATCH_RETRIES = 5
     private const val INCREMENTAL_BATCH_RETRIES = 2
     private const val INCREMENTAL_DEBOUNCE_MS = 1_500L
@@ -347,11 +344,7 @@ internal object NasSyncManager {
             } catch (e: Exception) {
                 // Keep local reads available. Do not label a cold start without connectivity as a library switch.
                 if (!cfg.sameArchiveConfig(NasSettings.current())) return@launch
-                val issue = when {
-                    listOf(401,403).any { e.message.orEmpty().contains("HTTP $it") } -> SearchIssue.PAIRING
-                    listOf(429,502,503).any { e.message.orEmpty().contains("HTTP $it") } -> SearchIssue.BUSY
-                    else -> searchIssue(e)
-                }
+                val issue = searchIssue(e)
                 val prior = lastProbeIssue
                 lastProbeIssue = issue
                 if (prior != issue && !archives.binding.allowsRead(cfg)) NasSearchAccess.invalidate()
@@ -478,7 +471,15 @@ internal object NasSyncManager {
         }
     }
 
-    fun onConfigChanged() {
+    /** A scheduling preference must not evict a usable endpoint or the detail cache. */
+    fun applySettings(changes: NasConfigChanges) {
+        if (changes.connection) onConnectionChanged()
+        if (changes.sync) onSyncPolicyChanged()
+        if (changes.media) NasMediaRelayManager.onConfigChanged(updatePeriodic = !changes.sync)
+        if (changes.startPruning) maybeTriggerWeeklyAutoPruneAsync()
+    }
+
+    private fun onConnectionChanged() {
         resolver.invalidateCache()
         NasDetailFallback.clearCache()
         val cfg = NasSettings.current()
@@ -490,6 +491,9 @@ internal object NasSyncManager {
                 online = false, lastCheckedAt = 0L, probeError = null) }
         } else _dashboardState.update { it.copy(lastCheckedAt = 0L, probeError = null) }
         probeArchiveAsync()
+    }
+
+    private fun onSyncPolicyChanged() {
         ReadingLibrary.onConnected()
         scope.launch {
             appContext?.let { NasSyncJobs.request(it, NasSyncJobs.PERIODIC) }
@@ -505,31 +509,6 @@ internal object NasSyncManager {
     fun refreshDashboardStatusAsync(force: Boolean = false) {
         scope.launch {
             refreshDashboardStatus(force = force)
-        }
-    }
-
-    internal fun computeLocalSyncCounts(
-        localRecords: Sequence<UniversalRecord>,
-        cursor: NasSyncCursorState
-    ): Pair<Long, Long> {
-        var total = 0L
-        var pending = 0L
-        for (rec in localRecords) {
-            total += 1L
-            if (cursor.needsSync(rec)) {
-                pending += 1L
-            }
-        }
-        return total to pending
-    }
-
-    internal fun countPendingSnapshots(store: BoxStore, cursor: NasSyncCursorState): Long {
-        val q = store.boxFor(RecordSnapshot::class.java).query().build()
-        return try {
-            q.property(RecordSnapshot_.key).findStrings().orEmpty()
-                .count { it !in cursor.ackedSnapshotKeys }.toLong()
-        } finally {
-            q.close()
         }
     }
 
@@ -815,69 +794,6 @@ internal object NasSyncManager {
             if (error == null) maybeTriggerWeeklyAutoPruneAsync()
         }
         result
-    }
-
-    internal suspend fun reconcileStore(
-        store: BoxStore,
-        ledger: NasSyncStateStore,
-        onProgress: (String, NasSyncCursorState) -> Unit = { _, _ -> },
-        push: suspend (List<ExportRecord>, List<ExportSnapshot>) -> NasPushResponse
-    ): String {
-        if (ledger.outbox != null) return NasOutboxSync(store, ledger).sync(true, onProgress, push)
-        val initial = ledger.load()
-        check(!ledger.corruptProtected) { "同步账本损坏，已暂停自动上传，请先恢复账本" }
-        val receipt = NasSyncReceipt(ledger)
-        val records = store.boxFor(UniversalRecord::class.java)
-        val snapshots = store.boxFor(RecordSnapshot::class.java)
-        val total = records.count() + snapshots.count()
-        var scanned = 0L
-        var inserted = 0
-        var merged = 0
-        var newSnapshots = 0
-        val batch = ArrayList<ExportRecord>(PUSH_BATCH_SIZE)
-        val snapBatch = ArrayList<ExportSnapshot>(PUSH_BATCH_SIZE)
-        var bytes = 0L
-        suspend fun flush() {
-            if (batch.isEmpty() && snapBatch.isEmpty()) return
-            val response = push(batch, snapBatch)
-            val updated = receipt.accept(batch, snapBatch, response, CURSOR_FLUSH_INTERVAL)
-            inserted += response.recordsInserted
-            merged += response.recordsMerged
-            newSnapshots += response.snapshotsInserted
-            onProgress("已扫描 $scanned/$total，已确认 ${receipt.recordsAcked} 条记录、${receipt.snapshotsAcked} 份快照", updated)
-            batch.clear()
-            snapBatch.clear()
-            bytes = 0L
-        }
-        try {
-            streamBoxPagesById(records, UniversalRecord_.id, { it.id }) { rec ->
-                scanned++
-                if (initial.needsSync(rec)) {
-                    val item = rec.toExportRecord()
-                    val size = estimateRecordBytes(item)
-                    if (bytes + size > PUSH_BATCH_MAX_BYTES || batch.size >= PUSH_BATCH_SIZE) flush()
-                    batch.add(item)
-                    bytes += size
-                }
-            }
-            flush()
-            streamBoxPagesById(snapshots, RecordSnapshot_.id, { it.id }) { snap ->
-                scanned++
-                if (snap.key !in initial.ackedSnapshotKeys) {
-                    val item = snap.toExportSnapshot()
-                    val size = estimateSnapshotBytes(item)
-                    if (bytes + size > PUSH_BATCH_MAX_BYTES || snapBatch.size >= PUSH_BATCH_SIZE) flush()
-                    snapBatch.add(item)
-                    bytes += size
-                }
-            }
-            flush()
-            receipt.requireComplete()
-        } finally {
-            ledger.flush()
-        }
-        if (receipt.recordsAcked == 0 && receipt.snapshotsAcked == 0) return "未发现待传记录或快照"
-        return "同步完成：新增 $inserted、合并 $merged、快照 $newSnapshots"
     }
 
     internal fun estimateRecordBytes(r: ExportRecord): Long =
@@ -1237,8 +1153,7 @@ internal object NasSyncManager {
 
     private fun checkRun(cfg: NasConfigSnapshot, manual: Boolean) {
         val current = NasSettings.current()
-        if (!current.isConfigured || current.lanBaseUrl != cfg.lanBaseUrl ||
-            current.wanBaseUrl != cfg.wanBaseUrl || current.bearerToken != cfg.bearerToken ||
+        if (!current.isConfigured || !current.sameArchiveConfig(cfg) ||
             (!manual && !canAutoSync(current))) throw NasSyncPaused()
     }
 

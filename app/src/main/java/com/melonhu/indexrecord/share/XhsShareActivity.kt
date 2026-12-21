@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,7 +21,6 @@ import androidx.lifecycle.lifecycleScope
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.XiaohongshuNote
 import kotlinx.coroutines.*
-import java.io.File
 
 class XhsShareActivity : ComponentActivity() {
     private val files by lazy { XhsFiles(applicationContext) }
@@ -35,30 +33,12 @@ class XhsShareActivity : ComponentActivity() {
     private var editor by mutableStateOf(false)
     private var busy by mutableStateOf(false)
     private var generation: Job? = null
-    private var saving: File? = null
-
-    private val save = registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
-        val file = saving
-        saving = null
-        if (uri == null || file == null) {
-            busy = false
-            return@registerForActivityResult
-        }
-        lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    checkNotNull(contentResolver.openOutputStream(uri)).use { dest ->
-                        file.inputStream().use { source -> check(source.copyTo(dest) == file.length()) }
-                    }
-                }
-                toast("网页已保存")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                toast("保存失败，请换一个目录重试")
-            } finally {
-                busy = false
-            }
+    private val saveHtml = registerHtmlSave({ busy = it }) { outcome ->
+        when (outcome) {
+            HtmlSaveResult.SAVED -> toast("网页已保存")
+            HtmlSaveResult.WRITE_FAILED -> toast("保存失败，请换一个目录重试")
+            HtmlSaveResult.PICKER_FAILED -> toast("无法打开文件选择器")
+            HtmlSaveResult.MISSING_SOURCE -> Unit
         }
     }
 
@@ -168,19 +148,7 @@ class XhsShareActivity : ComponentActivity() {
             PreviewHeader(
                 title = "小茵 · 图文预览", source = "小红书", size = ready?.file?.length(),
                 enabled = shareable && !busy, onBack = ::finish, onTemporary = { publish(false) },
-                onSave = {
-                    if (ready != null) {
-                        saving = ready.file
-                        busy = true
-                        try {
-                            save.launch(ready.file.name)
-                        } catch (_: Exception) {
-                            busy = false
-                            saving = null
-                            toast("无法打开文件选择器")
-                        }
-                    }
-                }
+                onSave = { if (ready != null && !busy) saveHtml(ready.file) }
             )
             if (ready == null) {
                 Column(

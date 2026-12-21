@@ -47,7 +47,7 @@ internal object NasArchivedPictures {
         verify()
         return client.newCall(req).execute().use { resp->
             if(resp.code==409) NasSearchAccess.conflict(cfg)
-            if(!resp.isSuccessful)throw IOException("图片请求未完成 ("+resp.code+")")
+            if(!resp.isSuccessful)throw NasHttpFailure(resp.code, "图片请求未完成 ("+resp.code+")")
             verify()
             handle(resp).also { verify() }
         }

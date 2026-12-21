@@ -4,7 +4,7 @@ import android.content.Context
 import com.google.gson.JsonObject
 import com.melonhu.indexrecord.nas.NasReadingTransport
 import com.melonhu.indexrecord.nas.NasSettings
-import com.melonhu.indexrecord.nas.SearchHttpFailure
+import com.melonhu.indexrecord.nas.NasHttpFailure
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -89,7 +89,7 @@ internal object CollectionLibrary {
                             ack.getAsJsonObject("item")
                         }, changed=::changed)
                     if(!done)waiting=true
-                } catch(e:SearchHttpFailure){
+                } catch(e:NasHttpFailure){
                     if(e.code!=404)throw e
                     // May precede a pending article upload. Keep it and continue with other records.
                     waiting=true
@@ -141,7 +141,7 @@ internal object CollectionLibrary {
             val obj=fetch(key)?:return@attempt true
             val remote=CollectionEntry.parse(target.archive,obj)
             check(remote.key==key)
-            if(db.item(key)!=remote){db.reconcile(remote);changed()}
+            if(db.reconcile(remote))changed()
             true
         }==true
     }
@@ -168,8 +168,7 @@ internal object CollectionLibrary {
                 page++
             }while(rows.size<expected)
             check(rows.size==expected && ReadingLibrary.access.value==target)
-            db.reconcileAll(target.archive,rows,started)
-            changed()
+            if(db.reconcileAll(target.archive,rows,started))changed()
             true
         }
         onConnected()

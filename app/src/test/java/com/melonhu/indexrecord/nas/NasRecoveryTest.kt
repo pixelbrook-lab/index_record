@@ -24,58 +24,92 @@ class NasRecoveryTest {
     private fun snap(i: Int) = RecordSnapshot(platform = "zhihu", identityId = "r$i", key = "snap$i",
         captureTime = 1000L + i, recordJson = """{"index":$i}""")
 
+    private fun queue() = NasOutbox(File(temp.root, "nas_sync_outbox.sqlite"))
+
     @Test fun restartAfterPartialAckSendsOnlyMissingItemsIncludingSnapshotOnly() = runBlocking {
         val file = File(temp.root, "cursor.json")
         MyObjectBox.builder().directory(temp.newFolder()).build().use { store ->
             store.boxFor(UniversalRecord::class.java).put((1..2_005).map(::rec))
             store.boxFor(RecordSnapshot::class.java).put((1..203).map(::snap))
             var sent = 0
-            val error = runCatching {
-                NasSyncManager.reconcileStore(store, NasSyncStateStore(file)) { r, s ->
-                    sent += r.size + s.size
-                    assertTrue(r.size + s.size <= 150)
-                    NasPushResponse(0, 0, 0,
-                        r.filterNot { it.platformId == "r2" }.map { "zhihu:" + it.platformId },
-                        s.filterNot { it.key == "snap201" }.map { it.key }, 1000L,
-                        recordsRejected = r.indices.filter { r[it].platformId == "r2" })
+            queue().use { pending ->
+                val sync = NasOutboxSync(store, NasSyncStateStore(file, pending))
+                val error = runCatching {
+                    sync.sync { r, s ->
+                        sent += r.size + s.size
+                        assertTrue(r.size + s.size <= 150)
+                        NasPushResponse(0, 0, 0,
+                            r.filterNot { it.platformId == "r2" }.map { "zhihu:" + it.platformId },
+                            s.filterNot { it.key == "snap201" }.map { it.key }, 1000L,
+                            recordsRejected = r.indices.filter { r[it].platformId == "r2" })
+                    }
+                }.exceptionOrNull()
+                assertTrue(error is NasPartialSyncException)
+                assertEquals(2208, sent)
+            }
+            // Reopen both SQLite and the checkpoint just as the app does after a restart.
+            queue().use { pending ->
+                val ledger = NasSyncStateStore(file, pending)
+                assertEquals(2004, ledger.load().ackedRecords.size)
+                assertEquals(202, ledger.load().ackedSnapshotKeys.size)
+                assertEquals(1L, pending.status().pendingRecords)
+                assertEquals(1L, pending.status().pendingSnapshots)
+                val retry = mutableListOf<String>()
+                NasOutboxSync(store, ledger).sync { r, s ->
+                    retry.addAll(r.map { it.platformId } + s.map { it.key })
+                    NasPushResponse(0, 0, 0, r.map { "zhihu:" + it.platformId }, s.map { it.key }, 2000L)
                 }
-            }.exceptionOrNull()
-            assertTrue(error is NasPartialSyncException)
-            assertEquals(2208, sent)
-            val ledger = NasSyncStateStore(file)
-            assertEquals(2004, ledger.load().ackedRecords.size)
-            assertEquals(1L, NasSyncManager.countPendingSnapshots(store, ledger.load()))
-            val retry = mutableListOf<String>()
-            NasSyncManager.reconcileStore(store, ledger) { r, s ->
-                retry.addAll(r.map { it.platformId } + s.map { it.key })
-                NasPushResponse(0, 0, 0, r.map { "zhihu:" + it.platformId }, s.map { it.key }, 2000L)
+                assertEquals(listOf("r2", "snap201"), retry)
             }
-            assertEquals(listOf("r2", "snap201"), retry)
-            NasSyncManager.reconcileStore(store, NasSyncStateStore(file)) { _, _ -> error("unexpected retry") }
-            assertEquals(0L, NasSyncManager.countPendingSnapshots(store, ledger.load()))
-            store.boxFor(RecordSnapshot::class.java).put(snap(204))
-            NasSyncManager.reconcileStore(store, ledger) { r, s ->
-                assertTrue(r.isEmpty())
-                assertEquals(listOf("snap204"), s.map { it.key })
-                NasPushResponse(0, 0, 1, emptyList(), listOf("snap204"), 2000L)
+            queue().use { pending ->
+                val sync = NasOutboxSync(store, NasSyncStateStore(file, pending))
+                sync.sync { _, _ -> error("unexpected retry") }
+                assertEquals(0L, pending.latestSeq())
+                store.boxFor(RecordSnapshot::class.java).put(snap(204))
+                sync.sync { r, s ->
+                    assertTrue(r.isEmpty())
+                    assertEquals(listOf("snap204"), s.map { it.key })
+                    NasPushResponse(0, 0, 1, emptyList(), listOf("snap204"), 2000L)
+                }
             }
-            assertTrue("snap204" in NasSyncStateStore(file).load().ackedSnapshotKeys)
+            queue().use { pending ->
+                assertTrue("snap204" in NasSyncStateStore(file, pending).load().ackedSnapshotKeys)
+                assertEquals(0L, pending.latestSeq())
+            }
         }
     }
 
     @Test fun interruptedBatchPersistsOnlyExplicitAcks() = runBlocking {
         val file = File(temp.root, "cursor.json")
         MyObjectBox.builder().directory(temp.newFolder()).build().use { store ->
-            store.boxFor(UniversalRecord::class.java).put((1..175).map(::rec))
-            var batch = 0
-            val r = runCatching {
-                NasSyncManager.reconcileStore(store, NasSyncStateStore(file)) { rows, _ ->
-                    if (++batch == 2) throw NasSyncPaused()
-                    NasPushResponse(0, 0, 0, rows.map { "zhihu:" + it.platformId }, emptyList(), 0L)
+            val expected = (1..175).map(::rec)
+            store.boxFor(UniversalRecord::class.java).put(expected)
+            val confirmed = mutableSetOf<String>()
+            queue().use { pending ->
+                val sync = NasOutboxSync(store, NasSyncStateStore(file, pending))
+                val result = runCatching {
+                    sync.sync { rows, _ ->
+                        if (confirmed.isNotEmpty()) throw NasSyncPaused()
+                        rows.mapTo(confirmed) { "zhihu:" + it.platformId }
+                        NasPushResponse(0, 0, 0, confirmed.toList(), emptyList(), 0L)
+                    }
                 }
+                assertTrue(result.exceptionOrNull() is NasSyncPaused)
+                assertTrue(confirmed.size in 1 until expected.size)
             }
-            assertTrue(r.exceptionOrNull() is NasSyncPaused)
-            assertEquals(150, NasSyncStateStore(file).load().ackedRecords.size)
+            queue().use { pending ->
+                val ledger = NasSyncStateStore(file, pending)
+                assertEquals(confirmed, ledger.load().ackedRecords.keys)
+                assertEquals((175 - confirmed.size).toLong(), pending.status().pendingRecords)
+                val resumed = mutableListOf<String>()
+                NasOutboxSync(store, ledger).sync { rows, _ ->
+                    val keys = rows.map { "zhihu:" + it.platformId }
+                    resumed.addAll(keys)
+                    NasPushResponse(0, 0, 0, keys, emptyList(), 0L)
+                }
+                assertEquals(expected.map { "zhihu:" + it.platformId }.filterNot { it in confirmed }, resumed)
+                assertEquals(0L, pending.latestSeq())
+            }
         }
     }
 

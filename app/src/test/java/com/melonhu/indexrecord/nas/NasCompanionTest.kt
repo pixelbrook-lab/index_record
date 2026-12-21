@@ -975,7 +975,7 @@ class NasCompanionTest {
         val ok = HybridSearchOutput("结果", listOf("结果"), emptyList(), false)
         val failed = NasSearchGateway.searchWithProviders(
             "结果", SearchFilter(), 20, cfg,
-            remoteSearch = { _, _, _ -> throw SearchHttpFailure(503) },
+            remoteSearch = { _, _, _ -> throw NasHttpFailure(503) },
             localSearch = { _, _, _ -> ok }
         ).last()
         assertEquals(SearchIssue.BUSY, failed.issue)
@@ -1236,7 +1236,7 @@ class NasCompanionTest {
     }
 
     @Test
-    fun pendingLocalCountAfterPruningIsAccurateRegardlessOfRemoteCount() {
+    fun pendingLocalCountAfterPruningIsAccurateRegardlessOfRemoteCount() = kotlinx.coroutines.runBlocking {
         val r1 = UniversalRecord(id = 1L, platform = "zhihu", platformId = "a", content = "unchanged", captureTime = 1000L)
         val r2 = UniversalRecord(id = 2L, platform = "zhihu", platformId = "b", content = "edited", captureTime = 1000L)
         val r3 = UniversalRecord(id = 3L, platform = "zhihu", platformId = "c", content = "brand new", captureTime = 2000L)
@@ -1247,10 +1247,20 @@ class NasCompanionTest {
                 "zhihu:b" to NasSyncCursorState.computeRecordSignature(r2.copy(content = "old"))
             )
         )
-        val (total, pending) = NasSyncManager.computeLocalSyncCounts(sequenceOf(r1, r2, r3), cursor)
-        assertEquals(3L, total)
-        // r2 (content changed even though captureTime <= syncedAt) + r3 (never acked) = 2 pending
-        assertEquals(2L, pending)
+        com.melonhu.indexrecord.data.model.MyObjectBox.builder().directory(tempFolder.newFolder()).build().use { store ->
+            val rows = store.boxFor(UniversalRecord::class.java)
+            rows.put(listOf(r1, r2, r3).map { it.copy(id = 0) })
+            NasOutbox(tempFolder.root.resolve("outbox.sqlite")).use { queue ->
+                val ledger = NasSyncStateStore(tempFolder.root.resolve("sync.json"), queue)
+                ledger.replaceVerified(cursor)
+                NasOutboxSync(store, ledger).discover(full = true)
+                assertEquals(3L, rows.count())
+                // Content changed without a change of capture time, plus one new record.
+                assertEquals(2L, queue.status().pendingRecords)
+                val pending = queue.page(NasOutbox.RECORD, 0, queue.latestSeq(), 10)
+                assertEquals(listOf("b", "c"), pending.map { rows.get(it.rowId).platformId })
+            }
+        }
     }
 
     @Test

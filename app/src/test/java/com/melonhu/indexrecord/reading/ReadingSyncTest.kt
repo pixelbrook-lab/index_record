@@ -4,7 +4,7 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
-import com.melonhu.indexrecord.nas.SearchHttpFailure
+import com.melonhu.indexrecord.nas.NasHttpFailure
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Rule
@@ -123,7 +123,7 @@ class ReadingSyncTest {
             var time = 5000L
             val sync = ReadingSync(db, {}, { time }) { _, _, _, _, payload ->
                 count++
-                if (count == 1) throw SearchHttpFailure(404)
+                if (count == 1) throw NasHttpFailure(404)
                 success(payload)
             }
             repeat(5) {
@@ -145,7 +145,7 @@ class ReadingSyncTest {
             repeat(21) { db.merge(mark(it + 1, 100 + it), local = true) }
             var count = 0
             val sync = ReadingSync(db, {}) { _, _, _, _, payload ->
-                if (++count == 1) throw SearchHttpFailure(422)
+                if (++count == 1) throw NasHttpFailure(422)
                 success(payload)
             }
             assertTrue(sync.flush(cfg, "one"))

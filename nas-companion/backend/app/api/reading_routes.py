@@ -1,7 +1,6 @@
 """Reading state is independent of capture timestamps and the synchronization ledger."""
 from __future__ import annotations
 
-import json
 import time
 from typing import Annotated, Literal
 
@@ -138,12 +137,14 @@ class Edit(BaseModel):
     tags: list[Annotated[str, StringConstraints(max_length=32)]] | None = Field(None, max_length=32)
 
 
-def _summary(c, row):
+def _summary(c, row, stored_roles=None):
+    if stored_roles is None:
+        stored_roles = roles(c, row["platform"], row["platform_id"])
     return {
         "platform": row["platform"], "platformId": _canonical_identity_id(row["platform"], row["platform_id"]),
         "id": row["id"], "title": row["title"][:180], "excerpt": row["snippet"], "author": row["author_name"],
         "captureTime": row["capture_time"],
-        **flags(roles(c, row["platform"], row["platform_id"])),
+        **flags(stored_roles),
     }
 
 
@@ -181,6 +182,47 @@ def put_collection(body: Edit, guard: Guard, services: Services):
     return {"ok": True, "item": item}
 
 
+_CANDIDATES = {
+    "starred": "SELECT id FROM records WHERE is_starred=1",
+    "later": "SELECT record_id AS id FROM reading_marks WHERE later=1",
+    "tagged": "SELECT id FROM records WHERE tags_json!='[]'",
+}
+
+
+def _collection_items(c, keys):
+    # Only expand roles for this page. Join on the pair, never on two
+    # independent IN lists, since storage keys need not be globally unique.
+    aliases = [
+        (slot, platform, storage)
+        for slot, (platform, identity) in enumerate(keys)
+        for storage in _aliases(platform, identity)
+    ]
+    if not aliases:
+        return []
+    # At most 80 identities x 3 roles x 3 parameters, below SQLite's old 999 limit.
+    values = ",".join("(?,?,?)" for _ in aliases)
+    grouped = [[] for _ in keys]
+    for row in c.execute(
+        f"""WITH wanted(slot,platform,storage) AS (VALUES {values})
+            SELECT w.slot,r.id,r.platform,r.platform_id,r.title,r.author_name,r.is_primary,
+                   substr(r.plain_text,1,130) AS snippet,r.capture_time,r.is_starred,r.tags_json,
+                   coalesce(m.later,0) AS later,coalesce(m.later_at,0) AS later_at,
+                   coalesce(m.starred_at,0) AS starred_at,coalesce(m.tags_at,0) AS tags_at
+            FROM wanted w JOIN records r ON r.platform=w.platform AND r.platform_id=w.storage
+            LEFT JOIN reading_marks m ON m.record_id=r.id ORDER BY r.id""",
+        [value for triple in aliases for value in triple],
+    ):
+        grouped[row["slot"]].append(row)
+
+    items = []
+    for rows in grouped:
+        if rows:
+            # Match _record's representative and roles' tie order for tag merging.
+            display = max(rows, key=lambda r: (r["is_primary"], r["capture_time"], r["id"]))
+            items.append(_summary(c, display, rows))
+    return items
+
+
 @router.get("/collection/list")
 def list_collection(
     guard: Guard, services: Services, response: Response,
@@ -190,32 +232,35 @@ def list_collection(
     size: int = Query(40, ge=1, le=80),
 ):
     response.headers["Cache-Control"] = "no-store"
-    where = {
-        "starred": "r.is_starred=1", "later": "m.later=1", "tagged": "r.tags_json!='[]'",
-        "all": "(r.is_starred=1 OR m.later=1 OR r.tags_json!='[]')",
-    }[scope]
-    values = []
-    if tag.strip():
-        where += " AND EXISTS (SELECT 1 FROM json_each(r.tags_json) WHERE value=?)"
-        values.append(tag.strip())
-    base = " FROM records r LEFT JOIN reading_marks m ON r.id=m.record_id WHERE " + where
-    order = {"starred": "starred_at", "later": "later_at", "tagged": "tags_at"}.get(scope)
-    stamp = f"coalesce(nullif(m.{order},0),r.updated_at)" if order else "r.id"
+    # UNION visits the three small indexes and removes overlaps before
+    # canonicalising. A tag must match the same role as the requested scope.
+    candidates = " UNION ".join(_CANDIDATES.values()) if scope == "all" else _CANDIDATES[scope]
+    clock = {"starred": "starred_at", "later": "later_at", "tagged": "tags_at"}.get(scope)
+    stamp = f"coalesce(nullif(m.{clock},0),r.updated_at)" if clock else "r.id"
+    marks = "LEFT JOIN reading_marks m ON m.record_id=r.id" if clock else ""
+    label = tag.strip()
+    condition = "WHERE EXISTS (SELECT 1 FROM json_each(r.tags_json) WHERE value=?)" if label else ""
 
     def load(c):
-        # Group only eligible rows, before applying page limits. A tweet and
-        # its captured reply may otherwise occupy positions on different pages.
         c.create_function("collection_key", 2, _canonical_identity_id, deterministic=True)
-        grouped = ("SELECT r.platform AS platform,collection_key(r.platform,r.platform_id) AS identity,"
-                   f"max({stamp}) AS at, max(r.id) AS rid" + base + " GROUP BY r.platform,identity")
-        count = c.execute("SELECT count(*) FROM (" + grouped + ")", values).fetchone()[0]
-        ids = c.execute(grouped + " ORDER BY at DESC,rid DESC LIMIT ? OFFSET ?",
-                        [*values, size, page * size]).fetchall()
-        items = []
-        for row in ids:
-            item = _record(c, row["platform"], row["identity"])
-            if item:
-                items.append(_summary(c, item))
-        return {"ok": True, "items": items, "page": page, "size": size, "total": count}
+        # The scalar count still returns one row when OFFSET skips the whole
+        # collection. No unbounded fallback fetch and no second grouping pass.
+        rows = c.execute(
+            f"""WITH candidates AS ({candidates}), grouped AS (
+                    SELECT r.platform,collection_key(r.platform,r.platform_id) AS identity,
+                           max({stamp}) AS at,max(r.id) AS rid
+                    FROM candidates v JOIN records r ON r.id=v.id {marks}
+                    {condition}
+                    GROUP BY r.platform,identity
+                ), selected AS (
+                    SELECT * FROM grouped ORDER BY at DESC,rid DESC LIMIT ? OFFSET ?
+                )
+                SELECT s.platform,s.identity,n.total
+                FROM (SELECT count(*) AS total FROM grouped) n LEFT JOIN selected s ON 1
+                ORDER BY s.at DESC,s.rid DESC""",
+            ([label] if label else []) + [size, page * size],
+        ).fetchall()
+        keys = [(row["platform"], row["identity"]) for row in rows if row["platform"] is not None]
+        return {"ok": True, "items": _collection_items(c, keys), "page": page, "size": size, "total": rows[0]["total"]}
 
     return services.archive_db.read(load)

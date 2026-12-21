@@ -136,8 +136,12 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(cfg.enabled, cfg.lanBaseUrl, cfg.wanBaseUrl, cfg.bearerToken) {
-        refreshAll(forceRemote = false)
+    LaunchedEffect(Unit) { refreshAll(forceRemote = false) }
+
+    fun changeSettings(transform: (NasConfigSnapshot) -> NasConfigSnapshot) {
+        val changes = NasSettings.update(transform)
+        NasSyncManager.applySettings(changes)
+        if (changes.connection) refreshAll(forceRemote = true)
     }
 
     fun triggerRetryFailedQueues() {
@@ -204,12 +208,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             title = "启用飞牛 NAS 伴生协同",
             description = "将历史归档、原图缓存、OCR 与向量检索卸载至 NAS，节省手机空间与算力",
             checked = cfg.enabled,
-            onCheckedChange = { enabled ->
-                NasSettings.update { it.copy(enabled = enabled) }
-                NasSyncManager.onConfigChanged()
-                NasMediaRelayManager.onConfigChanged()
-                if (enabled) refreshAll(forceRemote = true)
-            }
+            onCheckedChange = { enabled -> changeSettings { it.copy(enabled = enabled) } }
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -253,14 +252,11 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                         statusNotice = msg
                         Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                     } else {
-                        NasSettings.applyPairing(parsed)
-                        NasSyncManager.onConfigChanged()
-                        NasMediaRelayManager.onConfigChanged()
+                        changeSettings(parsed::applyTo)
                         testMessage = null
                         testSuccess = null
                         statusNotice = "已导入 NAS 配对信息，请点击下方「测试连接」验证"
                         Toast.makeText(context, "已导入 NAS 配对信息", Toast.LENGTH_SHORT).show()
-                        refreshAll(forceRemote = true)
                     }
                 } else {
                     statusNotice = "剪贴板中未检测到配对链接（请在 NAS 网页控制中心复制）"
@@ -336,42 +332,33 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             title = "搜索时补充 NAS 结果",
             description = "先显示本机命中，再补充资料库的正文、图片文字、语义和画面匹配。可在搜索页切换只搜本机。",
             checked = cfg.remoteSearchEnabled,
-            onCheckedChange = { v -> NasSettings.update { it.copy(remoteSearchEnabled = v) } }
+            onCheckedChange = { v -> changeSettings { it.copy(remoteSearchEnabled = v) } }
         )
 
         SettingsSwitchRow(
             title = "自动增量同步至 NAS",
             description = "分别记录正文和快照的待传进度。网络恢复或系统允许后台运行时，按下方条件继续。",
             checked = cfg.autoSyncEnabled,
-            onCheckedChange = { v ->
-                NasSettings.update { it.copy(autoSyncEnabled = v) }
-                NasSyncManager.onConfigChanged()
-            }
+            onCheckedChange = { v -> changeSettings { it.copy(autoSyncEnabled = v) } }
         )
 
         SettingsSwitchRow(
             title = "仅在 Wi-Fi 下自动同步",
             checked = cfg.syncWifiOnly,
-            onCheckedChange = { v ->
-                NasSettings.update { it.copy(syncWifiOnly = v) }
-                NasSyncManager.onConfigChanged()
-            }
+            onCheckedChange = { v -> changeSettings { it.copy(syncWifiOnly = v) } }
         )
 
         SettingsSwitchRow(
             title = "仅在充电时自动同步",
             checked = cfg.syncChargingOnly,
-            onCheckedChange = { v ->
-                NasSettings.update { it.copy(syncChargingOnly = v) }
-                NasSyncManager.onConfigChanged()
-            }
+            onCheckedChange = { v -> changeSettings { it.copy(syncChargingOnly = v) } }
         )
 
         SettingsSwitchRow(
             title = "冷数据详情远端回源",
             description = "手机瘦身清理的旧记录，从搜索点开详情时自动向 NAS 拉取全文与评论树",
             checked = cfg.detailFallbackEnabled,
-            onCheckedChange = { v -> NasSettings.update { it.copy(detailFallbackEnabled = v) } }
+            onCheckedChange = { v -> changeSettings { it.copy(detailFallbackEnabled = v) } }
         )
 
         SettingsDropdownRow(
@@ -385,7 +372,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                     NasImageProxyMode.PREFER_NAS_THUMB -> "优先加载 NAS WebP 缩略图（极速省流）"
                 }
             },
-            onSelect = { mode -> NasSettings.update { it.copy(imageProxyMode = mode) } }
+            onSelect = { mode -> changeSettings { it.copy(imageProxyMode = mode) } }
         )
 
         SettingsSwitchRow(
@@ -402,10 +389,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                 relayStats.lastError?.let { append("\n直传提示：$it") }
             },
             checked = cfg.mediaRelayEnabled,
-            onCheckedChange = { v ->
-                NasSettings.update { it.copy(mediaRelayEnabled = v) }
-                NasMediaRelayManager.onConfigChanged()
-            }
+            onCheckedChange = { v -> changeSettings { it.copy(mediaRelayEnabled = v) } }
         )
 
         if (cfg.mediaRelayEnabled) {
@@ -413,10 +397,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                 title = "仅在 Wi-Fi 下旁路传图",
                 description = "开启后仅在连接 Wi-Fi 时上传原图，避免消耗蜂窝流量（暂存上限 64 MB 自动淘汰）",
                 checked = cfg.mediaRelayWifiOnly,
-                onCheckedChange = { v ->
-                    NasSettings.update { it.copy(mediaRelayWifiOnly = v) }
-                    NasMediaRelayManager.onConfigChanged()
-                }
+                onCheckedChange = { v -> changeSettings { it.copy(mediaRelayWifiOnly = v) } }
             )
         }
 
@@ -426,7 +407,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             selected = closestRetentionOption(cfg.pruneRetentionDays),
             options = RETENTION_DAY_OPTIONS,
             label = { days -> "$days 天" },
-            onSelect = { days -> NasSettings.update { it.copy(pruneRetentionDays = days) } }
+            onSelect = { days -> changeSettings { it.copy(pruneRetentionDays = days) } }
         )
 
         SettingsSwitchRow(
@@ -438,10 +419,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                 }
             },
             checked = cfg.autoPruneEnabled,
-            onCheckedChange = { v ->
-                NasSettings.update { it.copy(autoPruneEnabled = v) }
-                if (v) NasSyncManager.maybeTriggerWeeklyAutoPruneAsync()
-            }
+            onCheckedChange = { v -> changeSettings { it.copy(autoPruneEnabled = v) } }
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -538,18 +516,15 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
                     }
                 }
                 editingField = null
-                NasSettings.update { cur ->
+                changeSettings { cur ->
                     when (field) {
                         NasEditField.LAN_URL -> cur.copy(lanBaseUrl = newVal)
                         NasEditField.WAN_URL -> cur.copy(wanBaseUrl = newVal)
                         NasEditField.BEARER_TOKEN -> cur.copy(bearerToken = newVal)
                     }
                 }
-                NasSyncManager.onConfigChanged()
-                NasMediaRelayManager.onConfigChanged()
                 testMessage = null
                 testSuccess = null
-                refreshAll(forceRemote = true)
             }
         )
     }

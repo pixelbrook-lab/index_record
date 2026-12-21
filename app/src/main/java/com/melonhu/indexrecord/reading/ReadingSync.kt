@@ -3,7 +3,7 @@ package com.melonhu.indexrecord.reading
 import com.google.gson.JsonObject
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasReadingTransport
-import com.melonhu.indexrecord.nas.SearchHttpFailure
+import com.melonhu.indexrecord.nas.NasHttpFailure
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.IOException
@@ -34,7 +34,7 @@ internal class ReadingSync(
             val result = call(cfg, archive, path, params, body)
             if (result.get("ok")?.asBoolean != true) throw IOException("阅读进度返回异常")
             return result
-        } catch (err: SearchHttpFailure) {
+        } catch (err: NasHttpFailure) {
             if (err.code != 404 && err.code != 405) throw err
             unsupported[archive] = now() + 60 * 60_000L
             return null
@@ -77,7 +77,7 @@ internal class ReadingSync(
             if (!allowed()) return@withLock false
             val response = try {
                 request(cfg, archive, "progress", body = mark.payload()) ?: return@withLock false
-            } catch (err: SearchHttpFailure) {
+            } catch (err: NasHttpFailure) {
                 if (err.code != 400 && err.code != 422) throw err
                 // A target for a different topic cannot be uploaded as-is. Keep the
                 // local visit and let a later open with corrected ownership retry it.

@@ -14,6 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -86,10 +87,7 @@ internal object NasMediaRelayManager {
                     _stats.value = _stats.value.copy(pendingCount = 0)
                     return@withLock
                 }
-                enforceStagingQuota(dir)
-                val pending = listStagedItems(dir).size
-                _stats.value = _stats.value.copy(pendingCount = pending)
-                if (pending > 0) {
+                if (enforceStagingQuota(dir) > 0) {
                     scheduleDrain()
                 }
             }
@@ -195,11 +193,11 @@ internal object NasMediaRelayManager {
         }
     }
 
-    fun onConfigChanged() {
+    fun onConfigChanged(updatePeriodic: Boolean) {
         val cfg = NasSettings.current()
         appContext?.let { context ->
             scope.launch {
-                NasSyncJobs.request(context, NasSyncJobs.PERIODIC)
+                if (updatePeriodic) NasSyncJobs.request(context, NasSyncJobs.PERIODIC)
                 NasSyncJobs.request(context, NasSyncJobs.MEDIA)
             }
         }
@@ -265,9 +263,7 @@ internal object NasMediaRelayManager {
                 },
                 Charsets.UTF_8
             )
-            check(work.renameTo(metaFile))
-            enforceStagingQuota(dir)
-            _stats.value = _stats.value.copy(pendingCount = listStagedItems(dir).size)
+            publishStagedItem(dir, token)
             scheduleDrain()
             true
         } catch (e: Exception) {
@@ -347,7 +343,6 @@ internal object NasMediaRelayManager {
         }
         if (cfg.mediaRelayWifiOnly && !isWifiProvider()) {
             enforceStagingQuota(dir)
-            _stats.value = _stats.value.copy(pendingCount = listStagedItems(dir).size)
             return
         }
 
@@ -398,7 +393,7 @@ internal object NasMediaRelayManager {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 if (archiveEpoch.get() != epoch ||
                     (item.archive != null && item.archive != NasSearchAccess.header(latestCfg))) return
-                if (configProvider() != latestCfg || (latestCfg.mediaRelayWifiOnly && !isWifiProvider())) break
+                if (!latestCfg.sameRelayConfig(configProvider()) || (latestCfg.mediaRelayWifiOnly && !isWifiProvider())) break
                 if (item.url in existingSet || isUrlRecentlyHandled(item.url)) {
                     markUrlHandled(item.url)
                     deleteItem(item)
@@ -408,7 +403,7 @@ internal object NasMediaRelayManager {
                 }
                 try {
                     val res = uploadItem(latestCfg, item)
-                    if (archiveEpoch.get() != epoch || configProvider() != latestCfg) return
+                    if (archiveEpoch.get() != epoch || !latestCfg.sameRelayConfig(configProvider())) return
                     if (res.ok) {
                         markUrlHandled(item.url)
                         deleteItem(item)
@@ -476,6 +471,7 @@ internal object NasMediaRelayManager {
         val archive: String? = null
     )
 
+    @Synchronized
     internal fun listStagedItems(dir: File): List<StagedMediaItem> {
         val metas = dir.listFiles { _, name -> name.endsWith(".meta") } ?: return emptyList()
         val items = ArrayList<StagedMediaItem>(metas.size)
@@ -503,12 +499,46 @@ internal object NasMediaRelayManager {
         return items
     }
 
+    // A burst of distinct tokens changes only the totals. Never cache URLs or
+    // upload decisions: the uploader always opens the current files from disk.
+    private data class Usage(val dir: File, val files: Int, val bytes: Long, val checkedAt: Long)
+    private var usage: Usage? = null
+
+    private fun publishUsage(next: Usage): Int {
+        usage = next
+        _stats.update { it.copy(pendingCount = next.files) }
+        return next.files
+    }
+
+    /** Only complete .meta files count. Serialize their publication with quota checks,
+     * not with network I/O. Reconcile against disk before any eviction, on a
+     * replacement, after restart and at least every two seconds of sustained input. */
+    @Synchronized
+    internal fun publishStagedItem(dir: File, token: String): Int {
+        val bin = File(dir, "$token.bin")
+        val meta = File(dir, "$token.meta")
+        val size = bin.length()
+        check(bin.isFile && size > 0L)
+        val previous = usage?.takeIf {
+            it.dir == dir && System.nanoTime() - it.checkedAt in 0L until 2_000_000_000L &&
+                it.files < MAX_STAGING_FILES && size <= MAX_STAGING_BYTES - it.bytes && !meta.exists()
+        }
+        check(File(dir, "$token.meta.part").renameTo(meta))
+        return if (previous == null) enforceStagingQuota(dir)
+        else publishUsage(previous.copy(files = previous.files + 1, bytes = previous.bytes + size))
+    }
+
+    @Synchronized
     internal fun enforceStagingQuota(
         dir: File,
         maxBytes: Long = MAX_STAGING_BYTES,
         maxFiles: Int = MAX_STAGING_FILES
-    ) {
-        if (!dir.isDirectory) return
+    ): Int {
+        if (!dir.isDirectory) {
+            usage = null
+            _stats.update { it.copy(pendingCount = 0) }
+            return 0
+        }
         // Clean orphan .bin files older than 2 minutes with no .meta companion
         val now = System.currentTimeMillis()
         dir.listFiles { _, name -> name.endsWith(".bin") }?.forEach { bin ->
@@ -518,28 +548,37 @@ internal object NasMediaRelayManager {
                 bin.delete()
             }
         }
-        val items = listStagedItems(dir).toMutableList()
+        val items = listStagedItems(dir)
         var totalBytes = items.sumOf { it.binFile.length() }
-        while (items.size > maxFiles || totalBytes > maxBytes) {
-            val oldest = items.removeFirstOrNull() ?: break
+        var remaining = items.size
+        for (oldest in items) {
+            if (remaining <= maxFiles && totalBytes <= maxBytes) break
             totalBytes -= oldest.binFile.length()
             deleteItem(oldest)
             retryCounts.remove(oldest.token)
+            remaining--
         }
+        return publishUsage(Usage(dir, remaining, totalBytes, System.nanoTime()))
     }
 
+    @Synchronized
     internal fun resetForTest() {
+        usage = null
         retryCounts.clear()
         synchronized(seenLock) { seenUrls.clear() }
         _stats.value = NasMediaRelayStats()
     }
 
+    @Synchronized
     private fun deleteItem(item: StagedMediaItem) {
+        usage = null
         item.binFile.delete()
         item.metaFile.delete()
     }
 
+    @Synchronized
     private fun clearDirectory(dir: File) {
+        usage = null
         if (!dir.isDirectory) return
         dir.listFiles()?.forEach { runCatching { it.delete() } }
     }

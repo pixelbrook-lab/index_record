@@ -6,7 +6,7 @@ import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.nas.NasApiClient
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasSearchGateway
-import com.melonhu.indexrecord.nas.SearchHttpFailure
+import com.melonhu.indexrecord.nas.NasHttpFailure
 import com.melonhu.indexrecord.nas.SearchIssue
 import com.melonhu.indexrecord.nas.SearchWindow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,7 +109,7 @@ class SearchWindowTest {
             NasSearchGateway.searchWithProviders("命中", exact, 60, cfg, window = MutableStateFlow(SearchWindow(true)),
                 localSearch = { _, _, _ -> output(listOf(hit(202))) },
                 remoteSearch = { _, _, size ->
-                    if (size > 60) throw SearchHttpFailure(409)
+                    if (size > 60) throw NasHttpFailure(409)
                     output((1..60).map { hit(it, 1) })
                 }
             ).last()

@@ -43,7 +43,13 @@ class NasArchiveAuditTest {
             assertEquals(58L, plan.diff.missingSnapshots)
             assertEquals(0L, plan.diff.absentPreviouslyAcked)
             assertTrue(records.none(plan.confirmed::needsSync))
-            assertEquals(58L, NasSyncManager.countPendingSnapshots(db, plan.confirmed))
+            NasOutbox(temp.root.resolve("queue.sqlite")).use { queue ->
+                val ledger = NasSyncStateStore(temp.root.resolve("cursor.json"), queue)
+                ledger.replaceVerified(plan.confirmed)
+                NasOutboxSync(db, ledger).discover(full = true)
+                assertEquals(0L, queue.status().pendingRecords)
+                assertEquals(58L, queue.status().pendingSnapshots)
+            }
             // Equal counts on a different archive cannot prove coverage.
             val other = NasArchiveAudit.compare(db, before, target, 1000) { pairs, keys ->
                 List(pairs.size + keys.size) { null }

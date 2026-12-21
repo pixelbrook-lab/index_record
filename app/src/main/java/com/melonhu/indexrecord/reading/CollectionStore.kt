@@ -135,11 +135,17 @@ internal class CollectionStore(file:File):AutoCloseable {
     }
 
     /** A response may acknowledge only the field and edit version actually sent. */
-    @Synchronized fun reconcile(remote:CollectionEntry,sent:Pair<String,Long>?=null) {
-        val old=item(remote.key)
-        if(old==null) { if(sent==null)store(remote);return }
+    @Synchronized fun reconcile(remote:CollectionEntry,sent:Pair<String,Long>?=null):Boolean =
+        reconcileKnown(item(remote.key),remote,sent)
+
+    private fun reconcileKnown(old:CollectionEntry?,remote:CollectionEntry,sent:Pair<String,Long>?=null):Boolean {
+        if(old==null) {
+            if(sent!=null || (!remote.active && remote.pending.isEmpty()))return false
+            store(remote)
+            return true
+        }
+        if(old.pending.isEmpty() && (remote.modified<old.modified || old==remote))return false
         val dirty=if(sent!=null && old.pending[sent.first]==sent.second) old.pending-sent.first else old.pending
-        if(sent==null && dirty.isEmpty() && remote.modified<old.modified)return
         val editingTags=CollectionEntry.TAGS in dirty
         val tags = when {
             !editingTags -> remote.tags
@@ -148,36 +154,59 @@ internal class CollectionStore(file:File):AutoCloseable {
             sent?.first==CollectionEntry.TAGS -> old.tags
             else -> CollectionEntry.mergeTags(old.tagBase.orEmpty(),old.tags,remote.tags)
         }
-        store(remote.copy(
+        val merged=remote.copy(
             starred=if(CollectionEntry.STAR in dirty)old.starred else remote.starred,
             later=if(CollectionEntry.LATER in dirty)old.later else remote.later,
             tags=tags,
             tagBase=if(editingTags) remote.tags else null,
             modified=if(dirty.isEmpty())remote.modified else maxOf(old.modified,remote.modified),
             pending=dirty
-        ))
+        )
+        // A pending field can mask a remote change. Its receipt and tag base are
+        // also part of equality even when all visible controls remain unchanged.
+        if(merged==old)return false
+        store(merged)
+        return true
     }
 
-    @Synchronized fun entries(archive:String,dirty:Boolean=false):List<CollectionEntry> {
+    @Synchronized fun entries(archive:String,dirty:Boolean=false):List<CollectionEntry> =
+        readRows(archive,dirty,ordered=true)
+
+    private fun readRows(archive:String,dirty:Boolean,ordered:Boolean):List<CollectionEntry> {
         val clause=if(dirty)" AND dirty=1" else ""
-        return db.prepare("SELECT data FROM saved WHERE archive=?"+clause+" ORDER BY modified DESC").use {
+        val order=if(ordered)" ORDER BY modified DESC" else ""
+        return db.prepare("SELECT data FROM saved WHERE archive=?"+clause+order).use {
             it.bindText(1,archive)
             buildList {while(it.step())add(decode(archive,it.getText(0)))}
         }
     }
 
-    @Synchronized fun reconcileAll(archive:String,rows:List<CollectionEntry>,started:Long) {
-        require(archive.isNotBlank() && archive!=DEVICE_SHELF && rows.all { it.key.archive==archive })
-        val keys=rows.mapTo(hashSetOf()){it.key}
-        check(keys.size == rows.size) { "收藏列表分页发生变化，请重新加载" }
+    @Synchronized fun reconcileAll(archive:String,rows:List<CollectionEntry>,started:Long):Boolean {
+        require(archive.isNotBlank() && archive!=DEVICE_SHELF)
+        val incoming=HashMap<ShelfKey,CollectionEntry>(rows.size)
+        for(remote in rows) {
+            require(remote.key.archive==archive)
+            check(incoming.put(remote.key,remote)==null) { "收藏列表分页发生变化，请重新加载" }
+        }
         execute("BEGIN IMMEDIATE")
         try {
-            for (s in entries(archive)) {
-                if(s.pending.isEmpty() && s.modified<started && s.key !in keys)
-                    store(s.copy(starred=false,later=false,tags=emptyList()))
+            var changed=false
+            // Close the scan before writing. Entries left in incoming are new rows,
+            // so no per-key SELECT or second JSON decode is needed.
+            for(old in readRows(archive,dirty=false,ordered=false)) {
+                val remote=incoming.remove(old.key)
+                if(remote!=null) {
+                    if(reconcileKnown(old,remote))changed=true
+                } else if(old.pending.isEmpty() && old.modified<started) {
+                    store(old.copy(starred=false,later=false,tags=emptyList()))
+                    changed=true
+                }
             }
-            rows.forEach { reconcile(it) }
+            for(remote in incoming.values) {
+                if(reconcileKnown(null,remote))changed=true
+            }
             execute("COMMIT")
+            return changed
         }catch(t:Throwable){execute("ROLLBACK");throw t}
     }
 

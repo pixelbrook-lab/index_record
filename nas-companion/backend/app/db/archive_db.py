@@ -135,6 +135,7 @@ CREATE INDEX IF NOT EXISTS idx_records_facet ON records(platform,record_type);
 CREATE INDEX IF NOT EXISTS idx_records_parent ON records(platform, parent_id);
 CREATE INDEX IF NOT EXISTS idx_records_primary_capture ON records(is_primary, capture_time DESC);
 CREATE INDEX IF NOT EXISTS idx_records_starred ON records(is_starred, capture_time DESC);
+CREATE INDEX IF NOT EXISTS idx_records_tagged ON records(id) WHERE tags_json!='[]';
 CREATE INDEX IF NOT EXISTS idx_records_author_capture ON records(author_name, capture_time DESC);
 CREATE INDEX IF NOT EXISTS idx_records_images_capture ON records(image_count DESC, capture_time DESC);
 

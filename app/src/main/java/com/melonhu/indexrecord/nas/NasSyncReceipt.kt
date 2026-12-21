@@ -19,7 +19,6 @@ internal class NasSyncReceipt(private val store: NasSyncStateStore) {
         private set
     private var rejected = 0
     private var invalid = false
-    private var unsaved = 0
 
     private fun confirmed(sent: List<String>, acked: List<String>, errors: List<Int>): Set<String> {
         rejected += errors.size
@@ -39,8 +38,7 @@ internal class NasSyncReceipt(private val store: NasSyncStateStore) {
     }
 
     fun accept(
-        records: List<ExportRecord>, snapshots: List<ExportSnapshot>, response: NasPushResponse,
-        flushInterval: Int = Int.MAX_VALUE
+        records: List<ExportRecord>, snapshots: List<ExportSnapshot>, response: NasPushResponse
     ): NasSyncCursorState {
         val keys = records.map { NasSyncCursorState.recordKey(it.platform, it.platformId) }
         val accepted = confirmed(keys, response.ackedRecordKeys, response.recordsRejected)
@@ -57,13 +55,11 @@ internal class NasSyncReceipt(private val store: NasSyncStateStore) {
                 signatures[key] = NasSyncCursorState.computeExportRecordSignature(record)
             }
         }
-        unsaved += accepted.size + snapKeys.size
-        val persist = unsaved >= flushInterval
-        if (persist) unsaved = 0
         recordsAcked += accepted.size
         snapshotsAcked += snapKeys.size
+        // The outbox journals every receipt. NasOutboxSync controls checkpoint frequency.
         return store.recordAcked(accepted, snapKeys, times.values.maxOrNull() ?: 0L,
-            persistNow = persist, recordCaptureTimes = times, recordSignatures = signatures)
+            persistNow = false, recordCaptureTimes = times, recordSignatures = signatures)
     }
 
     fun requireComplete() {

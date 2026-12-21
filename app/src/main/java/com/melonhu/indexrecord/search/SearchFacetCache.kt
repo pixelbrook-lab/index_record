@@ -6,7 +6,7 @@ import com.melonhu.indexrecord.nas.NasSearchAccess
 import com.melonhu.indexrecord.nas.NasArchiveIdentity
 import com.melonhu.indexrecord.nas.SearchIssue
 import com.melonhu.indexrecord.nas.NasSyncManager
-import com.melonhu.indexrecord.nas.SearchHttpFailure
+import com.melonhu.indexrecord.nas.NasHttpFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -48,7 +48,7 @@ internal class SearchFacetCache(context: Context) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (error is SearchHttpFailure && error.code in listOf(401,403,409)) {
+            if (error is NasHttpFailure && error.code in listOf(401,403,409)) {
                 legacy = empty
                 lastLegacySource = null
                 if (id != null && prefs.getString("archive", null) == id) prefs.edit().clear().apply()

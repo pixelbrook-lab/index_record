@@ -10,7 +10,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,44 +35,18 @@ class AnswerShareActivity:ComponentActivity(){
     private var failure by mutableStateOf(false)
     private var busy by mutableStateOf(false)
     private var generation:Job?=null
-    // Never substitute a freshly regenerated full answer for the excerpt the user chose to save.
-    private var pendingSave: java.io.File? = null
-    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
-        val source = pendingSave
-        pendingSave = null
-        if (source == null || uri == null) {
-            if (uri != null) tip(getString(R.string.answer_save_failed))
-            busy = false
-        } else lifecycleScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    checkNotNull(contentResolver.openOutputStream(uri)).use { dest ->
-                        source.inputStream().use { check(it.copyTo(dest) == source.length()) }
-                    }
-                }
-                tip(getString(R.string.answer_saved))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                tip(getString(R.string.answer_save_failed))
-            } finally {
-                busy = false
-            }
+    private val saveHtml = registerHtmlSave({ busy = it }) { outcome ->
+        val message = when (outcome) {
+            HtmlSaveResult.SAVED -> R.string.answer_saved
+            HtmlSaveResult.PICKER_FAILED -> R.string.answer_picker_failed
+            HtmlSaveResult.WRITE_FAILED, HtmlSaveResult.MISSING_SOURCE -> R.string.answer_save_failed
         }
+        tip(getString(message))
     }
 
     private fun save() {
         if (busy || generating || failure) return
-        val file = result?.file ?: return
-        busy = true
-        pendingSave = file
-        try {
-            saveFile.launch(file.name)
-        } catch (_: Exception) {
-            pendingSave = null
-            busy = false
-            tip(getString(R.string.answer_picker_failed))
-        }
+        result?.file?.let(saveHtml)
     }
 
     override fun onCreate(savedInstanceState:Bundle?){

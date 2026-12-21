@@ -123,7 +123,7 @@ class FederatedSearchTest {
                 remoteSearch = { _, f, _ ->
                     if (semantic in f.sources) {
                         delay(60)
-                        throw SearchHttpFailure(status)
+                        throw NasHttpFailure(status)
                     }
                     result(hit(remote))
                 }
@@ -131,7 +131,7 @@ class FederatedSearchTest {
             assertEquals(if(status == 409) SearchIssue.LIBRARY_CHANGED else SearchIssue.PAIRING,x.issue)
             assertEquals(listOf(phone),x.output.results.map { it.record })
         }
-        assertEquals(SearchIssue.BUSY,searchIssue(SearchHttpFailure(503)))
+        assertEquals(SearchIssue.BUSY,searchIssue(NasHttpFailure(503)))
         assertEquals(SearchIssue.TIMEOUT,searchIssue(SocketTimeoutException()))
     }
 
