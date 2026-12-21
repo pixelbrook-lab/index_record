@@ -8,7 +8,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.DiscussionView
+import com.melonhu.indexrecord.reading.ReadingLibrary
 
 /** Each visit owns its reading context, even when the same record occurs twice in the stack. */
 class DetailNavigationEntry internal constructor(
@@ -19,6 +21,15 @@ class DetailNavigationEntry internal constructor(
     override val viewModelStore = ViewModelStore()
     internal var compositionCount = 0
     internal var removed = false
+    internal var readingTopic: String? = null
+    // A still-open detail can outlive a confirmed archive handover. Its actions must
+    // never be silently rebound to a different library with the same content ids.
+    internal var readingArchive: String = ReadingLibrary.access.value.archive
+        private set
+
+    internal fun attachReadingArchive(archive: String) {
+        if (readingArchive.isBlank()) readingArchive = archive
+    }
 }
 
 class DetailNavigationViewModel : ViewModel() {
@@ -43,9 +54,11 @@ class DetailNavigationViewModel : ViewModel() {
     internal fun openFromDirectory(entry: DetailNavigationEntry, record: UniversalRecord) {
         if (stack.lastOrNull() !== entry) return
         val origin = stack.getOrNull(stack.lastIndex - 1)
-        if (origin != null && origin.directory == null && origin.record.platform == record.platform &&
-            origin.record.platformId == record.platformId) pop()
-        else push(record)
+        if (origin != null && origin.directory == null && origin.record.identity == record.identity) pop()
+        else {
+            push(record)
+            if (stack.lastOrNull() !== entry) stack.last().readingTopic = entry.readingTopic
+        }
     }
 
     private fun add(record: UniversalRecord, directory: DiscussionView?) {

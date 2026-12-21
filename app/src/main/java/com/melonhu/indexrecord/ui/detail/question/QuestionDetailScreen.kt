@@ -109,6 +109,9 @@ fun QuestionDetailScreen(
                             color = MaterialTheme.colorScheme.outline
                         )
                     }
+                    if (current.content.isNotBlank() && state.loadState == com.melonhu.indexrecord.viewmodel.DetailLoadState.Ready) {
+                        com.melonhu.indexrecord.ui.reading.ReadingToolbar(current)
+                    }
                     // Spacer(modifier = Modifier.height(8.dp))
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                 }

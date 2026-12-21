@@ -42,6 +42,7 @@ fun PullToRefreshListScreen(
     filter: HomeViewModel.HomeFilter,
     onRefresh: suspend () -> Int,
     onOpenFilter: () -> Unit,
+    onReadingLibrary: () -> Unit,
     listState: LazyListState,
     rawPendingCount: Long,
     syncProgress: DataProcessor.SyncProgress,
@@ -62,6 +63,7 @@ fun PullToRefreshListScreen(
         topBar = {
             HomeTopBar(
                 filter = filter,
+                onReadingLibrary = onReadingLibrary,
                 onOpenFilter = onOpenFilter
             )
         }

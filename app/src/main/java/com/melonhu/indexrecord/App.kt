@@ -26,6 +26,7 @@ class App : Application(), ImageLoaderFactory {
         com.melonhu.indexrecord.logic.DiagnosticsRecorder.init(this)
         com.melonhu.indexrecord.search.SearchRuntime.init(this)
         com.melonhu.indexrecord.nas.NasSyncManager.init(this)
+        com.melonhu.indexrecord.reading.ReadingLibrary.init(this)
         com.melonhu.indexrecord.nas.NasMediaRelayManager.init(this)
         DataProcessor.start(ObjectBox.store)
         com.melonhu.indexrecord.sync.RecordSyncBridge.init(this)
