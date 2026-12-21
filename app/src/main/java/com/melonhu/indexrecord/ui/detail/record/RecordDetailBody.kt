@@ -14,6 +14,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import com.melonhu.indexrecord.nas.S1Images
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -29,7 +33,15 @@ import com.melonhu.indexrecord.ui.components.CoverImage
 internal fun RecordDetailBody(record: RecordContent, onImageClick: (List<String>, Int) -> Unit) {
     val presentation = recordBodyPresentation(record)
     if (presentation.content.isNotBlank()) {
-        SearchableRecordText(record, presentation, onImageClick)
+        if (record.platform == "stage1st") {
+            val stored = S1Images.available.collectAsState().value
+            val matches = remember(record.content,stored) { stored.second.filter { record.content.contains(it) } }
+            key(record.platformId,stored.first,matches) {
+                SearchableRecordText(record, presentation, onImageClick)
+            }
+        } else {
+            SearchableRecordText(record, presentation, onImageClick)
+        }
     }
     if (presentation.fullWidthImages) {
         RecordFullWidthImages(presentation.images, onImageClick)

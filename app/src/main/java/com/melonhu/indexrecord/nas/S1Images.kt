@@ -9,6 +9,9 @@ import com.melonhu.indexrecord.markdown.contentToMdAst
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Response
 import okhttp3.ResponseBody
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
@@ -20,6 +23,26 @@ import java.util.UUID
 internal object S1Images {
     const val MAX_BYTES = 16L * 1024 * 1024
     private val path = Regex("""/forum/\d{6}/\d{1,2}/[A-Za-z0-9_-]+\.(?:jpe?g|png|webp|gif)""", RegexOption.IGNORE_CASE)
+
+    // A displayed placeholder should retry only when that attachment becomes available.
+    private val _available = MutableStateFlow<Pair<String,Set<String>>>("" to emptySet())
+    val available = _available.asStateFlow()
+
+    fun markStored(archive: String, raw: String) {
+        val path = key(raw) ?: return
+        _available.update { (library, existing) ->
+            val recent = if (library == archive) existing else emptySet()
+            if (path in recent) archive to recent
+            else archive to (recent.takeLastKeys() + path)
+        }
+    }
+
+    private fun Set<String>.takeLastKeys() = if (size < 128) this else drop(size - 127).toSet()
+
+    fun preferSaved(archive:String?, raw:String):Boolean {
+        val (id, entries) = available.value
+        return id == archive && key(raw) in entries
+    }
 
     fun key(raw: String): String? {
         val url = raw.toHttpUrlOrNull() ?: return null

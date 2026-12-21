@@ -163,8 +163,11 @@ internal object NasMediaRelayManager {
         seenUrls.containsKey(url)
     }
 
-    fun markUrlHandled(url: String) = synchronized(seenLock) {
-        seenUrls[url] = true
+    fun markUrlHandled(url: String) {
+        synchronized(seenLock) { seenUrls[url] = true }
+        if (url.contains("/forum/") && S1Images.key(url) != null) {
+            NasSearchAccess.header(NasSettings.current())?.let { S1Images.markStored(it, url) }
+        }
     }
 
     /** A different library must not inherit URL hits from the previous NAS. Keep all staged files. */

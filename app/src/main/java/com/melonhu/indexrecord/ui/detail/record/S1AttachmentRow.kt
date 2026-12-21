@@ -73,7 +73,11 @@ private fun AttachmentDialog(urls: List<String>, close: () -> Unit) {
                 }
             }
         }
-        result.onSuccess{states=it;error=0}.onFailure{error=R.string.ux_s1_retry}
+        result.onSuccess { statuses ->
+            statuses.forEachIndexed { i, state -> if (state=="stored") S1Images.markStored(archive,urls[i]) }
+            states=statuses
+            error=0
+        }.onFailure{error=R.string.ux_s1_retry}
     }
 
     AlertDialog(

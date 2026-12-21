@@ -49,12 +49,14 @@ internal object NasImageProxyInterceptor {
             return chain.proceed(withAuth)
         }
 
-        if (cfg.imageProxyMode == NasImageProxyMode.PREFER_NAS_THUMB) {
+        val preferOriginal = cfg.detailFallbackEnabled && urlStr.contains("/forum/") &&
+            S1Images.preferSaved(NasSearchAccess.header(cfg),urlStr)
+        if (cfg.imageProxyMode == NasImageProxyMode.PREFER_NAS_THUMB || preferOriginal) {
             val nasBase = baseUrlProvider(cfg)?.takeIf { NasEndpointResolver.isEndpointUrlPermitted(it) }
             if (nasBase.isNullOrBlank()) {
                 return chain.proceed(rewriteOrigin(original))
             }
-            val proxyReq = buildNasProxyRequest(original, nasBase, cfg, thumb = true)
+            val proxyReq = buildNasProxyRequest(original, nasBase, cfg, thumb = cfg.imageProxyMode == NasImageProxyMode.PREFER_NAS_THUMB)
             val proxyResp = runCatching { chain.proceed(proxyReq) }.getOrNull()
             if (proxyResp != null && proxyResp.isSuccessful) {
                 return proxyResp
