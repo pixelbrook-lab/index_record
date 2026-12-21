@@ -232,6 +232,7 @@ internal class AnswerPdf(private val context: Context) {
     }
 
     fun render(clip:AnswerClip,images:Map<String,File>,output:OutputStream,checkActive:()->Unit):Result{
+        require(clip.supports("pdf"))
         doc=PdfDocument()
         shortTitle=TextUtils.ellipsize(clip.title,paint(9.5f,muted),235f,TextUtils.TruncateAt.END).toString()
         try{
@@ -243,7 +244,8 @@ internal class AnswerPdf(private val context: Context) {
                 checkActive()
                 when(part){
                     is AnswerClip.Paragraph->paragraph(part)
-                    is AnswerClip.Photo->photo(part,images[part.url])
+                    is AnswerClip.Photo -> if (part.url in clip.imageUrls) photo(part,images[part.url])
+                        else text(AnswerClip.PHOTO_LIMIT_NOTICE, paint(13f, muted))
                     AnswerClip.Rule->{room(18f);hairline(y+4);y+=16}
                 }
             }

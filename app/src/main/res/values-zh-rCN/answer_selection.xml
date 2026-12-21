@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="answer_book_images">合订最多可包含 %1$d 个不同的配图地址，请减少选择的回答。</string>
+    <string name="answer_over_limit">单篇最多嵌入 %1$d 个不同地址的图片，另有 %2$d 张超出上限。</string>
     <string name="answer_book_hint">请从当前回答和本机保存的同题回答中勾选至少两篇。按勾选顺序生成一个离线 HTML 文件。</string>
     <string name="answer_book_large">篇幅过长，请减少合订的回答数量。</string>
     <string name="answer_book_summary">同题回答 %1$d 篇 · 仅 HTML</string>

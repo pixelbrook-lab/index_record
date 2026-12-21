@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="answer_book_images">A collection can contain up to %1$d distinct image URLs. Select fewer answers.</string>
+    <string name="answer_over_limit">This answer can embed up to %1$d distinct image URLs. %2$d images exceed the limit.</string>
     <string name="answer_book_hint">Select at least two answers to the same question. Your current answer and locally saved answers are available. One offline HTML file follows the order you select.</string>
     <string name="answer_book_large">This collection is too large. Select fewer answers.</string>
     <string name="answer_book_summary">%1$d answers · HTML only</string>

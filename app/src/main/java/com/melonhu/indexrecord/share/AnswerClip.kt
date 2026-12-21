@@ -34,10 +34,22 @@ internal data class AnswerClip(
 
     val isBook get() = chapters.isNotEmpty()
     val isSelection get() = selected.isNotEmpty()
+    fun supports(format: String): Boolean = format == "html" || (!isBook && (format == "pdf" || format == "md"))
     val answerId: String? get() = canonicalAnswer.matchEntire(source)?.groupValues?.get(1)
     val hasUnknownBody get() = if (isBook) chapters.any { it.body == ZhihuBody.UNKNOWN } else bodyState == ZhihuBody.UNKNOWN
     val characters: Int get() = blocks.filterIsInstance<Paragraph>().sumOf { p -> p.runs.sumOf { it.value.length } }
     val photos: List<Photo> get() = blocks.filterIsInstance<Photo>()
+    /** Plan once, in document order. A repeated picture only occupies one download slot. */
+    val imageUrls: Set<String> = buildSet {
+        for (part in blocks) {
+            if (part !is Photo || part.url in this) continue
+            if (size == MAX_PHOTOS) {
+                if (isBook) throw AnswerBookImageLimit()
+                break
+            }
+            add(part.url)
+        }
+    }
     val fileName: String get() {
         val name = title.replace(Regex("""[\p{Cntrl}\\/:*?"<>|]+"""), " ").trim().trim('.')
         val cut = name.offsetByCodePoints(0, name.codePointCount(0, name.length).coerceAtMost(48))
@@ -53,6 +65,8 @@ internal data class AnswerClip(
         const val MAX_BYTES = 3 * 1024 * 1024
         const val MAX_EXTRA = 350_000
         const val MAX_PARTS = 6000
+        const val MAX_PHOTOS = 60
+        const val PHOTO_LIMIT_NOTICE = "〔配图超出单篇数量上限，未嵌入〕"
         private val canonicalAnswer = Regex("https://www[.]zhihu[.]com/answer/([1-9][0-9]{0,24})")
 
         fun bodyFromRecord(r: RecordContent): String {

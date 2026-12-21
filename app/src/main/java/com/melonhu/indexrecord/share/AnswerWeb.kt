@@ -50,7 +50,7 @@ nav a,footer a,.chapter-meta a,.back a{color:var(--blue);text-decoration:none}
 @media(min-width:720px){body{font-size:18px}article{padding-top:50px}}
 """
     data class FormulaImage(val bytes:ByteArray,val width:Int)
-    data class Counts(val missing:Int,val mathFallbacks:Int)
+    data class Counts(val missing:Int,val mathFallbacks:Int,val overLimit:Int = 0)
 
     fun write(
         clip:AnswerClip, images:Map<String,File>,out:OutputStream,
@@ -78,6 +78,7 @@ nav a,footer a,.chapter-meta a,.back a{color:var(--blue);text-decoration:none}
         }
         emit("</header><main>")
         var missing=0
+        var overLimit=0
         var fallback=0
         var embedded=0L
         fun endChapter() = emit("""<div class="back"><a href="#contents">回到目录 ↑</a></div></section>""")
@@ -121,6 +122,11 @@ nav a,footer a,.chapter-meta a,.back a{color:var(--blue);text-decoration:none}
                     emit("</$tag>\n")
                 }
                 is AnswerClip.Photo -> {
+                    if (part.url !in clip.imageUrls) {
+                        overLimit++
+                        emit("""<p class="note">${AnswerClip.PHOTO_LIMIT_NOTICE}</p>""")
+                        continue
+                    }
                     val file=images[part.url]
                     val type=file?.let(mime)
                     if(file!=null && type in setOf("image/jpeg","image/png","image/gif","image/webp") &&
@@ -148,6 +154,6 @@ nav a,footer a,.chapter-meta a,.back a{color:var(--blue);text-decoration:none}
         if(clip.source.matches(Regex("https://www[.]zhihu[.]com/answer/[0-9]{1,25}")))
             emit("""<footer>来源　<a href="${esc(clip.source)}" rel="noreferrer noopener">查看知乎原文 ↗</a></footer>""")
         emit("</article></body></html>")
-        return Counts(missing,fallback)
+        return Counts(missing,fallback,overLimit)
     }
 }

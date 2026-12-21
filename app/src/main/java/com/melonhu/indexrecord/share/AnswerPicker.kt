@@ -158,7 +158,9 @@ private fun ColumnScope.BookPicker(
     }
     Text(stringResource(R.string.answer_book_hint), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (error != 0) Text(stringResource(error), style = MaterialTheme.typography.bodySmall,
+    if (error != 0) Text(
+        if (error == R.string.answer_book_images) stringResource(error, AnswerClip.MAX_PHOTOS) else stringResource(error),
+        style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 16.dp))
     val loaded = choices
@@ -180,6 +182,8 @@ private fun ColumnScope.BookPicker(
                     onApply(book)
                 } catch (cancel: CancellationException) {
                     throw cancel
+                } catch (_: AnswerBookImageLimit) {
+                    error = R.string.answer_book_images
                 } catch (_: AnswerBookTooLarge) {
                     error = R.string.answer_book_large
                 } catch (_: Exception) {

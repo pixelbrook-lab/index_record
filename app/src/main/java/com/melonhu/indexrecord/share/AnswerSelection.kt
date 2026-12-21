@@ -85,6 +85,7 @@ internal fun bindAnswers(answers: List<AnswerClip>): AnswerClip {
 }
 
 internal class AnswerBookTooLarge : IllegalArgumentException()
+internal class AnswerBookImageLimit : IllegalArgumentException()
 
 internal data class AnswerCandidate(
     val key: String, val author: String, val preview: String, val state: ZhihuBody,

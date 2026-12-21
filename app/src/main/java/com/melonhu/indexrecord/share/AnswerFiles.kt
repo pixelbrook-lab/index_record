@@ -17,8 +17,6 @@ import android.text.TextUtils
 import android.util.Base64
 import android.util.Base64OutputStream
 import kotlinx.coroutines.*
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -28,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** The article is supplied by the current screen. Only explicit Zhihu CDN images may be fetched. */
 internal object AnswerFiles {
-    private const val MAX_PHOTOS = 60
     private const val MAX_IMAGE = 10*1024*1024
     private const val MAX_TOTAL = 48*1024*1024
     private val cdn by lazy {
@@ -100,40 +97,31 @@ internal object AnswerFiles {
             prune(context)
             val root=File(context.cacheDir,"answer-shares/"+UUID.randomUUID()).apply { check(mkdirs()) }
             val photoRoot=File(context.cacheDir,"answer-images/"+root.name).apply{check(mkdirs())}
-            val images=java.util.concurrent.ConcurrentHashMap<String,File>()
             val active=currentCoroutineContext()
             try {
-                if(includeImages){
-                    val urls=clip.photos.map { it.url }.distinct().take(MAX_PHOTOS)
-                    val archive=if(useNas)NasArchivedPictures.archive() else null
-                    val cache=ImageSearchProcessor(context)
-                    val waiting=Semaphore(3)
-                    val completed=AtomicInteger()
-                    val budget=AtomicInteger(MAX_TOTAL)
-                    withTimeoutOrNull(32_000L){
-                        urls.mapIndexed { index,url->async {
-                            waiting.withPermit {
-                                ensureActive()
-                                if(budget.get()>0){
-                                    val dest=File(photoRoot, "p$index")
-                                    val loaded=runCatching {
-                                        val safe=AnswerClip.photoUrl(url) ?: return@runCatching null
-                                        copyFrom(previous?.images?.get(url),dest,budget)
-                                            ?: copyFrom(cache.cachedFileFor(safe), dest,budget)
-                                            ?: context.imageLoader.diskCache?.openSnapshot(safe)?.use {
-                                                copyFrom(it.data.toFile(), dest,budget)
-                                            }
-                                            ?: if (useNas) archive?.let {
-                                                NasArchivedPictures.restore(safe,dest,MAX_IMAGE.toLong(),budget,it)
-                                            } else download(safe,dest,budget)
-                                    }.getOrNull()
-                                    if(loaded!=null)images[url]=loaded
+                val images = if (includeImages) {
+                    val archive = if (useNas) NasArchivedPictures.archive() else null
+                    val cache = ImageSearchProcessor(context)
+                    val budget = AtomicInteger(MAX_TOTAL)
+                    collectAnswerPhotos(clip.imageUrls,
+                        retain = { index, url ->
+                            if (previous == null || AnswerClip.photoUrl(url) == null) null else
+                                copyFrom(previous.images[url], File(photoRoot, "p$index"), budget)
+                        },
+                        fetch = fetch@{ index, url ->
+                            if (budget.get() <= 0) return@fetch null
+                            val safe = AnswerClip.photoUrl(url) ?: return@fetch null
+                            val dest = File(photoRoot, "p$index")
+                            copyFrom(cache.cachedFileFor(safe), dest, budget)
+                                ?: context.imageLoader.diskCache?.openSnapshot(safe)?.use {
+                                    copyFrom(it.data.toFile(), dest, budget)
                                 }
-                                progress("整理配图　${completed.incrementAndGet()} / ${urls.size}")
-                            }
-                        }}.awaitAll()
-                    }
-                }
+                                ?: if (useNas) archive?.let {
+                                    NasArchivedPictures.restore(safe, dest, MAX_IMAGE.toLong(), budget, it)
+                                } else download(safe, dest, budget)
+                        }
+                    ) { done, total -> progress("整理配图　$done / $total") }
+                } else emptyMap()
                 progress("生成连续网页…")
                 val file=File(root,clip.fileName.removeSuffix(".pdf")+".html")
                 val counts=file.outputStream().buffered().use { stream ->
@@ -176,7 +164,7 @@ internal object AnswerFiles {
     }.getOrNull()
 
     suspend fun alternate(context:Context,doc:Ready,fmt:String):File=withContext(Dispatchers.IO){
-        require(fmt=="pdf"||fmt=="md")
+        require(fmt != "html" && doc.clip.supports(fmt))
         val file=File(doc.file.parentFile,doc.file.nameWithoutExtension+"."+fmt)
         if(file.isFile)return@withContext file
         val tmp=File(file.parentFile,".$fmt.tmp")
@@ -207,6 +195,10 @@ internal object AnswerFiles {
                             emit("\n\n")
                         }
                         is AnswerClip.Photo->{
+                            if (part.url !in item.imageUrls) {
+                                emit(AnswerClip.PHOTO_LIMIT_NOTICE + "\n\n")
+                                continue
+                            }
                             val raw=doc.images[part.url]
                             if(raw!=null){
                                 emit("![配图](data:"+mime(raw)+";base64,")

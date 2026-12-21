@@ -138,7 +138,7 @@ class AnswerShareActivity:ComponentActivity(){
 
     private fun share(fmt:String, asFile:Boolean=true){
         val ready=result?:return
-        if(busy || generating || failure || (ready.clip.isBook && fmt != "html"))return
+        if (busy || generating || failure || !ready.clip.supports(fmt)) return
         busy=true
         lifecycleScope.launch{
             try{
@@ -189,6 +189,8 @@ class AnswerShareActivity:ComponentActivity(){
                 val missing = data.counts.missing
                 val warnings = listOfNotNull(
                     if (clip.hasUnknownBody) stringResource(R.string.ux_share_unknown) else null,
+                    if (data.counts.overLimit > 0) stringResource(R.string.answer_over_limit, AnswerClip.MAX_PHOTOS,
+                        data.counts.overLimit) else null,
                     if (missing > 0) stringResource(R.string.answer_missing, missing) else null,
                     if (data.counts.mathFallbacks > 0) stringResource(R.string.answer_math, data.counts.mathFallbacks) else null
                 )
@@ -242,7 +244,8 @@ class AnswerShareActivity:ComponentActivity(){
                     else -> stringResource(R.string.answer_without_comments)
                 }
                 PreviewActions(
-                    summary = stringResource(R.string.answer_summary, clip.characters, clip.photos.size - missing, summary),
+                    summary = stringResource(R.string.answer_summary, clip.characters,
+                        clip.photos.size - missing - data.counts.overLimit, summary),
                     busy = locked, shareable = !failure, title = clip.title, onShare = { share("html") }
                 )
                 if (failure) {
