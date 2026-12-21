@@ -57,6 +57,12 @@ def install_identity(conn: sqlite3.Connection) -> None:
                 UPDATE archive_identity SET generation=generation+1, {table}_count={table}_count-1,
                   uid=CASE WHEN records_count+snapshots_count=1 THEN randomblob(16) ELSE uid END;
             END""")
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='reading_progress'").fetchone():
+            conn.execute("""CREATE TRIGGER IF NOT EXISTS clear_progress_on_wipe
+                 AFTER UPDATE OF uid ON archive_identity
+                 WHEN old.uid != new.uid AND new.records_count=0 AND new.snapshots_count=0 BEGIN
+                 DELETE FROM reading_progress;
+                 END""")
         audit_columns = {row[1] for row in conn.execute("PRAGMA table_info(sync_audit)")}
         for column in ("snapshots_received", "snapshots_skipped", "snapshots_rejected"):
             if column not in audit_columns:

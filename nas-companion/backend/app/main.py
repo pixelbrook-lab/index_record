@@ -12,7 +12,7 @@ from app import __version__
 from app.api.admin_routes import router as admin_router
 from app.api.auth_routes import router as auth_router
 from app.api.deps import AppContainer
-from app.api import library_routes, preservation_routes, drop_routes
+from app.api import library_routes, preservation_routes, drop_routes, reading_routes
 from app.services.backup_inbox import Inbox
 from app.api.media_routes import router as media_router
 from app.api.records_routes import router as records_router
@@ -164,6 +164,7 @@ def create_app(
     app.include_router(media_router)
     app.include_router(admin_router)
     app.include_router(library_routes.router)
+    app.include_router(reading_routes.router)
     app.include_router(library_routes.admin)
     app.include_router(preservation_routes.router)
 

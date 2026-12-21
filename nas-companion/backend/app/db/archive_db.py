@@ -136,6 +136,30 @@ CREATE INDEX IF NOT EXISTS idx_records_starred ON records(is_starred, capture_ti
 CREATE INDEX IF NOT EXISTS idx_records_author_capture ON records(author_name, capture_time DESC);
 CREATE INDEX IF NOT EXISTS idx_records_images_capture ON records(image_count DESC, capture_time DESC);
 
+-- One position per discussion in this archive, shared by the reader's devices.
+-- A target may be read offline before its content has been uploaded.
+CREATE TABLE IF NOT EXISTS reading_progress (
+    platform TEXT NOT NULL,
+    topic_id TEXT NOT NULL,
+    platform_id TEXT NOT NULL,
+    floor INTEGER,
+    opened_at INTEGER NOT NULL,
+    seen_through INTEGER NOT NULL,
+    PRIMARY KEY(platform, topic_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_reading_recent ON reading_progress(opened_at DESC);
+
+-- The existing star and tag values stay on records. Independent clocks keep
+-- a queued mobile edit from undoing a newer edit of the same field on the web.
+CREATE TABLE IF NOT EXISTS reading_marks (
+    record_id INTEGER PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+    later INTEGER NOT NULL DEFAULT 0,
+    later_at INTEGER NOT NULL DEFAULT 0,
+    starred_at INTEGER NOT NULL DEFAULT 0,
+    tags_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_reading_later ON reading_marks(later, later_at DESC);
+
 CREATE TABLE IF NOT EXISTS snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     snap_key TEXT NOT NULL UNIQUE,

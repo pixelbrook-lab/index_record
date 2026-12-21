@@ -21,6 +21,7 @@ from app.services.content_render import (
     default_proxy_url,
     extract_plain_text,
 )
+from app.db.archive_identity import ArchiveGuard, guard_write
 from app.services.relations import _canonical_identity_id, fetch_record_with_relations
 
 router = APIRouter(prefix="/api/v1", tags=["records"])
@@ -375,18 +376,24 @@ def get_record_snapshot_diff(
 def set_record_bookmark(
     record_id: int,
     body: BookmarkPayload,
-    _: AuthPrincipal = Depends(require_auth),
+    expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     now = int(time.time() * 1000)
 
     def _tx(conn):
+        guard_write(conn, expected)
         row = conn.execute("SELECT tags_json FROM records WHERE id = ?", (int(record_id),)).fetchone()
         if row is None:
             return None
         conn.execute(
             "UPDATE records SET is_starred = ?, updated_at = ? WHERE id = ?",
             (1 if body.starred else 0, now, int(record_id)),
+        )
+        conn.execute(
+            """INSERT INTO reading_marks(record_id,starred_at) VALUES(?,?)
+               ON CONFLICT(record_id) DO UPDATE SET starred_at=max(starred_at,excluded.starred_at)""",
+            (record_id, now),
         )
         return json.loads(row["tags_json"] or "[]")
 
@@ -401,7 +408,7 @@ def set_record_bookmark(
 def set_record_tags(
     record_id: int,
     body: TagsPayload,
-    _: AuthPrincipal = Depends(require_auth),
+    expected: ArchiveGuard | None = Depends(require_archive),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
     cleaned: list[str] = []
@@ -414,12 +421,18 @@ def set_record_tags(
     now = int(time.time() * 1000)
 
     def _tx(conn):
+        guard_write(conn, expected)
         row = conn.execute("SELECT is_starred FROM records WHERE id = ?", (int(record_id),)).fetchone()
         if row is None:
             return None
         conn.execute(
             "UPDATE records SET tags_json = ?, updated_at = ? WHERE id = ?",
             (json.dumps(cleaned, ensure_ascii=False), now, int(record_id)),
+        )
+        conn.execute(
+            """INSERT INTO reading_marks(record_id,tags_at) VALUES(?,?)
+               ON CONFLICT(record_id) DO UPDATE SET tags_at=max(tags_at,excluded.tags_at)""",
+            (record_id, now),
         )
         return int(row["is_starred"])
 
