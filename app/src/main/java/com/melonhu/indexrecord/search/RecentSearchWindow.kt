@@ -63,6 +63,7 @@ internal class RecentSearchWindow(private val capacity: Int = 64) {
         if (ids.isEmpty()) return emptyList()
         return lookup(ids).asSequence().filter { row ->
             row.id in ids &&
+                filter.acceptsRole(row) &&
                 (filter.startMillis == null || row.captureTime >= filter.startMillis) &&
                 (filter.endMillis == null || row.captureTime <= filter.endMillis) &&
                 (filter.platforms.isEmpty() || row.platform in filter.platforms) &&

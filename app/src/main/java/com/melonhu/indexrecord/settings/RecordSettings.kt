@@ -303,6 +303,7 @@ object RecordSettings {
         obj.put("platforms", JSONArray(filter.platforms.toList()))
         obj.put("types", JSONArray(filter.types.toList()))
         obj.put("sources", JSONArray(filter.sources.toList()))
+        obj.put("onlyPrimary", filter.onlyPrimary)
         return obj.toString()
     }
 
@@ -322,7 +323,8 @@ object RecordSettings {
             SavedSearchFilter(
                 platforms = readSet("platforms"),
                 types = readSet("types"),
-                sources = readSet("sources")
+                sources = readSet("sources"),
+                onlyPrimary = obj.optBoolean("onlyPrimary", false)
             )
         }.getOrNull()
     }

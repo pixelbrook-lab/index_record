@@ -25,7 +25,13 @@ internal data class SearchFacets(
     }
 }
 
-internal data class SearchThread(val id: RecordIdentity, val title: String = "", val partial: Boolean = false)
+internal data class SearchThread(
+    val id: RecordIdentity,
+    val title: String = "",
+    val partial: Boolean = false,
+    // Missing pages are safe to group only when the capture itself identifies the owner.
+    val anchored: Boolean = !partial
+)
 
 internal data class SearchThreadGroup(
     val thread: SearchThread,
@@ -66,7 +72,8 @@ private fun SearchResultItem.enrich(other: SearchResultItem): SearchResultItem {
             thread == null -> other.thread
             other.thread == null -> thread
             thread.partial && !other.thread.partial -> other.thread
-            thread.title.isBlank() && thread.id == other.thread.id -> other.thread
+            !thread.anchored && other.thread.anchored -> other.thread
+            thread.title.isBlank() && thread.id == other.thread.id -> thread.copy(title = other.thread.title)
             else -> thread
         }
     )
@@ -83,14 +90,19 @@ internal fun mergeSearchHits(
     return rows.values.toList()
 }
 
+internal fun SearchResultItem.discussionKey(): RecordIdentity = thread?.id?.takeIf {
+    thread.anchored && it.platform == record.platform && it.contentId.isNotBlank()
+} ?: record.identity
+
 internal fun groupSearchHits(hits: List<SearchResultItem>): List<SearchThreadGroup> {
-    val rows = hits.groupBy { it.thread?.id ?: it.record.identity }
+    val rows = hits.groupBy { it.discussionKey() }
     return rows.map { (key, matches) ->
         val context = matches.mapNotNull { it.thread }
         val root = matches.firstOrNull { it.record.identity == key }?.record
-        val title = root?.title?.takeIf(String::isNotBlank)
-            ?: context.firstNotNullOfOrNull { it.title.takeIf(String::isNotBlank) }
+        val title = context.firstNotNullOfOrNull { thread -> thread.title.takeIf { thread.anchored && it.isNotBlank() } }
+            ?: root?.title?.takeIf(String::isNotBlank)
             ?: matches.firstNotNullOfOrNull { it.record.title.takeIf(String::isNotBlank) }.orEmpty()
-        SearchThreadGroup(SearchThread(key, title, root == null && context.any { it.partial }), matches)
+        val partial = context.any { it.partial } && (root == null || !RecordContentPolicy.isPrimaryContent(root))
+        SearchThreadGroup(SearchThread(key, title, partial, context.any { it.anchored }), matches)
     }
 }

@@ -212,8 +212,8 @@
     <string name="settings_search_image_cache_limit">圖片搜尋快取上限</string>
     <string name="settings_search_image_cache_unlimited">不限制</string>
     <string name="settings_search_remember_filters">記住上次篩選條件</string>
-    <string name="settings_search_remember_filters_desc">開啟後將在搜尋頁自動記住上次選擇的平台、類型與搜尋來源。</string>
-    <string name="settings_search_result_limit">單次結果數量上限</string>
+    <string name="settings_search_remember_filters_desc">記住上次選擇的平台、類型、搜尋來源和「只看主內容」設定。</string>
+    <string name="settings_search_result_limit">首次顯示的結果數量</string>
     <string name="settings_search_result_limit_value">%1$d 條</string>
 
     <!-- LSPosed Card -->

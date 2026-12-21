@@ -41,6 +41,7 @@ import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.presentation.replySectionPresentation
 import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
+import com.melonhu.indexrecord.ui.search.SearchBodyFrame
 import androidx.compose.runtime.collectAsState
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.ui.components.recordTypeLabel
@@ -107,7 +108,8 @@ fun RecordDetailScreen(
             )
         }
     ) { padding ->
-        DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+        val showDiscussion = detailRecord.platform != "zhihu" || data.snapshot.rootRecord?.recordType !in setOf("article", "pin")
+        val details: @Composable () -> Unit = {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -121,7 +123,7 @@ fun RecordDetailScreen(
                     RecordDetailHeader(detailRecord, onImageClick = onImageClick,
                         onOpenQuestion = questionClick?.let { open -> { open(detailRecord) } })
                 }
-                if (detailRecord.platform != "zhihu" || data.snapshot.rootRecord?.recordType !in setOf("article", "pin")) {
+                if (showDiscussion) {
                     item(key = "discussion-nav") { discussion(detailRecord) }
                 }
                 item { RecordDetailBody(detailRecord, onImageClick) }
@@ -155,6 +157,9 @@ fun RecordDetailScreen(
                 }
                 item { Spacer(modifier = Modifier.height(32.dp)) }
             }
+        }
+        DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+            SearchBodyFrame(detailRecord, listState, if (showDiscussion) 2 else 1, details)
         }
     }
 

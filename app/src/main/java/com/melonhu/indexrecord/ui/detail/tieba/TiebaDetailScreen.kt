@@ -53,6 +53,9 @@ import com.melonhu.indexrecord.data.model.TiebaMetadata
 import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.viewmodel.DetailLoadState
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
+import com.melonhu.indexrecord.ui.search.SearchBodyFrame
+import com.melonhu.indexrecord.ui.search.currentSearchAnchor
+import com.melonhu.indexrecord.ui.search.highlightKeywords
 import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.delay
 
@@ -82,6 +85,7 @@ fun TiebaDetailScreen(
     val floors = data.floors.map { it.toEntity() }
     val repliesByParent = data.repliesByParent.mapValues { (_, values) -> values.map { it.toEntity() } }
     val isThread = current.recordType == "lou" && !showFirstFloorReplies
+    val searchAnchor = currentSearchAnchor(current)
     val floor = data.floor?.toEntity()
     val replies = data.replies.map { it.toEntity() }
     val activeListState = if (showFirstFloorReplies) firstFloorListState else listState
@@ -101,7 +105,7 @@ fun TiebaDetailScreen(
         if (data.loadState == DetailLoadState.Ready && current.recordType == "comment") {
             val index = replies.indexOfFirst { it.platformId == current.platformId }
             if (index >= 0) {
-                if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                if (searchAnchor == null && listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
                     listState.scrollToItem(index + 1)
                 }
                 highlightedReplyId = current.platformId
@@ -138,7 +142,7 @@ fun TiebaDetailScreen(
             )
         }
     ) { padding ->
-        DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+        val details: @Composable () -> Unit = {
             LazyColumn(
                 state = activeListState,
                 modifier = Modifier.fillMaxSize(),
@@ -167,7 +171,7 @@ fun TiebaDetailScreen(
                             }
                         }
                         Text(
-                            threadTitle,
+                            highlightKeywords(threadTitle, searchAnchor?.terms.orEmpty()),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(vertical = 12.dp)
@@ -270,6 +274,15 @@ fun TiebaDetailScreen(
                 }
                 item(key = "end") { Spacer(Modifier.height(24.dp)) }
             }
+        }
+        DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+            val target = when {
+                searchAnchor == null || showFirstFloorReplies -> -1
+                current.recordType == "comment" -> replies.indexOfFirst { it.platformId == current.platformId }
+                    .let { if (it < 0) -1 else it + 1 }
+                else -> 0
+            }
+            SearchBodyFrame(current, activeListState, target, details)
         }
     }
     if (viewerUrls.isNotEmpty()) {

@@ -212,8 +212,8 @@
     <string name="settings_search_image_cache_limit">图片搜索缓存上限</string>
     <string name="settings_search_image_cache_unlimited">不限制</string>
     <string name="settings_search_remember_filters">记住上次筛选条件</string>
-    <string name="settings_search_remember_filters_desc">开启后将在搜索页自动记住上次选择的平台、类型与搜索来源。</string>
-    <string name="settings_search_result_limit">单次结果数量上限</string>
+    <string name="settings_search_remember_filters_desc">记住上次选择的平台、类型、搜索来源和“只看主内容”开关。</string>
+    <string name="settings_search_result_limit">首次显示的结果数量</string>
     <string name="settings_search_result_limit_value">%1$d 条</string>
 
     <!-- LSPosed Card -->

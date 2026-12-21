@@ -38,7 +38,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.melonhu.indexrecord.R
@@ -47,6 +46,7 @@ import com.melonhu.indexrecord.presentation.contentSnippet
 import com.melonhu.indexrecord.presentation.recordListPresentation
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
+import com.melonhu.indexrecord.search.searchHighlightRanges
 import com.melonhu.indexrecord.ui.components.HomeRecordCard
 import com.melonhu.indexrecord.ui.components.StatisticCount
 import com.melonhu.indexrecord.ui.theme.getPlatformThemeColor
@@ -61,7 +61,8 @@ internal fun SearchResultCard(
     highlightTerms: List<String>,
     onClick: () -> Unit,
     onImageClick: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
-    wasSelected: Boolean = false
+    wasSelected: Boolean = false,
+    onSnippet: (SearchMatchSource) -> Unit = { onClick() }
 ) {
     val record = item.record
     val primaryTerm = highlightTerms.firstOrNull().orEmpty()
@@ -179,7 +180,7 @@ internal fun SearchResultCard(
                     Surface(
                         color = theme.container,
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().clickable { onSnippet(SearchMatchSource.TEXT_EXACT) }
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Row(
@@ -222,7 +223,7 @@ internal fun SearchResultCard(
                 Surface(
                     color = theme.container,
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().clickable { onSnippet(SearchMatchSource.TEXT_SEMANTIC) }
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         Row(
@@ -574,53 +575,15 @@ private fun getSourceColorTheme(source: SearchMatchSource, isDark: Boolean): Sou
 }
 
 @Composable
-internal fun highlightKeywords(text: String, terms: List<String>): AnnotatedString {
-    if (text.isEmpty() || terms.isEmpty()) return AnnotatedString(text)
-    val validTerms = terms.filter { it.isNotBlank() }
-    if (validTerms.isEmpty()) return AnnotatedString(text)
+internal fun highlightKeywords(text: String, terms: List<String>): AnnotatedString = remember(text, terms) {
+    highlightedText(AnnotatedString(text), searchHighlightRanges(text, terms))
+}
 
-    val ranges = ArrayList<IntRange>()
-    for (term in validTerms) {
-        var start = 0
-        while (start < text.length) {
-            val idx = text.indexOf(term, start, ignoreCase = true)
-            if (idx < 0) break
-            ranges.add(idx until (idx + term.length))
-            start = idx + term.length
-        }
-    }
-    if (ranges.isEmpty()) return AnnotatedString(text)
-
-    ranges.sortWith(compareBy<IntRange> { it.first }.thenByDescending { it.last })
-    val merged = ArrayList<IntRange>(ranges.size)
-    for (r in ranges) {
-        val last = merged.lastOrNull()
-        if (last == null || r.first > last.last + 1) {
-            merged.add(r)
-        } else if (r.last > last.last) {
-            merged[merged.lastIndex] = last.first..r.last
-        }
-    }
-
-    val highlightStyle = SpanStyle(
-        background = Color(0xFFFDE047),
-        color = Color.Black,
-        fontWeight = FontWeight.Bold
-    )
-
+internal fun highlightedText(original: AnnotatedString, ranges: List<IntRange>): AnnotatedString {
+    if (ranges.isEmpty()) return original
+    val style = SpanStyle(background = Color(0xFFFDE047), color = Color.Black, fontWeight = FontWeight.Bold)
     return buildAnnotatedString {
-        var cursor = 0
-        for (r in merged) {
-            if (r.first > cursor) {
-                append(text.substring(cursor, r.first))
-            }
-            withStyle(highlightStyle) {
-                append(text.substring(r.first, r.last + 1))
-            }
-            cursor = r.last + 1
-        }
-        if (cursor < text.length) {
-            append(text.substring(cursor))
-        }
+        append(original)
+        for (range in ranges) addStyle(style, range.first, range.last + 1)
     }
 }

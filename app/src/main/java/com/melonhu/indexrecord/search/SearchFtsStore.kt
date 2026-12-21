@@ -1196,8 +1196,10 @@ internal class SearchFtsStore(
                 idx
             }
         }
-        if (filter.types.isNotEmpty()) {
-            val pairs = filter.types.mapNotNull { key ->
+        if (filter.onlyPrimary && filter.scopedTypes.isEmpty()) {
+            conditions.add("0")
+        } else if (filter.scopedTypes.isNotEmpty()) {
+            val pairs = filter.scopedTypes.mapNotNull { key ->
                 if (':' !in key) null else key.substringBefore(':') to key.substringAfter(':')
             }
             if (pairs.isNotEmpty()) {

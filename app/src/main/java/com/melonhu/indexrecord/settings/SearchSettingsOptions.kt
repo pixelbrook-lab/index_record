@@ -93,5 +93,6 @@ internal object SearchSettingsDefaults {
 internal data class SavedSearchFilter(
     val platforms: Set<String> = emptySet(),
     val types: Set<String> = emptySet(),
-    val sources: Set<String> = emptySet()
+    val sources: Set<String> = emptySet(),
+    val onlyPrimary: Boolean = false
 )
