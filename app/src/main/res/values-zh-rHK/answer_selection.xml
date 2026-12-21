@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="answer_book_hint">請從目前回答和本機儲存的同題回答中勾選至少兩篇。按勾選順序產生一個離線 HTML 檔案。</string>
+    <string name="answer_book_large">篇幅過長，請減少合訂的回答數量。</string>
+    <string name="answer_book_summary">同題回答 %1$d 篇 · 僅 HTML</string>
+    <string name="answer_changed">無法核對所選回答，請重新開啟清單再選。</string>
+    <string name="answer_current">目前回答</string>
+    <string name="answer_hide_part">收起段落</string>
+    <string name="answer_images_progress">整理配圖 %1$s</string>
+    <string name="answer_incomplete">這筆記錄只有摘要或部分內文。請在知乎展開完整回答後再分享。</string>
+    <string name="answer_load_error">暫時無法讀取本機儲存的回答。</string>
+    <string name="answer_math">%1$d 處公式保留原文</string>
+    <string name="answer_missing">%1$d 張配圖未載入</string>
+    <string name="answer_nas_unavailable">封存庫暫時無法讀取，請檢查 NAS 連線。</string>
+    <string name="answer_nas_unfilled">未能從封存庫補齊新的圖片。</string>
+    <string name="answer_no_author">未記錄作者</string>
+    <string name="answer_no_others">本機暫時沒有其他可合訂的同題回答。</string>
+    <string name="answer_part_summary">已選 %1$d 段</string>
+    <string name="answer_picker_failed">無法開啟檔案選擇器</string>
+    <string name="answer_picture">配圖</string>
+    <string name="answer_platform">知乎</string>
+    <string name="answer_prepare_failed">未能產生檔案，請先展開回答或換一篇較短的回答再試。</string>
+    <string name="answer_preparing">正在排版…</string>
+    <string name="answer_preview">小茵 · 網頁預覽</string>
+    <string name="answer_previous_kept">未能產生新檔案，已保留上次預覽。</string>
+    <string name="answer_restore_original">還原單篇</string>
+    <string name="answer_save_failed">儲存失敗，請換一個目錄重試</string>
+    <string name="answer_saved">網頁已儲存</string>
+    <string name="answer_select_hint">按原文順序保留所選段落和配圖。略過的段落以省略號隔開。</string>
+    <string name="answer_selection_count">已選 %1$d / %2$d</string>
+    <string name="answer_send_failed">檔案分享失敗，請檢查下載目錄或選擇臨時分享</string>
+    <string name="answer_send_md">分享 Markdown 檔案</string>
+    <string name="answer_send_pdf">分享 PDF 檔案</string>
+    <string name="answer_share">分享知乎回答</string>
+    <string name="answer_show_part">展開段落</string>
+    <string name="answer_summary">%1$d 字 · %2$d 張圖 · %3$s</string>
+    <string name="answer_temp_failed">未能臨時分享，請儲存後重試</string>
+    <string name="answer_text_only">僅排內文</string>
+    <string name="answer_unknown_question">沒有可靠的問題編號，無法合併回答。</string>
+    <string name="answer_without_comments">不含評論</string>
+</resources>

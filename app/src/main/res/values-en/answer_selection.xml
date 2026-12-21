@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="answer_book_hint">Select at least two answers to the same question. Your current answer and locally saved answers are available. One offline HTML file follows the order you select.</string>
+    <string name="answer_book_large">This collection is too large. Select fewer answers.</string>
+    <string name="answer_book_summary">%1$d answers · HTML only</string>
+    <string name="answer_changed">Could not verify the selected answers. Reopen this list and select again.</string>
+    <string name="answer_current">Current answer</string>
+    <string name="answer_hide_part">Collapse paragraph</string>
+    <string name="answer_images_progress">Preparing images %1$s</string>
+    <string name="answer_incomplete">Only an excerpt or a partial answer is available. Expand the answer in Zhihu before sharing.</string>
+    <string name="answer_load_error">Unable to read the answers saved on this device.</string>
+    <string name="answer_math">%1$d formulas kept as text</string>
+    <string name="answer_missing">%1$d images missing</string>
+    <string name="answer_nas_unavailable">Archive unavailable. Check the NAS connection.</string>
+    <string name="answer_nas_unfilled">No additional images could be restored from the archive.</string>
+    <string name="answer_no_author">Author not recorded</string>
+    <string name="answer_no_others">No other saved answers to this question are available.</string>
+    <string name="answer_part_summary">%1$d parts selected</string>
+    <string name="answer_picker_failed">Could not open the file picker</string>
+    <string name="answer_picture">Image</string>
+    <string name="answer_platform">Zhihu</string>
+    <string name="answer_prepare_failed">Unable to prepare the file. Expand the answer or try a shorter answer.</string>
+    <string name="answer_preparing">Preparing preview…</string>
+    <string name="answer_preview">Index Record · Preview</string>
+    <string name="answer_previous_kept">Could not create a new file. The previous preview is still available.</string>
+    <string name="answer_restore_original">Original answer</string>
+    <string name="answer_save_failed">Could not save. Try a different folder.</string>
+    <string name="answer_saved">Web page saved</string>
+    <string name="answer_select_hint">Selected paragraphs and images keep their original order. An ellipsis marks gaps.</string>
+    <string name="answer_selection_count">Selected %1$d of %2$d</string>
+    <string name="answer_send_failed">Could not share the file. Check Downloads or use temporary sharing.</string>
+    <string name="answer_send_md">Share Markdown file</string>
+    <string name="answer_send_pdf">Share PDF file</string>
+    <string name="answer_share">Share Zhihu answers</string>
+    <string name="answer_show_part">Expand paragraph</string>
+    <string name="answer_summary">%1$d characters · %2$d images · %3$s</string>
+    <string name="answer_temp_failed">Unable to share temporarily. Save first and retry.</string>
+    <string name="answer_text_only">Text only</string>
+    <string name="answer_unknown_question">Cannot combine answers without a verified question ID.</string>
+    <string name="answer_without_comments">No comments</string>
+</resources>

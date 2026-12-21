@@ -3,6 +3,8 @@ package com.melonhu.indexrecord.share
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.RecordContent
+import com.melonhu.indexrecord.data.model.ZhihuBody
+import com.melonhu.indexrecord.data.model.zhihuBody
 import com.melonhu.indexrecord.markdown.*
 import org.jsoup.Jsoup
 import java.io.ByteArrayInputStream
@@ -15,8 +17,14 @@ internal data class AnswerClip(
     val title: String,
     val author: String,
     val source: String,
-    val blocks: List<Part>
+    val blocks: List<Part>,
+    val question: String? = null,
+    val bodyState: ZhihuBody = ZhihuBody.UNKNOWN,
+    val selected: Set<Int> = emptySet(),
+    val chapters: List<Chapter> = emptyList(),
+    val inputBytes: Int = 0
 ) {
+    data class Chapter(val start: Int, val author: String, val source: String, val body: ZhihuBody)
     sealed interface Part
     enum class Kind { TEXT, HEADING, QUOTE, CODE, NOTE, EQUATION }
     data class Run(val value: String, val bold: Boolean = false, val math: Boolean = false)
@@ -24,22 +32,37 @@ internal data class AnswerClip(
     data class Photo(val url: String, val caption: String) : Part
     data object Rule : Part
 
+    val isBook get() = chapters.isNotEmpty()
+    val isSelection get() = selected.isNotEmpty()
+    val answerId: String? get() = canonicalAnswer.matchEntire(source)?.groupValues?.get(1)
+    val hasUnknownBody get() = if (isBook) chapters.any { it.body == ZhihuBody.UNKNOWN } else bodyState == ZhihuBody.UNKNOWN
     val characters: Int get() = blocks.filterIsInstance<Paragraph>().sumOf { p -> p.runs.sumOf { it.value.length } }
     val photos: List<Photo> get() = blocks.filterIsInstance<Photo>()
     val fileName: String get() {
         val name = title.replace(Regex("""[\p{Cntrl}\\/:*?"<>|]+"""), " ").trim().trim('.')
         val cut = name.offsetByCodePoints(0, name.codePointCount(0, name.length).coerceAtMost(48))
-        return name.take(cut).trim().ifBlank { "知乎回答" } + ".pdf"
+        val suffix = when {
+            isBook -> "（" + chapters.size + " 篇回答）"
+            isSelection -> "（节选）"
+            else -> ""
+        }
+        return name.take(cut).trim().ifBlank { "知乎回答" } + suffix + ".pdf"
     }
 
     companion object {
         const val MAX_BYTES = 3 * 1024 * 1024
         const val MAX_EXTRA = 350_000
+        const val MAX_PARTS = 6000
+        private val canonicalAnswer = Regex("https://www[.]zhihu[.]com/answer/([1-9][0-9]{0,24})")
 
         fun bodyFromRecord(r: RecordContent): String {
             require(r.platform == "zhihu" && r.recordType == "answer")
-            val answer = r.platformId.removePrefix("zhihu_answer_").takeIf { it.matches(Regex("[0-9]{1,25}")) }
+            val state = r.zhihuBody()
+            require(state.canShareAsAnswer) { "回答尚未展开" }
+            val answer = r.zhihuAnswerId()
             return com.google.gson.JsonObject().apply {
+                addProperty("question", r.verifiedQuestion())
+                addProperty(ZhihuBody.FIELD, state.wire)
                 addProperty("title", r.title)
                 addProperty("author", r.authorName)
                 addProperty("source", if (answer != null) "https://www.zhihu.com/answer/$answer" else "")
@@ -69,6 +92,12 @@ internal data class AnswerClip(
                 }
                 output.toString("UTF-8")
             }
+            return parseJson(raw, fromPage)
+        }
+
+        internal fun parseJson(raw: String, fromPage: Boolean): AnswerClip {
+            val inputBytes = raw.toByteArray().size
+            require(inputBytes <= MAX_BYTES) { "回答篇幅过长" }
             val obj = JsonParser.parseString(raw).asJsonObject
             fun field(k: String) = obj.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
             val title = field("title").replace(Regex("""\s*[-–—]\s*知乎\s*$"""), "")
@@ -76,22 +105,31 @@ internal data class AnswerClip(
             val author = field("author").lineSequence().firstOrNull()?.trim().orEmpty().take(64)
             val source = cleanSource(field("source"))
             val body = field("body")
-            require(body.isNotBlank() && obj.get("expand")?.asBoolean != true) { "请先展开完整回答，再分享" }
+            val declared = ZhihuBody.entries.firstOrNull { it.wire == field(ZhihuBody.FIELD) }
+            val state = declared ?: if (fromPage) ZhihuBody.BODY else ZhihuBody.UNKNOWN
+            require(ZhihuBody.classify(obj, body.isNotBlank()).canShareAsAnswer)
+            require(state.canShareAsAnswer && body.isNotBlank() && obj.get("expand")?.asBoolean != true) {
+                "请先展开完整回答，再分享"
+            }
+            val question = if (fromPage) questionFromSource(field("source")) else {
+                field("question").takeIf(questionKey::matches)
+            }
             val format = if (fromPage) RecordBodyFormat.HTML else RecordBodyFormat.fromStorage(field("format"))
             val doc = if (format == RecordBodyFormat.HTML) {
                 val root = Jsoup.parseBodyFragment(body).body()
                 root.select("script,style,iframe,noscript,button,nav,aside,footer,header,form,.Comments,.CommentList,.ContentItem-actions,.Recommendations,.Adblock,.AuthorInfo,[hidden]").remove()
                 htmlToMdAst(root.html())
             } else contentToMdAst(body, format.renderingFormat, format.enableMath)
-            val parts = Blocks().apply { collect(doc) }.parts
+            val parts = Blocks(splitLines = format.renderingFormat == MarkdownContentFormat.PLAIN_TEXT).apply { collect(doc) }.parts
             require(parts.any { it is Paragraph || it is Photo }) { "当前没有可排版的内容，请在知乎展开回答" }
-            require(parts.size <= 6000) { "篇幅过长，请选择更短的回答" }
-            return AnswerClip(title, author, source, parts)
+            require(parts.size <= MAX_PARTS) { "篇幅过长，请选择更短的回答" }
+            return AnswerClip(title, author, source, parts, question, state, inputBytes = inputBytes)
         }
 
         fun cleanSource(value: String): String {
-            val path = runCatching { URI(value).path }.getOrNull().orEmpty()
-            val id = Regex("""(?:^|/)answers?/(?:v2/)?(\d{1,25})(?:/|$)""").find(path)?.groupValues?.get(1) ?: return ""
+            val path = zhihuPath(value) ?: return ""
+            val id = Regex("""/(?:question/[1-9][0-9]{0,24}/|appview/v2/|(?:api/)?v4/)?answers?/(?:v2/)?([1-9][0-9]{0,24})/?""")
+                .matchEntire(path)?.groupValues?.get(1) ?: return ""
             return "https://www.zhihu.com/answer/$id"
         }
 
@@ -114,7 +152,7 @@ internal data class AnswerClip(
         }
     }
 
-    private class Blocks {
+    private class Blocks(private val splitLines: Boolean) {
         val parts = ArrayList<Part>()
         fun collect(node: MdNode, kind: Kind = Kind.TEXT, prefix: String = "") {
             when (node) {
@@ -151,7 +189,7 @@ internal data class AnswerClip(
                             is MdInlineCode -> runs.add(Run(n.literal,true))
                             is MdInlineMath -> runs.add(Run(n.formula, math = true))
                             is MdMathBlock -> runs.add(Run(n.formula, math = true))
-                            is MdHardLineBreak -> runs.add(Run("\n"))
+                            is MdHardLineBreak -> if (splitLines) flush() else runs.add(Run("\n"))
                             is MdFootnoteReference -> runs.add(Run("[${n.index}]"))
                             is MdImage -> {
                                 flush()

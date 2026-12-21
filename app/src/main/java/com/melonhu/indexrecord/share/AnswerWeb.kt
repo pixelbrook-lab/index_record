@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.share
 
 import java.io.File
+import com.melonhu.indexrecord.data.model.ZhihuBody
 import com.melonhu.indexrecord.share.OfflineHtml.escape as esc
 import com.melonhu.indexrecord.share.OfflineHtml.base64
 import java.io.OutputStream
@@ -35,7 +36,17 @@ hr{border:0;border-top:1px solid var(--rule);margin:1.8em 0}
 .equation{text-align:center}
 .math{display:inline-block;vertical-align:middle;max-width:100%;height:auto;background:#fff;border-radius:2px}
 footer{border-top:1px solid var(--rule);padding-top:18px;margin-top:30px;font-size:13px;color:var(--faint)}
-footer a{color:var(--blue);text-decoration:none}
+nav{margin-top:18px}
+nav ol{padding-left:1.6em;margin:10px 0 0}
+nav li{padding:4px 0}
+nav li::marker{color:var(--faint)}
+nav a,footer a,.chapter-meta a,.back a{color:var(--blue);text-decoration:none}
+.chapter{scroll-margin-top:24px}
+.chapter+.chapter{border-top:1px solid var(--rule);margin-top:36px;padding-top:28px}
+.chapter>h2:first-child{font-size:1.32em;margin:0}
+.chapter-meta,.back{font-size:14px;line-height:1.65;color:var(--faint)}
+.chapter-meta{margin:6px 0 22px}
+.back{margin-top:22px;text-align:right}
 @media(min-width:720px){body{font-size:18px}article{padding-top:50px}}
 """
     data class FormulaImage(val bytes:ByteArray,val width:Int)
@@ -46,14 +57,43 @@ footer a{color:var(--blue);text-decoration:none}
         mime:(File)->String?,equation:(String,Boolean)->FormulaImage?,active:()->Unit
     ):Counts {
         fun emit(text:String) {out.write(text.toByteArray())}
-        emit("""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${esc(clip.title)}</title><style>$CSS</style></head><body><article><header><div class="kicker">知乎回答</div><h1>${esc(clip.title)}</h1>""")
+        val label = when {
+            clip.isBook -> "知乎 · 同题回答 " + clip.chapters.size + " 篇"
+            clip.isSelection -> "知乎 · 回答节选"
+            else -> "知乎回答"
+        }
+        emit("""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"><title>${esc(clip.title)}</title><style>$CSS</style></head><body><article><header id="contents"><div class="kicker">$label</div><h1>${esc(clip.title)}</h1>""")
         if(clip.author.isNotBlank())emit("""<div class="by">作者　<b>${esc(clip.author)}</b></div>""")
+        if (clip.isBook) {
+            emit("""<nav aria-label="回答目录"><ol>""")
+            clip.chapters.forEachIndexed { index, chapter ->
+                require(chapter.body.canShareAsAnswer && chapter.source.isNotEmpty() &&
+                    AnswerClip.cleanSource(chapter.source) == chapter.source)
+                emit("""<li><a href="#answer-${index + 1}">${esc(chapter.author.ifBlank { "未记录作者" })}</a></li>""")
+            }
+            emit("</ol></nav>")
+        } else {
+            require(clip.bodyState.canShareAsAnswer)
+            if (clip.hasUnknownBody) emit("""<div class="note">此份记录的正文完整性未知</div>""")
+        }
         emit("</header><main>")
         var missing=0
         var fallback=0
         var embedded=0L
-        for(part in clip.blocks) {
+        fun endChapter() = emit("""<div class="back"><a href="#contents">回到目录 ↑</a></div></section>""")
+        var chapterIndex = 0
+        for((index,part) in clip.blocks.withIndex()) {
             active()
+            val chapter = clip.chapters.getOrNull(chapterIndex)
+            if (chapter != null && chapter.start == index) {
+                if (chapterIndex > 0) endChapter()
+                chapterIndex++
+                val author = esc(chapter.author.ifBlank { "未记录作者" })
+                emit("""<section class="chapter" id="answer-$chapterIndex"><h2>$author</h2>""")
+                emit("""<div class="chapter-meta">第 $chapterIndex 篇 · <a href="${esc(chapter.source)}" rel="noreferrer noopener">查看知乎原文 ↗</a>""")
+                if (chapter.body == ZhihuBody.UNKNOWN) emit(" · 正文完整性未知")
+                emit("</div>")
+            }
             when(part){
                 is AnswerClip.Paragraph -> {
                     val tag=when(part.kind){
@@ -99,6 +139,10 @@ footer a{color:var(--blue);text-decoration:none}
                 }
                 AnswerClip.Rule->emit("<hr>")
             }
+        }
+        if (clip.isBook) {
+            require(chapterIndex == clip.chapters.size)
+            endChapter()
         }
         emit("</main>")
         if(clip.source.matches(Regex("https://www[.]zhihu[.]com/answer/[0-9]{1,25}")))
