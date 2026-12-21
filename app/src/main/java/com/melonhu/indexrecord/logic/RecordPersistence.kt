@@ -414,6 +414,9 @@ private fun metadata(record: UniversalRecord): JsonObject = JsonParser.parseStri
 private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
 private object ZhihuPersistence : PlatformPersistence {
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) =
+        com.melonhu.indexrecord.data.model.mergeZhihuBody(existing, incoming)
+
     override fun shouldSnapshot(record: UniversalRecord, captured: UniversalRecord): Boolean {
         if (ZhihuQuestionParser.isAuxiliaryQuestion(record) || ZhihuQuestionParser.isAuxiliaryQuestion(captured)) {
             return false

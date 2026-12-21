@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.parser.zhihu
 
 import com.google.gson.Gson
+import com.melonhu.indexrecord.data.model.ZhihuBody
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.model.RawData
@@ -59,9 +60,9 @@ object ZhihuAnswerParser {
         val jsonParams = JsonParser.parseString(raw.json).asJsonObject
         val answerId = jsonParams.safeString("id").ifBlank { cleanUrl.trimEnd('/').substringAfterLast('/') }
         if (answerId.isBlank()) return null
-        val rawContent = jsonParams.safeString("content")
+        val actualBody = jsonParams.safeString("content")
             .ifBlank { jsonParams.safeObject("paid_info")?.safeString("content").orEmpty() }
-            .ifBlank { jsonParams.safeString("excerpt") }
+        val rawContent = actualBody.ifBlank { jsonParams.safeString("excerpt") }
         if (rawContent.isBlank()) return null
         val content = zhihuHtmlToMarkdown(rawContent)
 
@@ -76,6 +77,7 @@ object ZhihuAnswerParser {
         val questionId = questionData?.safeString("id") ?: ""
 
         val extraJson = JsonObject()
+        extraJson.addProperty(ZhihuBody.FIELD, ZhihuBody.classify(jsonParams, actualBody.isNotBlank()).wire)
         for (field in listOf("voteup_count", "comment_count", "updated_time", "created_time", "ip_info")) {
             if (jsonParams.has(field) && !jsonParams.get(field).isJsonNull) {
                 val targetField = when (field) {
@@ -167,6 +169,7 @@ object ZhihuAnswerParser {
 
         val extraJson = JsonObject()
         extraJson.addProperty("parse_mode", "html_script")
+        extraJson.addProperty(ZhihuBody.FIELD, ZhihuBody.classify(answerData, rawContent.isNotBlank()).wire)
 
         val fieldsToExtract = listOf("voteupCount", "commentCount", "updatedTime", "createdTime", "ipInfo")
         for (field in fieldsToExtract) {

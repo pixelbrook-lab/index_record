@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.parser.zhihu
 
 import com.google.gson.Gson
+import com.melonhu.indexrecord.data.model.ZhihuBody
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.melonhu.indexrecord.data.model.RawData
@@ -32,8 +33,8 @@ object ZhihuItemV2Parser {
         if (id.isBlank()) return null
 
         val structuredContent = itemObj.safeObject("structured_content")
-        var content = zhihuStructuredContentToMarkdown(structuredContent)
-            .ifBlank { itemObj.safeString("excerpt") }
+        val richBody = zhihuStructuredContentToMarkdown(structuredContent)
+        var content = richBody.ifBlank { itemObj.safeString("excerpt") }
 
         val imageListObj = itemObj.safeObject("image_list")
         val images = imageListObj?.safeArray("images")
@@ -133,6 +134,12 @@ object ZhihuItemV2Parser {
                 )
             }
             "answer" -> {
+                val fromExcerpt = richBody.isBlank() && itemObj.safeString("excerpt").isNotBlank()
+                val kind = if (fromExcerpt) ZhihuBody.EXCERPT else {
+                    val signal = ZhihuBody.classify(itemObj, true)
+                    if (signal == ZhihuBody.PARTIAL) signal else ZhihuBody.UNKNOWN
+                }
+                extraJson.addProperty(ZhihuBody.FIELD, kind.wire)
                 val questionObj = itemObj.safeObject("question")
                 val questionId = questionObj?.safeString("id") ?: ""
                 val questionTitle = questionObj?.safeString("title")

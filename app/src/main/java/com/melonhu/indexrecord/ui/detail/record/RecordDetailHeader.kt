@@ -1,5 +1,8 @@
 package com.melonhu.indexrecord.ui.detail.record
 
+import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.data.model.ZhihuBody
+import com.melonhu.indexrecord.data.model.zhihuBody
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -95,5 +98,20 @@ internal fun RecordDetailHeader(
         }
     }
 
+    if (record.platform == "zhihu" && record.recordType == "answer") {
+        val state = record.zhihuBody()
+        val label = when (state) {
+            ZhihuBody.BODY -> R.string.ux_share_full
+            ZhihuBody.EXCERPT -> R.string.ux_share_excerpt
+            ZhihuBody.PARTIAL -> R.string.ux_share_expand
+            ZhihuBody.UNKNOWN -> R.string.ux_share_unknown
+        }
+        Text(
+            androidx.compose.ui.res.stringResource(label),
+            modifier = Modifier.padding(top = 8.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (state.canShareAsAnswer) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary
+        )
+    }
     HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 }

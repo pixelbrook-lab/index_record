@@ -382,6 +382,14 @@ def _normalize_snapshot_payload(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _answer_body_state(item: dict[str, Any]) -> str:
+    try:
+        value = json.loads(item.get("extra_metadata") or "{}").get("zhihu_body")
+    except (ValueError, TypeError, AttributeError):
+        return "unknown"
+    return value if value in ("body", "partial", "excerpt") else "unknown"
+
+
 def _merge_json_dicts(older_json: str, newer_json: str) -> str:
     try:
         older = json.loads(older_json) if older_json else {}
@@ -685,14 +693,32 @@ class ArchiveDB:
                         str(fallback_src.get("extra_fields_json") or "{}"),
                         str(primary_src.get("extra_fields_json") or "{}"),
                     )
+                    body_source = primary_src
+                    if rec["platform"] == "zhihu" and rec["record_type"] == "answer":
+                        incoming_kind = _answer_body_state(primary_src)
+                        existing_kind = _answer_body_state(fallback_src)
+                        # An excerpt can update counters, but must not demote a readable answer.
+                        # Full edits are allowed to shorten an answer, regardless of word count.
+                        if fallback_src.get("content") and (
+                            not primary_src.get("content")
+                            or (incoming_kind == "excerpt" and existing_kind != "excerpt")
+                            or (incoming_kind == "partial" and existing_kind in ("body", "unknown"))
+                        ):
+                            body_source = fallback_src
+                            chosen_content = body_source["content"]
+                            chosen_format = body_source["content_format"]
+                        if "zhihu_body" in merged_extra_meta:
+                            merged_extra_meta = _merge_json_dicts(
+                                merged_extra_meta, json.dumps({"zhihu_body": _answer_body_state(body_source)})
+                            )
                     merged_plain = extract_plain_text(chosen_content, chosen_format)
                     merged_images = extract_image_urls(chosen_content, chosen_format, merged_extra_meta)
                     merged_record_type = _pick("record_type")
-                    merged_title = _pick("title")
+                    merged_title = body_source.get("title") or _pick("title")
                     merged_author_id = _pick("author_id")
                     merged_author_name = _pick("author_name")
                     merged_author_avatar = _pick("author_avatar")
-                    merged_source_url = _pick("source_url")
+                    merged_source_url = body_source.get("source_url") or _pick("source_url")
                     merged_parent_id = _pick("parent_id")
                     merged_source_app = primary_src.get("source_app") or fallback_src.get("source_app")
                     merged_publish = max(int(row["publish_time"]), int(rec["publish_time"]))
