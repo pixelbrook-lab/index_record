@@ -11,7 +11,8 @@ internal data class NasOutboxStatus(
     val lastReconciledAt: Long = 0,
     val countsReliable: Boolean = false,
     val nextRetryAt: Long = 0,
-    val lastIssue: String? = null
+    val lastIssue: String? = null,
+    val oldestWaitingAt: Long = 0
 )
 
 /**
@@ -49,6 +50,12 @@ internal class NasOutbox(private val file: File) : AutoCloseable {
                     kind INTEGER NOT NULL, row_id INTEGER NOT NULL, fresh INTEGER NOT NULL,
                     UNIQUE(kind,row_id))""")
                 connection.exec("CREATE INDEX IF NOT EXISTS dispatch ON pending(kind,seq)")
+                val hasTimestamp = connection.prepare("SELECT 1 FROM pragma_table_info('pending') WHERE name='queued_at'").use { it.step() }
+                if (!hasTimestamp) {
+                    // Old entries have no known enqueue time. Keep zero and avoid inventing a date.
+                    connection.exec("ALTER TABLE pending ADD COLUMN queued_at INTEGER NOT NULL DEFAULT 0")
+                }
+                connection.exec("CREATE INDEX IF NOT EXISTS queue_age ON pending(queued_at)")
                 connection.exec("""CREATE TABLE IF NOT EXISTS acknowledged(
                     kind INTEGER NOT NULL, k TEXT NOT NULL, captured INTEGER NOT NULL,
                     signature TEXT, ack_time INTEGER NOT NULL, PRIMARY KEY(kind,k)) WITHOUT ROWID""")
@@ -119,7 +126,8 @@ internal class NasOutbox(private val file: File) : AutoCloseable {
             pendingSnapshots = scalar("SELECT count(*) FROM pending WHERE kind=2"),
             lastReconciledAt = last,
             countsReliable = last > 0L,
-            nextRetryAt = nextRetryAt()
+            nextRetryAt = nextRetryAt(),
+            oldestWaitingAt = scalar("SELECT queued_at FROM pending ORDER BY queued_at LIMIT 1")
         )
     }
 
@@ -143,12 +151,14 @@ internal class NasOutbox(private val file: File) : AutoCloseable {
     private fun insert(kind: Int, ids: LongArray, fresh: Boolean) {
         if (ids.isEmpty()) return
         val conflict = if (fresh) "REPLACE" else "IGNORE"
-        db.prepare("INSERT OR $conflict INTO pending(kind,row_id,fresh) VALUES(?,?,?)").use { stmt ->
+        val now = System.currentTimeMillis()
+        db.prepare("INSERT OR $conflict INTO pending(kind,row_id,fresh,queued_at) VALUES(?,?,?,?)").use { stmt ->
             for (id in ids) {
                 if (id <= 0L) continue
                 stmt.bindInt(1, kind)
                 stmt.bindLong(2, id)
                 stmt.bindInt(3, if (fresh) 1 else 0)
+                stmt.bindLong(4, now)
                 stmt.step()
                 stmt.reset()
             }

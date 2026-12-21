@@ -180,6 +180,7 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             onRetryFailed = { triggerRetryFailedQueues() },
             archiveState = library,
             retryAt = pending.nextRetryAt,
+            oldestWaitingAt = pending.oldestWaitingAt,
             pictureCount = relayStats.pendingCount
         )
 
@@ -390,10 +391,10 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
         SettingsSwitchRow(
             title = "手机端旁路直传原图至 NAS（全平台通用）",
             description = buildString {
-                append("浏览任意已适配 App 图片时，直接将已加载原图旁路传给 NAS 归档（攻克 S1 等需登录图床 403，绝不传 Cookie，落盘即删手机暂存）")
+                append("将已加载并识别的原图补到 NAS，收到确认后移除手机暂存。不会发送登录凭据。S1 附件未加载时，可在楼层详情手动补图。")
                 if (relayStats.uploadedCount > 0 || relayStats.skippedExistingCount > 0 || relayStats.pendingCount > 0) {
                     append("\n本轮已直传 ${relayStats.uploadedCount} 张")
-                    if (relayStats.revivedCount > 0) append("（救活 ${relayStats.revivedCount} 张）")
+                    if (relayStats.revivedCount > 0) append("（补齐 ${relayStats.revivedCount} 张）")
                     if (relayStats.skippedExistingCount > 0) append(" · 去重跳过 ${relayStats.skippedExistingCount} 张")
                     if (relayStats.pendingCount > 0) append(" · 待传 ${relayStats.pendingCount} 张")
                 }
@@ -657,6 +658,7 @@ private fun NasDashboardCard(
     onRetryFailed: () -> Unit,
     archiveState: NasArchiveState,
     retryAt: Long,
+    oldestWaitingAt: Long,
     pictureCount: Int
 ) {
     val remote = dashboard.remoteStatus
@@ -779,6 +781,24 @@ private fun NasDashboardCard(
             }
 
             if (cfg.isConfigured && !archiveState.needsReview) {
+                if (dashboard.countsReliable && (dashboard.pendingLocalRecords > 0L || dashboard.pendingLocalSnapshots > 0L)) {
+                    if (oldestWaitingAt > 0L) {
+                        DashboardMetricRow(label = "最早待传", value = formatShortTime(oldestWaitingAt))
+                    }
+                    if (!syncStatus.syncing) {
+                        val context = LocalContext.current
+                        val wifi = NasMediaRelayManager.isWifiConnected(context)
+                        val charging = context.getSystemService(android.os.BatteryManager::class.java)?.isCharging == true
+                        val reason = when {
+                            !cfg.autoSyncEnabled -> "自动同步已关闭，可手动补传"
+                            cfg.syncWifiOnly && !wifi -> "等待连接 Wi-Fi"
+                            cfg.syncChargingOnly && !charging -> "等待充电"
+                            !dashboard.online -> "资料库暂未连接"
+                            else -> null
+                        }
+                        if (reason != null) DashboardMetricRow(label = "正文与快照", value = reason)
+                    }
+                }
                 if (dashboard.countsReliable && dashboard.pendingLocalSnapshots > 0L) {
                     DashboardMetricRow(label = "历史快照", value = "待传 ${dashboard.pendingLocalSnapshots} 份")
                 }
