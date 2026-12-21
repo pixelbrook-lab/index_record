@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -108,10 +110,51 @@ class SearchFtsDB:
         if "full_text" not in chunk_cols:
             self._conn.execute("ALTER TABLE text_chunks ADD COLUMN full_text TEXT NOT NULL DEFAULT ''")
         self._conn.commit()
+        # Existing FTS5 rowids need not match record IDs. OCR can have many rows per image.
+        # Keep the lookup local to this connection so older indexes need no migration.
+        self._conn.execute(
+            """CREATE TEMP TABLE fts_links(
+                   kind TEXT, owner INTEGER, doc INTEGER, PRIMARY KEY(kind, owner, doc)
+               ) WITHOUT ROWID"""
+        )
+        self._links_version: int | None = None
 
     def close(self) -> None:
         with self._lock:
             self._conn.close()
+
+    @contextmanager
+    def _index_write(self) -> Iterator[sqlite3.Cursor]:
+        """Update FTS rows and their lookup together, including on rollback."""
+        with self._lock:
+            with self._conn:
+                cur = self._conn.cursor()
+                cur.execute("BEGIN IMMEDIATE")
+                # data_version advances only for commits by other connections. Acquire
+                # the writer lock first so another writer cannot reuse a rowid mid-batch.
+                version = cur.execute("PRAGMA main.data_version").fetchone()[0]
+                if self._links_version != version:
+                    cur.execute("DELETE FROM temp.fts_links")
+                    cur.execute("INSERT INTO temp.fts_links SELECT 'text', record_id, rowid FROM records_fts")
+                    cur.execute("INSERT INTO temp.fts_links SELECT 'ocr', media_id, rowid FROM ocr_fts")
+                yield cur
+            self._links_version = version
+
+    @staticmethod
+    def _remove_text(cur: sqlite3.Cursor, rid: int) -> None:
+        cur.execute(
+            """DELETE FROM records_fts WHERE rowid IN
+               (SELECT doc FROM temp.fts_links WHERE kind='text' AND owner=?)""", (rid,)
+        )
+        cur.execute("DELETE FROM temp.fts_links WHERE kind='text' AND owner=?", (rid,))
+
+    @staticmethod
+    def _remove_ocr(cur: sqlite3.Cursor, mid: int) -> None:
+        cur.execute(
+            """DELETE FROM ocr_fts WHERE rowid IN
+               (SELECT doc FROM temp.fts_links WHERE kind='ocr' AND owner=?)""", (mid,)
+        )
+        cur.execute("DELETE FROM temp.fts_links WHERE kind='ocr' AND owner=?", (mid,))
 
     def _build_filter_clause(self, flt: FtsFilter | None, alias: str = "m") -> tuple[str, list[Any]]:
         if flt is None:
@@ -169,8 +212,7 @@ class SearchFtsDB:
         if not records:
             return []
         removed_chunk_ids: list[int] = []
-        with self._lock:
-            cur = self._conn.cursor()
+        with self._index_write() as cur:
             for r in records:
                 rid = int(r["id"])
                 tags = r.get("tags_json") or "[]"
@@ -220,11 +262,12 @@ class SearchFtsDB:
                     ),
                 )
                 if not fresh:
-                    cur.execute("DELETE FROM records_fts WHERE record_id = ?", (rid,))
+                    self._remove_text(cur, rid)
                 cur.execute(
                     "INSERT INTO records_fts (record_id, title_tokens, author_tokens, body_tokens) VALUES (?, ?, ?, ?)",
                     (rid, tokenize_for_fts(title), tokenize_for_fts(author), tokenize_for_fts(plain)),
                 )
+                cur.execute("INSERT INTO temp.fts_links VALUES ('text', ?, ?)", (rid, cur.lastrowid))
 
                 if update_chunks:
                     old_ids = {
@@ -246,14 +289,13 @@ class SearchFtsDB:
                             (cid, rid, c.chunk_index, c.char_start, c.char_end, c.text[:400], c.text),
                         )
                     removed_chunk_ids.extend(sorted(old_ids - new_ids))
-            self._conn.commit()
         return removed_chunk_ids
 
     def replace_text_chunks_batch(self, chunk_rows: list[tuple[int, list[Any]]]) -> None:
         """Atomically replace text_chunks rows (used AFTER a shadow vector index has been promoted)."""
         if not chunk_rows:
             return
-        with self._lock:
+        with self._lock, self._conn:
             cur = self._conn.cursor()
             for rid, chunks in chunk_rows:
                 cur.execute("DELETE FROM text_chunks WHERE record_id = ?", (int(rid),))
@@ -266,7 +308,6 @@ class SearchFtsDB:
                         """,
                         (cid, int(rid), c.chunk_index, c.char_start, c.char_end, c.text[:400], c.text),
                     )
-            self._conn.commit()
 
     def update_revisits(self, revisits: dict[int, int]) -> None:
         if not revisits:
@@ -299,26 +340,25 @@ class SearchFtsDB:
         norm_tags = [t.strip() for t in tags if t.strip()]
         tags_text = "|" + "|".join(norm_tags) + "|" if norm_tags else ""
         tags_json_str = json.dumps(norm_tags, ensure_ascii=False)
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 "UPDATE records_meta SET is_starred = ?, tags_text = ?, tags_json = ? WHERE record_id = ?",
                 (int(is_starred), tags_text, tags_json_str, int(record_id)),
             )
-            self._conn.commit()
 
     def upsert_ocr(self, media_id: int, record_ids: list[int], image_url: str, ocr_text: str, *, fresh: bool = False) -> None:
-        with self._lock:
+        with self._index_write() as cur:
             if not fresh:
-                self._conn.execute("DELETE FROM ocr_fts WHERE media_id = ?", (int(media_id),))
+                self._remove_ocr(cur, int(media_id))
             cleaned = (ocr_text or "").strip()
             if cleaned and record_ids:
                 tokens = tokenize_for_fts(cleaned)
                 for rid in record_ids:
-                    self._conn.execute(
+                    cur.execute(
                         "INSERT INTO ocr_fts (media_id, record_id, image_url, ocr_tokens, raw_ocr) VALUES (?, ?, ?, ?, ?)",
                         (int(media_id), int(rid), image_url, tokens, cleaned),
                     )
-            self._conn.commit()
+                    cur.execute("INSERT INTO temp.fts_links VALUES ('ocr', ?, ?)", (int(media_id), cur.lastrowid))
 
     def search_text_exact(self, query: str, limit: int = 40, flt: FtsFilter | None = None) -> list[int]:
         fts_query = build_fts5_match_query(query)
@@ -436,7 +476,13 @@ class SearchFtsDB:
         """Rebuild derived FTS5 rows cleanly in streamed batches with deterministic chunk IDs and no search blackout."""
         total_records = 0
         total_ocr = 0
-        seen_record_ids: set[int] = set()
+        # Only rows already indexed before the scan can be orphans. A sync or
+        # OCR worker may commit a new hit after the last archive page was read.
+        with self._index_write() as cur:
+            stale_ids = {r[0] for r in cur.execute("SELECT record_id FROM records_meta")}
+            stale_media_ids = {
+                r[0] for r in cur.execute("SELECT DISTINCT owner FROM temp.fts_links WHERE kind='ocr'")
+            }
 
         def _fetch_records_batch(last_id: int, batch_size: int = 200):
             return archive_db.read(
@@ -461,22 +507,16 @@ class SearchFtsDB:
                 break
             self.upsert_records(batch, chunk_size=chunk_size, chunk_overlap=chunk_overlap, fresh=fresh)
             for row in batch:
-                seen_record_ids.add(int(row["id"]))
+                stale_ids.discard(int(row["id"]))
             total_records += len(batch)
             last_id = int(batch[-1]["id"])
 
-        # Prune any orphan records that no longer exist in archive.sqlite
-        with self._lock:
-            existing_ids = {
-                int(r[0]) for r in self._conn.execute("SELECT record_id FROM records_meta").fetchall()
-            }
-            stale_ids = existing_ids - seen_record_ids
-            if stale_ids:
+        if stale_ids:
+            with self._index_write() as cur:
                 for rid in stale_ids:
-                    self._conn.execute("DELETE FROM records_meta WHERE record_id = ?", (rid,))
-                    self._conn.execute("DELETE FROM records_fts WHERE record_id = ?", (rid,))
-                    self._conn.execute("DELETE FROM text_chunks WHERE record_id = ?", (rid,))
-                self._conn.commit()
+                    cur.execute("DELETE FROM records_meta WHERE record_id = ?", (rid,))
+                    self._remove_text(cur, rid)
+                    cur.execute("DELETE FROM text_chunks WHERE record_id = ?", (rid,))
 
         ocr_rows = archive_db.read(
             lambda conn: [
@@ -497,16 +537,13 @@ class SearchFtsDB:
             if mid not in by_media:
                 by_media[mid] = (str(r["image_url"]), str(r["ocr_text"]), [])
             by_media[mid][2].append(int(r["record_id"]))
-        seen_media_ids = set(by_media.keys())
+        stale_media_ids.difference_update(by_media)
         for mid, (url, ocr_txt, rids) in by_media.items():
             self.upsert_ocr(mid, rids, url, ocr_txt, fresh=fresh)
             total_ocr += 1
-        with self._lock:
-            existing_ocr_mids = {
-                int(r[0]) for r in self._conn.execute("SELECT DISTINCT media_id FROM ocr_fts").fetchall()
-            }
-            for stale_mid in existing_ocr_mids - seen_media_ids:
-                self._conn.execute("DELETE FROM ocr_fts WHERE media_id = ?", (stale_mid,))
-            self._conn.commit()
+        if stale_media_ids:
+            with self._index_write() as cur:
+                for stale_mid in stale_media_ids:
+                    self._remove_ocr(cur, stale_mid)
 
         return {"records_indexed": total_records, "ocr_indexed": total_ocr}
