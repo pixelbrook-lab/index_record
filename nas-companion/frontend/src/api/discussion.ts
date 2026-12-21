@@ -75,7 +75,15 @@ export function discussionPath(
   return '/topic?' + search;
 }
 
-export function supportsDirectory(record: Pick<RecordItem, 'platform' | 'recordType'>) {
+export function discussionIdentity(platform: string, key: string) {
+  return platform === 'twitter' ? key.replace(/^twitter_(tweet|comment)_([1-9][0-9]*)$/, 'twitter_status_$2') : key;
+}
+
+export function supportsDirectory(record: Pick<RecordItem, 'platform' | 'platformId' | 'recordType'>) {
+  if (record.platform === 'twitter') return /^twitter_(tweet|comment|status)_[1-9][0-9]*$/.test(record.platformId);
+  if (record.platform === 'bilibili') {
+    return /^bilibili_(video_\d+|opus_\d+_\d+|comment_\d+_\d+_\d+)$/.test(record.platformId);
+  }
   if (record.platform === 'zhihu') return ['question', 'answer', 'comment'].includes(record.recordType);
   return ['stage1st', 'nga', 'tieba'].includes(record.platform);
 }

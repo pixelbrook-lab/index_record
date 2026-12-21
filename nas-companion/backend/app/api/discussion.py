@@ -14,6 +14,7 @@ from app.api.deps import (
     require_archive,
     serialize_record,
 )
+from app.services.relations import _canonical_identity_id as canonical
 
 router = APIRouter()
 View = Literal["members", "replies", "references", "backlinks", "all"]
@@ -25,7 +26,15 @@ MEMBER_TYPES = {
     "tieba": "floor",
     "stage1st": "comment",
     "nga": "comment",
+    "bilibili": "comment",
 }
+
+# Never list two captures of one X status. Keep detached Bilibili subtrees
+# reachable even if no root comment has ever been archived.
+_VISIBLE = "coalesce(sn.chosen,d.id)=d.id"
+_MEMBER = """(:p='twitter' OR d.storage!=:topic) AND (:kind='' OR m.kind=:kind)
+          AND (:p!='bilibili' OR d.storage=m.branch OR
+            (m.partial=1 AND (d.par IS NULL OR (SELECT p.storage FROM docs p WHERE p.id=d.par)=m.topic)))"""
 
 MISSING = {
     "record": None,
@@ -62,10 +71,11 @@ def _stub(platform, key, summary=None):
 
 
 def _metadata(c, platform, key):
+    column = "canonical" if platform == "twitter" else "storage"
     return c.execute(
-        """SELECT d.id,d.storage,d.parent,d.par,d.root,d.depth,m.kind,m.topic,m.branch,m.partial
-                        FROM docs d JOIN topic_members m ON m.id=d.id
-                        WHERE d.platform=? AND d.storage=?""",
+        f"""SELECT d.id,d.storage,d.parent,d.par,d.root,d.depth,m.kind,m.topic,m.branch,m.partial,sn.subject
+                        FROM docs d JOIN topic_members m ON m.id=d.id LEFT JOIN social_nodes sn ON sn.id=d.id
+                        WHERE d.platform=? AND d.{column}=? AND {_VISIBLE}""",
         (platform, key),
     ).fetchone()
 
@@ -108,24 +118,25 @@ def _load_nodes(c, ids, brief):
     result = {}
     for row in c.execute(
         f"""
-        SELECT {fields},m.topic,m.branch,m.floor,m.votes,m.partial,d.depth,
+        SELECT {fields},m.topic,m.branch,m.floor,m.votes,m.partial,d.depth,sn.parent AS social_parent,
           (SELECT count(*) FROM record_edges e JOIN topic_members source ON source.id=e.id
            WHERE e.platform=r.platform AND e.lookup=d.canonical AND e.edge='quote'
              AND source.topic=m.topic) AS backlinks
         FROM src.records r JOIN docs d ON d.id=r.id JOIN topic_members m ON m.id=d.id
+        LEFT JOIN social_nodes sn ON sn.id=d.id
         WHERE r.id IN ({marks})""",
         ids,
     ):
         rec = serialize_record(dict(row))
         rid = row["id"]
-        parent = row["parent_id"]
+        parent = row["social_parent"] if row["social_parent"] is not None else row["parent_id"]
         if row["platform"] == "stage1st" and row["record_type"] == "comment":
             parent = row["topic"]
         if row["platform"] == "zhihu" and row["record_type"] == "answer" and row["topic"] != row["platform_id"]:
             parent = row["topic"]
         result[rid] = {
             "platform": row["platform"],
-            "platformId": row["platform_id"],
+            "platformId": canonical("twitter", row["platform_id"]) if row["platform"] == "twitter" else row["platform_id"],
             "record": rec,
             "title": row["title"],
             "authorName": row["author_name"],
@@ -156,9 +167,10 @@ def _scope(platform, topic):
 
 def _directory(c, platform, topic, member_kind):
     n = c.execute(
-        """SELECT count(*) FROM topic_members m JOIN docs d ON d.id=m.id
-                      WHERE m.platform=? AND m.topic=? AND d.storage!=? AND (?='' OR m.kind=?)""",
-        (platform, topic, topic, member_kind, member_kind),
+        f"""SELECT count(*) FROM topic_members m JOIN docs d ON d.id=m.id
+                LEFT JOIN social_nodes sn ON sn.id=d.id
+                WHERE m.platform=:p AND m.topic=:topic AND {_VISIBLE} AND {_MEMBER}""",
+        {"p": platform, "topic": topic, "kind": member_kind},
     ).fetchone()[0]
     summaries = 0
     if member_kind == "answer":
@@ -171,7 +183,7 @@ def _directory(c, platform, topic, member_kind):
     return n, summaries
 
 
-def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, author_id, floor, page, size, locate):
+def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, author_id, floor, page, size, locate, since):
     # The first CTE supplies the archive ID or a reference-only stable identity.
     # Page in SQL before looking up the potentially large record bodies.
     args = {
@@ -184,12 +196,14 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
         "author": author_id,
         "floor": floor,
         "locate": locate,
+        "since": since,
     }
+    identity = "d.canonical" if platform == "twitter" else "d.storage"
     if view == "replies":
-        scope = """tree(id) AS (
+        scope = f"""tree(id) AS (
                  SELECT id FROM docs WHERE par=:rid
                  UNION ALL SELECT d.id FROM tree t JOIN docs d ON d.par=t.id
-            ), picked AS (SELECT t.id,d.storage AS key,0 AS pos FROM tree t JOIN docs d ON d.id=t.id)"""
+            ), picked AS (SELECT t.id,{identity} AS key,0 AS pos FROM tree t JOIN docs d ON d.id=t.id)"""
     elif view == "references":
         scope = """picked AS (
             SELECT d.id,e.target AS key,e.pos FROM record_edges e
@@ -204,13 +218,12 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
             WHERE e.platform=:p AND e.lookup=:target AND e.edge='quote' AND m.topic=:topic
         )"""
     else:
-        scope = """picked AS (
-            SELECT m.id,d.storage AS key,0 AS pos FROM topic_members m JOIN docs d ON d.id=m.id
-            WHERE m.platform=:p AND m.topic=:topic"""
+        scope = f"""picked AS (
+            SELECT m.id,{identity} AS key,0 AS pos FROM topic_members m JOIN docs d ON d.id=m.id
+            LEFT JOIN social_nodes sn ON sn.id=d.id
+            WHERE m.platform=:p AND m.topic=:topic AND {_VISIBLE}"""
         if view == "members":
-            scope += " AND d.storage!=:topic"
-            if member_kind:
-                scope += " AND m.kind=:kind"
+            scope += " AND " + _MEMBER
             if member_kind == "answer":
                 scope += """ UNION ALL SELECT NULL,s.answer,0 FROM answer_refs s
                              WHERE s.question=:topic AND NOT EXISTS (
@@ -223,6 +236,8 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
                           instr(lower(coalesce(r.author_name,s.author,'')),lower(:query)))""")
     if author_id:
         where.append("coalesce(r.author_id,s.author_id)=:author")
+    if since is not None:
+        where.append("r.capture_time>:since")
     if floor is not None:
         where.append("m.floor=:floor")
     selection = """ SELECT a.id,a.key,a.pos,m.floor,coalesce(m.votes,s.votes,0) votes,
@@ -283,7 +298,11 @@ def topic_detail(
     sort: Sort = "default",
     floor: int | None = Query(None, ge=0, le=2**31 - 1),
     locate: str = Query("", max_length=512),
+    since: int | None = Query(None, alias="sinceMillis", ge=0, le=2**63 - 1),
 ):
+    if platform == "twitter":
+        platform_id = canonical(platform, platform_id)
+        locate = canonical(platform, locate)
     with container.library.reader() as c:
         c.execute("BEGIN")
         ready = c.execute("SELECT v FROM meta WHERE k='graph'").fetchone()
@@ -305,12 +324,17 @@ def topic_detail(
         branch_id = target["branch"] if target else platform_id
         branch = _metadata(c, platform, branch_id) if branch_id != platform_id else target
         rid = target["id"] if target else None
+        if platform == "bilibili" and view == "members" and locate == platform_id and branch:
+            locate = branch_id
         rows, total, page, position, previous, following = _listing(
-            c, platform, platform_id, topic, kind, rid, view, sort, query, author_id, floor, page, size, locate
+            c, platform, platform_id, topic, kind, rid, view, sort, query, author_id, floor, page, size, locate, since
         )
         ancestors = []
         parent = target["par"] if target else None
-        while parent and parent != target["root"] and len(ancestors) < 64:
+        boundary = target["root"] if target else None
+        if platform in ("bilibili", "twitter"):
+            boundary = subject["id"] if subject and subject["subject"] else None
+        while parent and parent != boundary and len(ancestors) < 64:
             ancestors.append(parent)
             up = c.execute("SELECT par FROM docs WHERE id=?", (parent,)).fetchone()
             parent = up[0] if up else None
@@ -320,7 +344,7 @@ def topic_detail(
         ids.update(node["id"] for node in (subject, target, branch) if node)
         nodes = _load_nodes(c, list(ids), brief)
         subject_record = nodes.get(subject["id"], {}).get("record") if subject else None
-        if subject_record and not subject_record["isPrimary"]:
+        if subject_record and not (subject["subject"] if subject["subject"] is not None else subject_record["isPrimary"]):
             subject_record = None
         description = ""
         if subject_record and kind == "answer":
@@ -328,6 +352,8 @@ def topic_detail(
                 "SELECT substr(plain_text,1,4096) FROM src.records WHERE id=?", (subject["id"],)
             ).fetchone()[0]
         title = subject_record["title"] if subject_record else ""
+        if not title and subject_record and platform == "twitter":
+            title = subject_record["plainText"][:90]
         if not title and kind == "answer":
             row = c.execute(
                 """SELECT r.title FROM topic_members m JOIN src.records r ON r.id=m.id

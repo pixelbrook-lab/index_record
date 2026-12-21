@@ -8,6 +8,9 @@ from typing import Any
 
 def _storage_ids_for_identity(platform: str, platform_id: str) -> list[str]:
     if platform == "twitter":
+        if platform_id.startswith("twitter_status_"):
+            suffix = platform_id.removeprefix("twitter_status_")
+            return [f"twitter_tweet_{suffix}", f"twitter_comment_{suffix}"]
         if platform_id.startswith("twitter_tweet_"):
             suffix = platform_id.removeprefix("twitter_tweet_")
             return [platform_id, f"twitter_comment_{suffix}"]
@@ -35,6 +38,84 @@ def _canonical_identity_id(platform: str, platform_id: str) -> str:
     return platform_id
 
 
+_INT = r"([1-9][0-9]{0,18})"
+_B_COMMENT = re.compile(f"bilibili_comment_{_INT}_{_INT}_{_INT}")
+_B_SUBJECT = re.compile(f"bilibili_(?:video_{_INT}|opus_{_INT}_{_INT})")
+def _positive(value, *, signed=False):
+    s = str(value or "")
+    return s if re.fullmatch("[1-9][0-9]{0,24}", s) and (not signed or int(s) < 2**63) else ""
+
+
+def bili_subject(key):
+    match = _B_COMMENT.fullmatch(key)
+    if not match or not all(_positive(n, signed=True) for n in match.groups()):
+        return ""
+    kind, oid, _ = match.groups()
+    return f"bilibili_video_{oid}" if kind == "1" else f"bilibili_opus_{kind}_{oid}"
+
+
+def bili_facts(key, parent, meta):
+    if _B_SUBJECT.fullmatch(key):
+        return key, "", ""
+    if not (topic := bili_subject(key)):
+        return "", "", ""
+    prefix = key.rsplit("_", 1)[0] + "_"
+    _, _, kind, oid, _ = key.split("_")
+    if str(meta.get("topic_type", kind)) != kind or str(meta.get("topic_id", oid)) != oid:
+        return "", "", ""
+
+    def comment_id(value):
+        suffix = _positive(value, signed=True)
+        return prefix + suffix if suffix and prefix + suffix != key else ""
+
+    root = comment_id(meta.get("root"))
+    if parent and parent != topic and not (parent.startswith(prefix) and comment_id(parent[len(prefix) :])):
+        return "", "", ""
+    direct = parent or comment_id(meta.get("parent"))
+    if not direct and not root:
+        direct = topic
+    return topic, direct, root
+
+
+def _metadata(record):
+    try:
+        obj = json.loads(record["extra_metadata"] or "{}")
+        return obj if isinstance(obj, dict) else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
+
+
+def _read_x_record(rows):
+    """Newest content, retaining an explicit reply edge from the other role."""
+    records = sorted(rows, key=lambda r: (r["capture_time"], r["publish_time"], r["platform_id"]), reverse=True)
+    result = dict(records[0])
+    result["parent_id"] = next((r["parent_id"] for r in records if r["parent_id"]), "")
+    meta = _metadata(result)
+    if meta.get("is_retweet") is not True:
+        before = dict(meta)
+        for record in records[1:]:
+            fallback = _metadata(record)
+            for field in ("conversation_id", "in_reply_to_status_id"):
+                if not _positive(meta.get(field)) and _positive(fallback.get(field)):
+                    meta[field] = fallback[field]
+        if meta != before:
+            result["extra_metadata"] = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
+        if not result["parent_id"] and (reply := _positive(meta.get("in_reply_to_status_id"))):
+            result["parent_id"] = "twitter_tweet_" + reply
+    return result
+
+
+def record_for_identity(conn, platform, key):
+    ids = _storage_ids_for_identity(platform, key) if platform == "twitter" else [key]
+    rows = conn.execute(
+        f"SELECT * FROM records WHERE platform=? AND platform_id IN ({','.join('?' for _ in ids)})",
+        [platform, *ids],
+    ).fetchall()
+    if not rows:
+        return None
+    return _read_x_record(rows) if platform == "twitter" else dict(rows[0])
+
+
 def fetch_record_with_relations(conn: sqlite3.Connection, record: dict[str, Any]) -> dict[str, Any]:
     """
     Assemble parent/related record, flat comment list, and cycle-safe nested comment tree
@@ -49,8 +130,13 @@ def fetch_record_with_relations(conn: sqlite3.Connection, record: dict[str, Any]
     if platform == "stage1st" and (match := re.fullmatch(r"stage1st_comment_([0-9]+)_[0-9]+", platform_id)):
         parent_id = "stage1st_post_" + match[1]
 
+    if platform == "bilibili" and platform_id.startswith("bilibili_comment_"):
+        _, parent_id, _ = bili_facts(platform_id, parent_id, _metadata(record))
+
     related_parent: dict[str, Any] | None = None
-    if parent_id:
+    if parent_id and platform == "twitter":
+        related_parent = record_for_identity(conn, platform, parent_id)
+    elif parent_id:
         p_ids = _storage_ids_for_identity(platform, parent_id)
         row = conn.execute(
             f"SELECT * FROM records WHERE platform = ? AND platform_id IN ({','.join('?' for _ in p_ids)}) ORDER BY capture_time DESC LIMIT 1",
@@ -77,7 +163,9 @@ def fetch_record_with_relations(conn: sqlite3.Connection, record: dict[str, Any]
             prefix_matches.append(f"bilibili_comment_1_{oid}_")
     elif platform == "bilibili" and platform_id.startswith("bilibili_opus_"):
         oid = platform_id.removeprefix("bilibili_opus_")
-        if oid:
+        if re.fullmatch(r"[1-9][0-9]*_[1-9][0-9]*", oid):
+            prefix_matches.append(f"bilibili_comment_{oid}_")
+        elif oid.isdigit():
             prefix_matches.append(f"bilibili_comment_11_{oid}_")
             prefix_matches.append(f"bilibili_comment_17_{oid}_")
     elif platform == "netease" and platform_id.startswith("netease_") and not platform_id.startswith("netease_comment_"):
@@ -98,6 +186,8 @@ def fetch_record_with_relations(conn: sqlite3.Connection, record: dict[str, Any]
         ).fetchall()
         for r in rows:
             rd = dict(r)
+            if platform == "bilibili" and not bili_facts(rd["platform_id"], rd["parent_id"], _metadata(rd))[0]:
+                continue
             if rd["platform_id"] != platform_id:
                 comments_by_pid[rd["platform_id"]] = rd
                 visited.add(rd["platform_id"])
@@ -124,14 +214,39 @@ def fetch_record_with_relations(conn: sqlite3.Connection, record: dict[str, Any]
         for r in rows:
             rd = dict(r)
             pid = rd["platform_id"]
-            if pid == platform_id or pid in comments_by_pid:
+            if pid in root_storage_ids or pid in comments_by_pid:
                 continue
+            if platform == "bilibili" and pid.startswith("bilibili_comment_"):
+                if not bili_facts(pid, rd["parent_id"], _metadata(rd))[0]:
+                    continue
+                if prefix_matches and not any(pid.startswith(pref) for pref in prefix_matches):
+                    continue
+                if platform_id.startswith("bilibili_comment_") and pid.rsplit("_", 1)[0] != platform_id.rsplit("_", 1)[0]:
+                    continue
             comments_by_pid[pid] = rd
             for sid in _storage_ids_for_identity(platform, pid):
                 if sid not in visited:
                     visited.add(sid)
                     next_frontier.append(sid)
         frontier = next_frontier
+
+    if platform == "twitter" and comments_by_pid:
+        # Refresh the body even when it was subsequently captured as a main
+        # tweet, without discarding the edge used for the original traversal.
+        identities = {_canonical_identity_id(platform, pid) for pid in comments_by_pid}
+        aliases = [pid for key in identities for pid in _storage_ids_for_identity(platform, key)]
+        groups = {}
+        for i in range(0, len(aliases), 400):
+            chunk = aliases[i:i + 400]
+            for row in conn.execute(
+                f"SELECT * FROM records WHERE platform=? AND platform_id IN ({','.join('?' for _ in chunk)})",
+                [platform, *chunk],
+            ):
+                groups.setdefault(_canonical_identity_id(platform, row["platform_id"]), []).append(row)
+        comments_by_pid = {
+            item["platform_id"]: item
+            for item in sorted(map(_read_x_record, groups.values()), key=lambda r: (r["publish_time"], r["capture_time"], r["id"]))
+        }
 
     # Reddit post_id attribution for disconnected comment branches
     if platform == "reddit" and record.get("record_type") == "post" and len(comments_by_pid) < 500:
