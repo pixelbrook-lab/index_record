@@ -17,7 +17,7 @@ def appdata(tmp_path):
     with TestClient(app) as client:
         assert client.get(U, params={"platform": "zhihu", "platformId": "zhihu_question_1"}).status_code == 401
         client.post("/api/v1/auth/setup", json={"password": "Example#OnlyForTests8"}).raise_for_status()
-        assert client.get("/api/v1/capabilities").json()["discussionTopology"] == 1
+        assert client.get("/api/v1/capabilities").json()["discussionTopology"] == 2
         yield client, app.state.container
 
 

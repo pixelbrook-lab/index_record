@@ -14,12 +14,14 @@ from collections import defaultdict
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlsplit
 
+from app.services import social_discussion as social
 from app.services.content_render import extract_plain_text
 from app.services.relations import _canonical_identity_id as canonical
+from app.services.relations import bili_subject
 
 # Changes carry both the old and new identity. A late parent can therefore
 # repair descendants that used to be independent partial discussions.
-SCHEMA = """
+SCHEMA = social.SCHEMA + """
 CREATE INDEX IF NOT EXISTS docs_storage ON docs(platform,storage);
 CREATE TABLE IF NOT EXISTS topic_members (
     id INTEGER PRIMARY KEY, platform TEXT NOT NULL, kind TEXT NOT NULL,
@@ -116,10 +118,8 @@ def _zhihu_anchor(source_url: str) -> str:
 
 
 def fallback_parent(p: str, key: str) -> tuple[str, ...]:
-    if p == "bilibili":
-        m = re.match(r"bilibili_comment_(1|11|17)_([^_]+)_", key)
-        if m:
-            return (("bilibili_video_" if m[1] == "1" else "bilibili_opus_") + m[2],)
+    if p == "bilibili" and (subject := bili_subject(key)):
+        return (subject,)
     if p in ("xiaohongshu", "stage1st"):
         m = re.match(rf"{p}_comment_([^_]+)_", key)
         if m:
@@ -224,6 +224,7 @@ def remove_facts(c: sqlite3.Connection, ids):
     c.executemany("DELETE FROM answer_refs WHERE owner=?", ids)
     c.executemany("DELETE FROM record_edges WHERE id=?", ids)
     c.executemany("DELETE FROM topic_members WHERE id=?", ids)
+    c.executemany("DELETE FROM social_nodes WHERE id=?", ids)
 
 
 def index_facts(c: sqlite3.Connection, row):
@@ -233,7 +234,13 @@ def index_facts(c: sqlite3.Connection, row):
     except (ValueError, RecursionError):
         data = {}
     meta = data if isinstance(data, dict) else {}
-    scope, floor, votes, targets, quotes = _facts(row, meta)
+    if p in ("bilibili", "twitter"):
+        scope, direct, anchor = social.social_facts(row, meta)
+        floor, votes, quotes = None, _number(meta.get("like") or meta.get("voteup_count") or meta.get("like_count")), []
+        targets = list(dict.fromkeys(t for t in (direct, anchor, scope) if t and t != canonical(p, key)))
+        c.execute("INSERT INTO social_nodes(id,direct,anchor) VALUES(?,?,?)", (rid, direct, anchor))
+    else:
+        scope, floor, votes, targets, quotes = _facts(row, meta)
     c.execute(
         "INSERT INTO topic_members(id,platform,kind,scope,floor,votes) VALUES(?,?,?,?,?,?)",
         (rid, p, kind, scope, floor, votes),
@@ -265,7 +272,7 @@ def _resolve(rows, options=None, scopes=None):
     parents = {}
     for rid, platform, key, norm, parent, main, *_ in rows:
         parents[rid] = None
-        if main:
+        if main and platform != "twitter":
             continue
         choices = options.get(rid, ()) if options is not None else (parent, *fallback_parent(platform, key))
         for pid in choices:
@@ -321,7 +328,8 @@ def _update_slice(c, ids):
     for row in c.execute(
         f"""
         WITH RECURSIVE needed(id) AS (
-          SELECT id FROM docs WHERE id IN ({marks})
+          SELECT d.id FROM docs seed JOIN docs d ON d.platform=seed.platform AND d.canonical=seed.canonical
+            WHERE seed.id IN ({marks})
           UNION
           SELECT d.id FROM needed n JOIN record_edges e ON e.id=n.id AND e.edge='parent'
           JOIN docs d ON d.platform=e.platform AND d.canonical=e.lookup
@@ -330,8 +338,11 @@ def _update_slice(c, ids):
                m.kind,m.scope,m.topic,m.branch,m.partial,e.target,
                CASE WHEN m.kind='answer' AND m.platform='zhihu' AND m.scope=''
                     THEN (SELECT min(question) FROM answer_refs WHERE answer=d.storage
-                          HAVING count(distinct question)=1) END AS inferred
+                          HAVING count(distinct question)=1) END AS inferred,
+               s.direct,s.anchor,t.capture_time AS captured,t.publish_time AS published
           FROM needed n JOIN docs d ON n.id=d.id JOIN topic_members m ON m.id=n.id
+          LEFT JOIN social_nodes s ON s.id=n.id
+          LEFT JOIN src.records t ON t.id=s.id AND s.direct IS NOT NULL
           LEFT JOIN record_edges e ON e.id=n.id AND e.edge='parent'
          ORDER BY d.id,e.pos""",
         ids,
@@ -340,9 +351,10 @@ def _update_slice(c, ids):
         rows[rid] = row
         if row["target"]:
             options[rid].append(row["target"])
-    graph = _resolve(rows.values(), options, {rid: r["scope"] for rid, r in rows.items()})
+    regular = {rid: r for rid, r in rows.items() if r["direct"] is None}
+    graph = _resolve(regular.values(), options, {rid: r["scope"] for rid, r in regular.items()})
     membership = {}
-    for rid in sorted(rows, key=lambda k: graph[k][2]):
+    for rid in sorted(regular, key=lambda k: graph[k][2]):
         row = rows[rid]
         storage, kind, p = row["storage"], row["kind"], row["platform"]
         par = graph[rid][1]
@@ -380,6 +392,15 @@ def _update_slice(c, ids):
             elif kind == "comment" and options[rid] and options[rid][0].startswith("tieba_post_"):
                 branch = options[rid][0]
         membership[rid] = (topic, branch, int(partial))
+    social_graph, social_membership, selected = social.resolve_social(
+        {rid: r for rid, r in rows.items() if r["direct"] is not None}, _resolve
+    )
+    graph.update(social_graph)
+    membership.update(social_membership)
+    c.executemany(
+        "UPDATE social_nodes SET chosen=?,parent=?,subject=? WHERE id=?",
+        ((*selected[rid], rid) for rid in ids if rid in selected),
+    )
     c.executemany(
         "UPDATE docs SET root=?,par=?,depth=? WHERE id=?",
         ((*graph[rid], rid) for rid in ids if tuple(rows[rid][6:9]) != graph[rid]),
@@ -388,6 +409,30 @@ def _update_slice(c, ids):
         "UPDATE topic_members SET topic=?,branch=?,partial=? WHERE id=?",
         ((*membership[rid], rid) for rid in ids if tuple(rows[rid][11:14]) != membership[rid]),
     )
+
+
+def backfill_social(c: sqlite3.Connection, stopped):
+    """Replay just Bilibili/X facts on upgrade. Each batch can resume after interruption."""
+    cursor = c.execute("SELECT v FROM meta WHERE k='social_cursor'").fetchone()
+    last = cursor[0] if cursor else 0
+    while not stopped():
+        batch = c.execute(
+            """SELECT r.id,r.platform,r.platform_id,r.parent_id,r.record_type,r.extra_metadata
+                 FROM docs d JOIN src.records r ON r.id=d.id
+                 WHERE d.platform IN ('bilibili','twitter') AND d.id>? ORDER BY d.id LIMIT 400""",
+            (last,),
+        ).fetchall()
+        with c:
+            if not batch:
+                c.execute("DELETE FROM meta WHERE k='social_cursor'")
+                c.execute("INSERT OR REPLACE INTO meta VALUES('topology',2)")
+                return True
+            remove_facts(c, [(r["id"],) for r in batch])
+            for row in batch:
+                index_facts(c, row)
+            last = batch[-1]["id"]
+            c.execute("INSERT OR REPLACE INTO meta VALUES('social_cursor',?),('graph',0)", (last,))
+    return False
 
 
 def update_graph(c: sqlite3.Connection, stopped):

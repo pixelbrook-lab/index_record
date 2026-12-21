@@ -60,12 +60,13 @@ function ThreadView({r,open,go,onDiscussion}:{onDiscussion:OpenDiscussion;r:Read
     if(data)focus.current?.scrollIntoView({block:'center'});
   },[data]);
   if(!data)return <Notice error={error}/>;
+  const resolvedTarget = data.target;
   function locate(id:number){setTarget(id);set(null)}
   function row(item:ThreadRow,index:number){
-    return <div className={'lib-comment'+(item.id===target?' hit':'')} ref={item.id===target?focus:undefined} key={item.id} data-record={item.id}>
+    return <div className={'lib-comment'+(item.id===resolvedTarget?' hit':'')} ref={item.id===resolvedTarget?focus:undefined} key={item.id} data-record={item.id}>
       <div className="lib-row-head">
        <span><b>#{index+1}</b>　{item.authorName||'匿名'} · {formatTime(item.publishTime||item.captureTime)}</span>
-       {item.id===target&&<span className="lib-tag">当前定位</span>}
+       {item.id===resolvedTarget&&<span className="lib-tag">当前定位</span>}
       </div>
       {item.parentRecordId&&item.parentRecordId!==data!.root.id&&<button className="lib-inline" onClick={()=>locate(item.parentRecordId!)}>↖ 查看所回复的内容</button>}
       <p className="lib-text"><Mark text={item.plainText||item.title||'（图片或附件）'} terms={r.terms}/></p>

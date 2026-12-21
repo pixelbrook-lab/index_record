@@ -76,7 +76,7 @@ def get_capabilities(
         "searchFacets": 1,
         "threadContext": 1,
         "contentVerification": 1,
-        "discussionTopology": 1,
+        "discussionTopology": 2,
         "readingProgress": 1,
         "readingCollection": 1,
         "mediaStatus": 1,

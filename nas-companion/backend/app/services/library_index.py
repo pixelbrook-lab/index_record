@@ -146,11 +146,14 @@ class LibraryIndex:
                 c.executescript(SCHEMA + discussion_index.SCHEMA)
                 # Upgrading from 1.2: only the rebuildable record projection
                 # needs backfilling. Leave existing snapshot and search data intact.
-                if not c.execute("SELECT 1 FROM meta WHERE k='topology'").fetchone():
+                topology = c.execute("SELECT v FROM meta WHERE k='topology'").fetchone()
+                if not topology:
                     with c:
                         c.execute("DELETE FROM docs")
                         c.execute("DELETE FROM links")
-                        c.execute("INSERT OR REPLACE INTO meta VALUES('docs',0),('graph',0),('topology',1)")
+                        c.execute("INSERT OR REPLACE INTO meta VALUES('docs',0),('graph',0),('topology',2)")
+                elif topology[0] < 2 and not discussion_index.backfill_social(c, self.stop_event.is_set):
+                    return
             c.execute("PRAGMA synchronous=NORMAL")
             meta = dict(c.execute("SELECT k,v FROM meta"))
             last = meta.get("docs", 0)
@@ -278,12 +281,18 @@ class LibraryIndex:
                            m.topic,m.branch,m.partial,subject.id AS topic_rid,subject.title AS topic_title,
                            coalesce(a.id,r.id) AS anchor,coalesce(a.platform_id,r.platform_id) AS thread,
                            coalesce(nullif(a.title,''),substr(a.plain_text,1,90)) AS subject,
-                           a.is_primary AS rooted
+                           coalesce(root_node.subject, a.is_primary) AS rooted, hit.parent AS direct
                     FROM src.records r LEFT JOIN docs d
                       ON r.id=d.id AND d.platform=r.platform AND d.storage=r.platform_id
                     LEFT JOIN src.records a ON a.id=d.root AND a.platform=r.platform
                     LEFT JOIN topic_members m ON m.id=d.id
-                    LEFT JOIN src.records subject ON subject.platform=r.platform AND subject.platform_id=m.topic
+                    LEFT JOIN social_nodes hit ON hit.id=d.id
+                    LEFT JOIN social_nodes root_node ON root_node.id=d.root
+                    LEFT JOIN src.records subject ON subject.id=CASE WHEN m.platform='twitter'
+                      THEN (SELECT sn.chosen FROM docs owner JOIN social_nodes sn ON sn.id=owner.id
+                            WHERE owner.platform=m.platform AND owner.canonical=m.topic AND sn.subject=1 LIMIT 1)
+                      ELSE (SELECT owner.id FROM docs owner WHERE owner.platform=m.platform AND owner.storage=m.topic)
+                      END
                     WHERE r.id IN ({marks})""",
                     keys,
                 )
@@ -291,9 +300,9 @@ class LibraryIndex:
 
     @staticmethod
     def _context(row: sqlite3.Row) -> dict:
-        thread = row["thread"]
+        thread = canonical(row["platform"], row["thread"]) if row["platform"] == "twitter" else row["thread"]
         topic = row["topic"] or thread
-        parent = row["parent_id"]
+        parent = row["direct"] if row["direct"] is not None else row["parent_id"]
         if row["platform"] == "stage1st" and row["record_type"] == "comment":
             parent = topic
         elif row["platform"] == "zhihu" and row["record_type"] == "answer" and topic != row["platform_id"]:
@@ -338,6 +347,7 @@ class LibraryIndex:
     def group(self, candidates: list[dict], *, by_topic: bool = False) -> list[dict]:
         rows = self._search_rows([hit["record_id"] for hit in candidates])
         grouped = {}
+        statuses = {}
         for cand in candidates:
             rid = cand["record_id"]
             row = rows.get(rid)
@@ -358,6 +368,12 @@ class LibraryIndex:
                 }
             target = grouped[anchor]
             target["sources"] = list(dict.fromkeys(target["sources"] + cand["sources"]))
+            if row["platform"] == "twitter":
+                status = canonical("twitter", row["platform_id"])
+                if status in statuses:
+                    match = statuses[status]
+                    match["sources"] = list(dict.fromkeys(match["sources"] + cand["sources"]))
+                    continue
             target["thread"]["matches"].append(
                 {
                     "id": rid,
@@ -370,4 +386,6 @@ class LibraryIndex:
                     "sources": cand["sources"],
                 }
             )
+            if row["platform"] == "twitter":
+                statuses[status] = target["thread"]["matches"][-1]
         return list(grouped.values())

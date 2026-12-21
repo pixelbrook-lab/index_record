@@ -74,7 +74,8 @@ def thread_ids(c, record_id: int):
         r[0]
         for r in c.execute(
             """SELECT r.id FROM docs d JOIN src.records r ON r.id=d.id
-        WHERE d.root=? AND r.id!=? ORDER BY coalesce(nullif(r.publish_time,0),r.capture_time),r.id""",
+        LEFT JOIN social_nodes sn ON sn.id=d.id
+        WHERE d.root=? AND r.id!=? AND coalesce(sn.chosen,d.id)=d.id ORDER BY coalesce(nullif(r.publish_time,0),r.capture_time),r.id""",
             (anchor, anchor),
         )
     ]
@@ -89,6 +90,11 @@ def thread(
     container: AppContainer = Depends(get_container),
 ):
     with container.library.reader() as c:
+        social = c.execute(
+            "SELECT chosen FROM social_nodes WHERE id=?", (record_id,)
+        ).fetchone()
+        if social and social[0]:
+            record_id = social[0]
         anchor, order = thread_ids(c, record_id)
         hit = order.index(record_id) if record_id in order else -1
         start = ((max(hit, 0) // size) if page is None else page) * size
@@ -103,9 +109,10 @@ def thread(
             parents.append(node)
         rows = _ids(c, [anchor, *page_ids, *parents])
         root = _row(rows.get(anchor))
+        subject = c.execute("SELECT subject FROM social_nodes WHERE id=?", (anchor,)).fetchone() if social else None
         return {
             "root": root,
-            "partial": not root["isPrimary"],
+            "partial": not (subject[0] if subject else root["isPrimary"]),
             "target": record_id,
             "targetIndex": hit,
             "ancestors": [rows[p] for p in reversed(parents) if p in rows],

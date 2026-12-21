@@ -22,7 +22,7 @@ from app.services.content_render import (
     extract_plain_text,
 )
 from app.db.archive_identity import ArchiveGuard, guard_write
-from app.services.relations import _canonical_identity_id, fetch_record_with_relations
+from app.services.relations import _canonical_identity_id, fetch_record_with_relations, record_for_identity
 
 router = APIRouter(prefix="/api/v1", tags=["records"])
 
@@ -214,13 +214,9 @@ def get_record_by_identity(
 ) -> dict[str, Any]:
     """Cold-data detail fallback endpoint for Android RecordDetailRepository."""
     def _q(conn):
-        row = conn.execute(
-            "SELECT * FROM records WHERE platform = ? AND platform_id = ? LIMIT 1",
-            (platform.strip(), platform_id.strip()),
-        ).fetchone()
-        if row is None:
+        rec = record_for_identity(conn, platform.strip(), platform_id.strip())
+        if rec is None:
             return None
-        rec = dict(row)
         rel = fetch_record_with_relations(conn, rec)
         all_ids = [int(rec["id"])] + [int(c["id"]) for c in rel["comments_flat"]]
         if rel["related_parent"] is not None:

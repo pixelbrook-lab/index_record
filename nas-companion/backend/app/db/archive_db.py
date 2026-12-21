@@ -24,6 +24,7 @@ from app.services.content_render import (
     is_s1_emoticon_url,
     url_match_candidates,
 )
+from app.services.relations import _storage_ids_for_identity
 
 T = TypeVar("T")
 
@@ -783,6 +784,18 @@ class ArchiveDB:
                             "UPDATE records SET capture_time = ?, client_record_id = ?, updated_at = ? WHERE id = ?",
                             (merged_capture, rec["client_record_id"] or int(row["client_record_id"]), now, record_id),
                         )
+                        # A revisit can switch which copy of an X status represents
+                        # the conversation. Only that projection needs invalidating.
+                        if rec["platform"] == "twitter":
+                            aliases = _storage_ids_for_identity("twitter", rec["platform_id"])
+                            if len(aliases) == 2:
+                                conn.execute(
+                                    """INSERT OR REPLACE INTO library_edits(record_id)
+                                       SELECT ? WHERE EXISTS (
+                                         SELECT 1 FROM records WHERE platform='twitter' AND platform_id=?
+                                       )""",
+                                    (record_id, aliases[1]),
+                                )
                         unchanged += 1
                     else:
                         unchanged += 1

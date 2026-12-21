@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, BookOpen, CornerUpLeft, Link2, ListTree, Search, X } from 'lucide-react';
 import { useRead } from '../api/library';
 import {
+  discussionIdentity,
   discussionPath,
   discussionUrl,
   type DiscussionNode,
@@ -13,7 +14,7 @@ import {
 } from '../api/discussion';
 import { PositionTools } from './ReadingTools';
 import type { RecordItem } from '../api/client';
-import { copyTextToClipboard, formatTime, platformDisplayName, typeDisplayName } from '../utils/format';
+import { copyTextToClipboard, formatTime, platformDisplayName, safeExternalHref, typeDisplayName } from '../utils/format';
 import { Notice, Pages } from './LibraryReader';
 import { SafeHtmlBlock } from './SafeHtmlBlock';
 import '../styles/discussion.css';
@@ -25,6 +26,8 @@ function name(node: DiscussionNode) {
 
 function label(topic: DiscussionPage['topic']) {
   if (topic.platform === 'zhihu' && topic.platformId.startsWith('zhihu_question_')) return '同题回答';
+  if (topic.platform === 'bilibili') return '根评目录';
+  if (topic.platform === 'twitter') return '对话串';
   return ['nga', 'tieba', 'stage1st'].includes(topic.platform) ? '主题楼层' : '关联记录';
 }
 
@@ -52,6 +55,11 @@ export function DiscussionEntry({
         </span>
         <ArrowRight size={16} />
       </button>
+      {!!target?.replyCount && (record.platform === 'bilibili' || record.platform === 'twitter') && (
+        <button className="lib-inline" onClick={() => show('replies')}>
+          {record.platform === 'bilibili' && record.recordType === 'comment' ? '楼中楼' : '回复'} {target.replyCount}
+        </button>
+      )}
       {!!target?.referenceIds.length && (
         <button className="lib-inline" onClick={() => show('references')}>
           引用 {target.referenceIds.length}
@@ -120,7 +128,8 @@ function TopicImage({ src, close }: { src: string; close: () => void }) {
 
 export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; close: () => void }) {
   const { platform } = seed;
-  const [current, setCurrent] = useState(() => place(seed.platformId, seed.view, !!seed.article));
+  const startId = discussionIdentity(platform, seed.platformId);
+  const [current, setCurrent] = useState(() => place(startId, seed.view, !!seed.article));
   const { selected, anchor, view, page, query, authorId, sort, floor, article } = current;
   const dialog = useRef<HTMLDialogElement>(null);
   const rows = useRef<HTMLDivElement>(null);
@@ -163,10 +172,19 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
   const record = target?.record;
   const isQuestion = topic?.platformId.startsWith('zhihu_question_');
   const forum = ['tieba', 'stage1st', 'nga'].includes(platform);
+  const x = platform === 'twitter';
+  const bili = platform === 'bilibili';
+  const video = bili && topic?.platformId.startsWith('bilibili_video_');
+  const subject = isQuestion ? '问题' : x ? '原帖' : bili ? (video ? '视频' : '动态') : '主帖';
   const mainAuthor = topic?.record?.authorId;
   const owner = topic?.record;
   const head = topic?.title || (topic?.record ? '讨论详情' : '已收录的讨论');
-  const isSelectedInList = !!list.data?.items.some((n) => n.platformId === selected);
+  const selectedRow = bili && view === 'members' && branch?.record ? branch.platformId : selected;
+  const isSelectedInList = !!list.data?.items.some((n) => n.platformId === selectedRow);
+  const original = x && /^twitter_status_\d+$/.test(selected)
+    ? 'https://x.com/i/status/' + selected.slice('twitter_status_'.length)
+    : video && topic ? 'https://www.bilibili.com/video/av' + topic.platformId.slice('bilibili_video_'.length)
+    : bili && record?.recordType === 'opus' ? safeExternalHref(record.sourceUrl) : null;
 
   function showPanel(next: boolean) {
     if (next === article) return;
@@ -238,7 +256,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
       const item = rows.current.querySelector<HTMLElement>('[aria-current="true"]');
       if (item) rows.current.scrollTop = Math.max(0, item.offsetTop - rows.current.clientHeight / 3);
     }
-  }, [list.data, current]);
+  }, [list.data, current, selectedRow]);
   useLayoutEffect(() => {
     restore();
   }, [reading.data, current]);
@@ -277,7 +295,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
           </button>
         )}
         <strong>
-          {platformDisplayName(platform)} · {isQuestion ? '问题与回答' : forum ? '主题与楼层' : '讨论目录'}
+          {platformDisplayName(platform)} · {isQuestion ? '问题与回答' : forum ? '主题与楼层' : x ? '对话串' : bili ? subject + '与评论' : '讨论目录'}
         </strong>
         <button
           className="lib-inline"
@@ -307,7 +325,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
         {topic && (
           <div className="lib-actions">
             <span>
-              {topic.memberCount} {isQuestion ? '篇已收录回答' : forum ? '个已收录楼层' : '条已收录内容'}
+              {topic.memberCount} {isQuestion ? '篇已收录回答' : forum ? '个已收录楼层' : bili ? '组评论' : '条已收录内容'}
             </span>
             {topic.summaryCount > 0 && <span>{topic.summaryCount} 篇仅有摘要</span>}
             {!owner ? (
@@ -316,7 +334,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
               selected !== topic.platformId && (
                 <button className="lib-inline" onClick={() => inspect(topic.platformId)}>
                   <BookOpen size={14} />
-                  查看{isQuestion ? '问题' : '主帖'}
+                  查看{subject}
                 </button>
               )
             )}
@@ -409,20 +427,20 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
                 <option value="publish_desc">最新发布</option>
                 <option value="capture_desc">最近收录</option>
               </select>
-              {mainAuthor && forum && (
+              {mainAuthor && (forum || x) && (
                 <button
                   className={'pill-btn' + (authorId === mainAuthor ? ' active' : '')}
                   onClick={() => filter({ authorId: authorId === mainAuthor ? '' : mainAuthor })}
                 >
-                  只看楼主
+                  {x ? '只看原帖作者' : '只看楼主'}
                 </button>
               )}
-              {selectedAuthor && selectedAuthor !== mainAuthor && (
+              {selectedAuthor && (selectedAuthor !== mainAuthor || bili) && (
                 <button
                   className={'pill-btn' + (authorId === selectedAuthor ? ' active' : '')}
                   onClick={() => filter({ authorId: authorId === selectedAuthor ? '' : selectedAuthor })}
                 >
-                  只看此人
+                  {x || bili ? '只看当前作者' : '只看此人'}
                 </button>
               )}
               {(query || authorId || floor) && (
@@ -442,12 +460,12 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
                 key={node.platformId}
                 className="discussion-row"
                 disabled={!node.record}
-                aria-current={node.platformId === selected}
+                aria-current={node.platformId === selectedRow}
                 onClick={() => inspect(node.platformId)}
               >
                 <span>
                   <b>{node.state === 'missing' ? '引用楼层未收录' : name(node)}</b>
-                  <small>{node.platformId === selected ? '当前' : nodeType(node)}</small>
+                  <small>{node.platformId === selected ? '当前' : node.platformId === selectedRow ? '所属根评' : nodeType(node)}</small>
                 </span>
                 <span className="discussion-excerpt">
                   {node.excerpt || node.title || (node.state === 'missing' ? node.platformId : '图片或附件')}
@@ -481,10 +499,21 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
                   branch.platformId !== selected &&
                   branch.platformId !== topic?.platformId && (
                     <button className="lib-inline" onClick={() => inspect(branch.platformId)}>
-                      回到{name(branch)}的{isQuestion ? '回答' : '内容'}
+                      回到{name(branch)}的{isQuestion ? '回答' : bili ? '根评论' : '内容'}
                     </button>
                   )}
-                {replyPath.map((n) => (
+                {branch?.state === 'missing' && bili && <div className="lib-meta">根评论未收录</div>}
+                {replyPath.length > 3 && (
+                  <details key={selected}>
+                    <summary>另有 {replyPath.length - 3} 条上级回复</summary>
+                    {replyPath.slice(0, -3).map((n) => (
+                      <button key={n.platformId} className="lib-path" onClick={() => inspect(n.platformId)}>
+                        <CornerUpLeft size={13} /> {name(n)} · {n.excerpt.slice(0, 65)}
+                      </button>
+                    ))}
+                  </details>
+                )}
+                {replyPath.slice(-3).map((n) => (
                   <button key={n.platformId} className="lib-path" onClick={() => inspect(n.platformId)}>
                     <CornerUpLeft size={13} /> {name(n)} · {n.excerpt.slice(0, 65)}
                   </button>
@@ -500,7 +529,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
               </div>
               <div className="lib-actions discussion-links">
                 <button className="pill-btn" onClick={() => directory('replies')}>
-                  查看回复 {target.replyCount}
+                  {bili && record.recordType === 'comment' ? '查看楼中楼' : '查看回复'} {target.replyCount}
                 </button>
                 {!!target.referenceIds.length && (
                   <button className="pill-btn" onClick={() => directory('references')}>
@@ -512,8 +541,11 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
                     被引用 {target.backlinkCount}
                   </button>
                 )}
-                {selected !== seed.platformId && (
-                  <button className="lib-inline" onClick={() => move(place(seed.platformId, 'members', true))}>
+                {original && (
+                  <a className="lib-inline" href={original} target="_blank" rel="noopener noreferrer">打开原站</a>
+                )}
+                {selected !== startId && (
+                  <button className="lib-inline" onClick={() => move(place(startId, 'members', true))}>
                     返回起点
                   </button>
                 )}
