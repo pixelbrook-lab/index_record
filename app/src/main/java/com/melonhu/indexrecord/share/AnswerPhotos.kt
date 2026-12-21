@@ -5,8 +5,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -28,13 +26,18 @@ internal suspend fun collectAnswerPhotos(
         if (retained == null) missing.add(entry) else images[entry.value] = retained
     }
     if (missing.isEmpty()) return images
-    val waiting = Semaphore(3)
+    val next = AtomicInteger()
     val completed = AtomicInteger(images.size)
     withTimeoutOrNull(timeoutMs) {
-        missing.map { (index, url) ->
+        // At most three children exist. A cancelled request cannot hand a permit to
+        // another URL as the timeout is propagating to its siblings.
+        val deadline = currentCoroutineContext()
+        List(minOf(3, missing.size)) {
             async {
-                waiting.withPermit {
+                while (true) {
+                    deadline.ensureActive()
                     ensureActive()
+                    val (index, url) = missing.getOrNull(next.getAndIncrement()) ?: break
                     try {
                         fetch(index, url)?.let { images[url] = it }
                     } catch (cancel: CancellationException) {
