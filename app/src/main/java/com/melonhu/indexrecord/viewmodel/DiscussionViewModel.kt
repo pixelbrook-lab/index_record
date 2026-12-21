@@ -15,6 +15,7 @@ import com.melonhu.indexrecord.data.repository.LocalDiscussion
 import com.melonhu.indexrecord.data.repository.OldTopicServer
 import com.melonhu.indexrecord.data.repository.appendDiscussionPage
 import com.melonhu.indexrecord.data.repository.mergeDiscussion
+import com.melonhu.indexrecord.data.repository.withVerifiedOwner
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasSettings
 import kotlinx.coroutines.CancellationException
@@ -63,9 +64,9 @@ internal class DiscussionViewModel(
     private var config = NasSettings.current()
     val isRetrying = reads.isRetrying
     val state = combine(local, remote, filter) { (snapshot, status), incoming, selected ->
-        val base = snapshot?.page(selected.view) ?: DiscussionPage(null, seed.title, null)
         val nas = incoming.takeIf { it.filter == selected }
         val page = nas?.page
+        val base = snapshot?.page(selected.view)?.withVerifiedOwner(page) ?: DiscussionPage(null, seed.title, null)
         // Newer local capture moved to another topic. Never mix in a stale remote list.
         val conflict = base.topicId != null && page?.topicId != null && base.topicId != page.topicId
         DiscussionState(
