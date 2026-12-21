@@ -18,7 +18,8 @@ internal data class DiscussionFilter(
     val view: DiscussionView = DiscussionView.MEMBERS,
     val order: DiscussionOrder = DiscussionOrder.ORIGINAL,
     val query: String = "",
-    val authorId: String = ""
+    val authorId: String = "",
+    val sinceMillis: Long? = null
 ) {
     val floor: Int? get() = query.trim().takeIf { it.startsWith('#') }
         ?.drop(1)?.toIntOrNull()?.takeIf { it >= 0 }
@@ -57,5 +58,6 @@ internal data class DiscussionPage(
     val tags: List<String> = emptyList(),
     val partial: Boolean = false,
     val nextPage: Int? = null,
-    val total: Int = 0
+    val total: Int = 0,
+    val previousPage: Int? = null
 )

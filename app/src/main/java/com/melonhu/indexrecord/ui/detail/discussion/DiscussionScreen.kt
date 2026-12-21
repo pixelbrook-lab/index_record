@@ -48,6 +48,7 @@ import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.RelatedTargetState
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.hasDiscussion
+import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.shouldFoldDescription
 import com.melonhu.indexrecord.data.model.toDetailRecord
 import com.melonhu.indexrecord.data.model.toEntity
@@ -119,13 +120,14 @@ internal fun DiscussionShortcuts(
     if (!record.hasDiscussion()) return
     val zhihu = record.platform == "zhihu"
     val forumQuotes = record.platform == "stage1st" || record.platform == "nga"
+    val social = record.platform == "twitter" || record.platform == "bilibili"
     val previous = navigation.entries.takeWhile { it != entry }.lastOrNull { it.directory != null }
         ?.takeIf { it.record.platform == record.platform && entry in navigation.entries }
     val fromDirectory = previous?.let { discussionModel(it) }
     val directory = fromDirectory?.state?.collectAsState()?.value
-    val available = directory?.takeIf { it.filter.view == DiscussionView.MEMBERS }
-        ?.page?.items.orEmpty().filter { it.canOpen }
-    val position = available.indexOfFirst { it.id == record.platformId }
+    val context = directory?.takeIf { it.filter.view == DiscussionView.MEMBERS || social }?.page
+    val available = context?.items.orEmpty().filter { it.canOpen }
+    val position = available.indexOfFirst { it.id == record.identity.contentId }
     val open = if (fromDirectory != null && position >= 0) rememberOpener(fromDirectory) {
         if (navigation.entries.lastOrNull() === entry) navigation.push(it)
     } else null
@@ -134,6 +136,8 @@ internal fun DiscussionShortcuts(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         FilterChip(false, { show(DiscussionView.MEMBERS) }, label = {
             Text(when {
+                record.platform == "twitter" -> "查看对话串"
+                record.platform == "bilibili" -> if (record.recordType == "comment") "所属内容与根评" else "根评目录"
                 !zhihu -> "楼层目录"
                 record.recordType == "comment" -> "所属回答与同题目录"
                 else -> "同题回答"
@@ -144,20 +148,30 @@ internal fun DiscussionShortcuts(
         }
         if (record.platform != "stage1st" || record.recordType != "comment") {
             FilterChip(false, { show(DiscussionView.REPLIES) }, label = {
-                Text(if (record.recordType == "answer") "查看评论" else "回复路径")
+                Text(when {
+                    record.platform == "twitter" -> "这条的回复"
+                    record.platform == "bilibili" -> if (record.recordType == "comment") "楼中楼" else "全部评论"
+                    record.recordType == "answer" -> "查看评论"
+                    else -> "回复路径"
+                })
             })
         }
     }
-    if (open != null && available.size > 1) {
+    if (open != null && fromDirectory != null && context != null &&
+        (available.size > 1 || context.previousPage != null || context.nextPage != null)) {
+        val prev = position == 0 && context.previousPage != null
+        val more = position == available.lastIndex && context.nextPage != null
+        val unit = when { zhihu -> "答"; social -> "条"; else -> "楼" }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(enabled = position > 0, onClick = { available.getOrNull(position - 1)?.let(open) }) {
-                Text(if (zhihu) "上一答" else "上一楼")
-            }
+            TextButton(enabled = position > 0 || prev, onClick = {
+                if (prev) fromDirectory.requestPage(previous = true) else available.getOrNull(position - 1)?.let(open)
+            }) { Text(if (prev) "加载前一页" else "上一$unit") }
             Text("${position + 1} / ${available.size}", Modifier.padding(vertical = 12.dp))
-            TextButton(enabled = position < available.lastIndex, onClick = { available.getOrNull(position + 1)?.let(open) }) {
-                Text(if (zhihu) "下一答" else "下一楼")
-            }
+            TextButton(enabled = position < available.lastIndex || more, onClick = {
+                if (more) fromDirectory.requestPage() else available.getOrNull(position + 1)?.let(open)
+            }) { Text(if (more) "加载后一页" else "下一$unit") }
         }
+        if (social) directory.remoteNotice?.let { Note(it) }
     }
     Spacer(Modifier.height(8.dp))
 }
@@ -171,20 +185,37 @@ internal fun DiscussionScreen(
 ) {
     val seed = entry.record
     val zhihu = seed.platform == "zhihu"
+    val bili = seed.platform == "bilibili"
+    val x = seed.platform == "twitter"
+    val seedId = seed.identity.contentId
+    val scope = rememberCoroutineScope()
     val model = discussionModel(entry)
     val state by model.state.collectAsState()
     val retrying by model.isRetrying.collectAsState()
     val page = state.page
     val topic = page.topic?.record
     val isMembers = state.filter.view == DiscussionView.MEMBERS
-    val selected = if (zhihu) page.branch?.id else seed.platformId
+    val selected = if (zhihu || bili) page.branch?.id else seedId
+    val position = page.items.indexOfFirst { it.id == selected }
+    var fullPath by rememberSaveable(seedId) { mutableStateOf(false) }
     val stored = page.items.count { it.canOpen }
     val summaries = page.items.count { it.state == RelatedTargetState.REFERENCE_ONLY }
     val missing = page.items.count { it.state == RelatedTargetState.MISSING }
     val description = topic?.takeIf { it.content.isNotBlank() && zhihu }?.let { recordBodyPresentation(it) }
     val foldable = zhihu && shouldFoldDescription(description?.content ?: page.description)
     var expanded by rememberSaveable(page.topicId) { mutableStateOf(false) }
-    val heading = if (zhihu) "同题回答" else "楼层目录"
+    val heading = when {
+        zhihu -> "同题回答"
+        bili -> "根评目录"
+        x -> "对话串"
+        else -> "楼层目录"
+    }
+    val subject = when {
+        x -> "原帖"
+        bili -> if (page.topicId?.startsWith("bilibili_opus_") == true) "动态" else "视频"
+        zhihu -> "问题"
+        else -> "主帖"
+    }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
@@ -195,6 +226,8 @@ internal fun DiscussionScreen(
                     if (topic != null && zhihu) {
                         RecordHistoryAction(topic.toEntity())
                         SourceLinkAction(resolveRecordSourceLink(topic), topic.platform)
+                    } else if (x || bili) {
+                        SourceLinkAction(resolveRecordSourceLink(seed, topic), seed.platform)
                     }
                 }
             )
@@ -211,14 +244,19 @@ internal fun DiscussionScreen(
                 ) {
                     item(key = "context") {
                         Text(
-                            page.title.ifBlank { if (zhihu) "问题标题未收录" else "主帖标题未收录" },
+                            page.title.ifBlank { "${subject}标题未收录" },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                         )
                         when {
                             page.topicId == null && !state.remoteBusy -> Note("暂时无法确定所属主题，只展示可追溯的讨论。")
-                            page.topic == null && page.topicId != null -> Note(if (zhihu) "问题原页未收录，按已有回答整理" else "主帖未收录，按已有楼层整理")
+                            page.topic == null && page.topicId != null -> Note(when {
+                                zhihu -> "问题原页未收录，按已有回答整理"
+                                x -> "原帖未收录，仅展示能确认属于这段对话的内容"
+                                bili -> "${subject}未收录，按评论区编号整理"
+                                else -> "主帖未收录，按已有楼层整理"
+                            })
                             foldable && !expanded -> {
                                 val excerpt = page.description.ifBlank { page.topic?.excerpt.orEmpty() }
                                 if (excerpt.isNotBlank()) Text(
@@ -238,27 +276,37 @@ internal fun DiscussionScreen(
                             Text(if (expanded) "收起问题描述" else "展开问题描述")
                         }
                         if (page.tags.isNotEmpty()) Note(page.tags.joinToString("   ") { "#$it" })
-                        page.topic?.takeIf { !zhihu && it.id != seed.platformId }?.let { item ->
-                            TextButton(onClick = { open(item) }) { Text("打开主帖 · ${displayAuthor(item.author)}") }
+                        page.topic?.takeIf { !zhihu && it.id != seedId }?.let { item ->
+                            TextButton(onClick = { open(item) }) { Text("打开$subject · ${displayAuthor(item.author)}") }
                         }
-                        page.branch?.takeIf { it.id != seed.platformId && it.id != page.topic?.id }?.let { item ->
+                        page.branch?.takeIf { it.id != seedId && it.id != page.topic?.id }?.let { item ->
                             TextButton(onClick = { open(item) }, enabled = item.canOpen) {
                                 val label = when {
-                                    page.partial -> "可追溯的上级"
+                                    bili -> if (item.canOpen) "根评论" else "根评论尚未收录"
+                                    x || page.partial -> "可追溯的上级"
                                     zhihu -> "所属回答"
                                     else -> "所属楼层"
                                 }
-                                Text("$label · ${displayAuthor(item.author)}")
+                                Text(if (item.canOpen) "$label · ${displayAuthor(item.author)}" else label)
                             }
                         }
                         if (page.partial) Note("部分上级未收录，缺失的回复关系保留为空。")
-                        if (page.ancestors.isNotEmpty()) {
+                        val path = page.ancestors.filterNot { it.id == page.branch?.id || it.id == page.topic?.id }
+                        if (path.isNotEmpty()) {
                             Note("回复路径")
-                            page.ancestors.forEach { parent ->
+                            if (path.size > 3) TextButton(onClick = { fullPath = !fullPath }) {
+                                Text(if (fullPath) "收起路径" else "展开其余 ${path.size - 3} 条上级回复")
+                            }
+                            (if (fullPath) path else path.takeLast(3)).forEach { parent ->
                                 TextButton(onClick = { open(parent) }, enabled = parent.canOpen) {
                                     Text("↳ ${displayAuthor(parent.author)}  ${parent.excerpt}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                        }
+                        page.target?.takeIf { (bili || x) && it.id != page.topic?.id }?.let { target ->
+                            Note("当前 · ${displayAuthor(target.author)}")
+                            Text(target.excerpt, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium)
                         }
                     }
                     item(key = "filters") {
@@ -269,9 +317,21 @@ internal fun DiscussionScreen(
                             add("已收录 $stored 条")
                             if (summaries > 0) add("仅有摘要 $summaries 条")
                             if (missing > 0) add("未收录 $missing 条")
-                            if (page.nextPage != null) add("NAS 已载入 ${state.remoteLoaded} / ${page.total}")
+                            if (page.nextPage != null || page.previousPage != null) add("NAS 已载入 ${state.remoteLoaded} / ${page.total}")
                         }.joinToString(" · ")
                         Note(label)
+                        if (isMembers && (x || bili) && position >= 0) {
+                            TextButton(onClick = {
+                                // Context and filters occupy the first two lazy items.
+                                scope.launch { listState.animateScrollToItem(position + 2) }
+                            }) { Text(if (bili) "定位所属根评" else "定位当前发言") }
+                        }
+                        if (page.previousPage != null && !state.remoteRetry) {
+                            TextButton(
+                                onClick = { model.requestPage(previous = true) }, enabled = !state.remoteBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("加载前一页 NAS 记录") }
+                        }
                     }
                     items(page.items, key = { "member:${it.id}" }) { item ->
                         DiscussionCard(item, isMembers && selected == item.id, open)
@@ -284,7 +344,12 @@ internal fun DiscussionScreen(
                     }
                     if (page.items.isEmpty() && !state.remoteBusy) item(key = "empty") {
                         Note(when (state.filter.view) {
-                            DiscussionView.MEMBERS -> if (zhihu) "没有符合条件的已收录回答" else "没有符合条件的已收录楼层"
+                            DiscussionView.MEMBERS -> when {
+                                x -> "没有符合条件的已收录发言"
+                                bili -> "没有符合条件的已收录评论"
+                                zhihu -> "没有符合条件的已收录回答"
+                                else -> "没有符合条件的已收录楼层"
+                            }
                             DiscussionView.REPLIES -> "未找到已收录的回复"
                             DiscussionView.REFERENCES -> "未找到可确认的楼层引用"
                             DiscussionView.BACKLINKS -> "未找到引用当前楼层的记录"
@@ -307,7 +372,9 @@ private fun DirectoryFilters(
 ) {
     val filter = state.filter
     val focus = LocalFocusManager.current
-    val isForum = seed.platform != "zhihu"
+    val isForum = seed.platform in setOf("nga", "stage1st", "tieba")
+    val x = seed.platform == "twitter"
+    val bili = seed.platform == "bilibili"
     val showReferences = seed.platform == "nga" || seed.platform == "stage1st"
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (view in DiscussionView.entries) {
@@ -319,7 +386,11 @@ private fun DirectoryFilters(
                 label = {
                     Text(when (view) {
                         DiscussionView.MEMBERS -> heading
-                        DiscussionView.REPLIES -> if (seed.recordType == "answer") "回答评论" else "回复"
+                        DiscussionView.REPLIES -> when {
+                            bili -> if (seed.recordType == "comment") "楼中楼" else "全部评论"
+                            seed.recordType == "answer" -> "回答评论"
+                            else -> "回复"
+                        }
                         DiscussionView.REFERENCES -> "引用来源"
                         DiscussionView.BACKLINKS -> "被引用"
                     })
@@ -356,8 +427,14 @@ private fun DirectoryFilters(
             }
         }
         val owner = state.page.topic?.authorId.orEmpty()
-        val current = seed.authorId
+        val current = state.page.target?.authorId?.ifBlank { null } ?: seed.authorId
         fun toggle(id: String) = model.setFilter(filter.copy(authorId = if (filter.authorId == id) "" else id))
+        if (x && owner.isNotBlank() && current != owner) {
+            FilterChip(filter.authorId == owner, { toggle(owner) }, label = { Text("只看原帖作者") })
+        }
+        if ((x || bili) && current.isNotBlank()) {
+            FilterChip(filter.authorId == current, { toggle(current) }, label = { Text("只看当前作者") })
+        }
         if (isForum && owner.isNotBlank()) {
             FilterChip(filter.authorId == owner, { toggle(owner) }, label = { Text("只看楼主") })
         }

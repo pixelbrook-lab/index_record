@@ -22,6 +22,12 @@ internal fun RecordContent.directRelation(): RecordRelation? {
     if (platform == "zhihu" && recordType == "answer") {
         return topicId()?.let { RecordRelation.AnswerToQuestion(RecordIdentity.of(platform, it)) }
     }
+    if (platform == "twitter" && hasDiscussion()) {
+        return xReplyId()?.let { RecordRelation.ReplyTo(RecordIdentity.of(platform, it)) }
+    }
+    if (platform == "bilibili" && recordType == "comment") {
+        return bilibiliReplyId()?.let { RecordRelation.ReplyTo(RecordIdentity.of(platform, it)) }
+    }
     if (parentId.isBlank()) return null
     val target = RecordIdentity.of(platform, parentId)
     return when {
@@ -30,9 +36,6 @@ internal fun RecordContent.directRelation(): RecordRelation? {
         platform == "douban" && recordType != "comment" && parentId.startsWith("douban_") ->
             RecordRelation.BelongsToSubject(target)
         platform == "tieba" && recordType == "floor" -> RecordRelation.FloorInThread(target)
-        platform == "bilibili" && recordType == "comment" -> BilibiliTopic.fromCommentId(platformId)
-            ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
-            ?.let { RecordRelation.ReplyTo(target) }
         platform == "netease" && recordType == "comment" -> NeteaseThread.fromCommentId(platformId)
             ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
             ?.let { RecordRelation.ReplyTo(target) }
