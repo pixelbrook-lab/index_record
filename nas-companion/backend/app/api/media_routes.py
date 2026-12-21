@@ -140,6 +140,59 @@ async def media_proxy(
     raise HTTPException(status_code=code, detail=err)
 
 
+class StoredImage(BaseModel):
+    url: str = Field(min_length=8, max_length=4096)
+
+
+def _lookup_media(conn, url: str):
+    if not is_well_formed_http_url(url):
+        raise HTTPException(422, "无效的图片地址")
+    variants = url_match_candidates(url)
+    marks = ",".join("?" for _ in variants)
+    return conn.execute(
+        f"""SELECT id, status, sha256, last_error FROM media_map WHERE url IN ({marks})
+            ORDER BY (status='DONE') DESC, (url=?) DESC, id LIMIT 1""", (*variants, url),
+    ).fetchone()
+
+
+@router.post("/status")
+def get_media_status(body: MediaExistsRequest, expected: ArchiveGuard | None = Depends(require_archive),
+                     container: AppContainer = Depends(get_container)):
+    """Check only local archive files. Do not probe the origin or return signed URL parameters."""
+    if any(len(u)>4096 for u in body.urls):
+        raise HTTPException(422, "图片地址过长")
+    rows = container.archive_db.read(lambda c: [_lookup_media(c, u.strip()) for u in body.urls])
+    result = []
+    for row in rows:
+        state = "missing"
+        if row:
+            if row["status"] == "DONE" and row["sha256"]:
+                if container.worker_manager.media_worker.resolve_stored_file(row["sha256"], thumb=False):
+                    state = "stored"
+            elif "403" in row["last_error"]:
+                state = "denied"
+            elif row["status"] == "PENDING":
+                state = "pending"
+            elif row["status"] == "FAILED":
+                state = "retry"
+        result.append(state)
+    return {"ok": True, "states": result, **container.archive_db.identity(expected)}
+
+
+@router.post("/stored")
+def get_stored_image(body: StoredImage, expected: ArchiveGuard | None = Depends(require_archive),
+                     container: AppContainer = Depends(get_container)) -> FileResponse:
+    """Only serve already archived bytes. A share operation must never trigger a new download."""
+    row = container.archive_db.read(lambda c: _lookup_media(c, body.url.strip()))
+    if not row or row["status"] != "DONE" or not row["sha256"]:
+        raise HTTPException(404, "资料库中没有此原图")
+    media = container.worker_manager.media_worker.resolve_stored_file(row["sha256"], thumb=False)
+    if media is None:
+        raise HTTPException(404, "资料库中缺少此文件")
+    container.archive_db.identity(expected)
+    return FileResponse(media[0], media_type=media[1], headers={"Cache-Control":"private, no-store"})
+
+
 @router.get("/{sha256_hex}")
 def serve_archived_media(
     sha256_hex: str,

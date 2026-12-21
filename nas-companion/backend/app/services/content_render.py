@@ -199,6 +199,13 @@ def url_match_candidates(url: str) -> list[str]:
         alt = urlunsplit(("http", netloc, parsed.path, parsed.query, parsed.fragment))
         if alt not in out:
             out.append(alt)
+    # These two S1 image hosts share canonical forum attachments. Keep signed,
+    # transformed, thumbnail and unrelated paths separate.
+    if (host in {"img.stage1st.com", "img.saraba1st.com"} and parsed.username is None
+            and port is None and not parsed.query and not parsed.fragment
+            and re.fullmatch(r"/forum/[0-9]{6}/[0-9]{1,2}/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp|gif)", parsed.path, re.I)):
+        other = "img.saraba1st.com" if host == "img.stage1st.com" else "img.stage1st.com"
+        out.extend([f"https://{other}{parsed.path}", f"http://{other}{parsed.path}"])
     return out
 
 

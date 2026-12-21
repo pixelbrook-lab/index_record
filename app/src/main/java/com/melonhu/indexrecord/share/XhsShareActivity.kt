@@ -1,6 +1,8 @@
 package com.melonhu.indexrecord.share
 
 import android.app.Activity
+import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.nas.NasArchivedPictures
 import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
@@ -93,7 +95,7 @@ class XhsShareActivity : ComponentActivity() {
         }
     }
 
-    private fun generate(choice: XhsOptions? = options) {
+    private fun generate(choice: XhsOptions? = options, useNas: Boolean = false) {
         val previous = generation
         previous?.cancel()
         editor = false
@@ -107,7 +109,7 @@ class XhsShareActivity : ComponentActivity() {
                 val selected = choice ?: XhsOptions.all(current)
                 options = selected
                 val owner = currentCoroutineContext()[Job]
-                preview = files.prepare(current, selected) { message ->
+                preview = files.prepare(current, selected, useNas) { message ->
                     runOnUiThread { if (owner?.isActive == true) progress = message }
                 }
             } catch (e: CancellationException) {
@@ -214,6 +216,11 @@ class XhsShareActivity : ComponentActivity() {
                 if (ready.missing.isNotEmpty()) {
                     val warning = if (shareable) "${ready.missing.size} 张图未加载，将保留缺图标记" else "配图均未加载，请重试或保留正文"
                     PreviewNotice(warning, enabled = !busy, onRetry = { generate() })
+                    if (NasArchivedPictures.available()) {
+                        TextButton(onClick = { generate(useNas = true) }, enabled = !busy) {
+                            Text(androidx.compose.ui.res.stringResource(R.string.ux_share_nas))
+                        }
+                    }
                 }
                 key(ready.file.path) {
                     OfflineArticle(ready.file, Modifier.weight(1f).fillMaxWidth(), OfflineSource.XHS)

@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.os.Build
 import coil.imageLoader
+import com.melonhu.indexrecord.nas.NasArchivedPictures
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
@@ -199,10 +200,11 @@ internal class XhsFiles(private val app: Context) {
         }
     }
 
-    suspend fun prepare(note: XhsNote, options: XhsOptions, progress: (String) -> Unit): Ready =
+    suspend fun prepare(note: XhsNote, options: XhsOptions, useNas: Boolean = false, progress: (String) -> Unit): Ready =
         withContext(Dispatchers.IO) {
             AnswerFiles.prune(app)
             check(workspace.isDirectory || workspace.mkdirs())
+            val archive = if (useNas) NasArchivedPictures.archive() else null
             val positions = options.positions(note)
             val images = positions.map { note.images[it] }.filter { it.isNotEmpty() }.distinct()
             val slots = note.images.distinct().withIndex().associate { it.value to File(workspace, "p${it.index}") }
@@ -217,7 +219,13 @@ internal class XhsFiles(private val app: Context) {
                         limit.withPermit {
                             ensureActive()
                             try {
-                                fetch(url, slots.getValue(url), budget)?.let { originals[url] = it }
+                                val slot = slots.getValue(url)
+                                val image = if (!useNas) fetch(url, slot, budget) else {
+                                    inspect(slot) ?: archive?.takeIf { XhsNote.photoUrl(url) == url }?.let {
+                                        NasArchivedPictures.restore(url, slot, MAX_PHOTO, budget, it)?.let(::inspect)
+                                    }
+                                }
+                                if (image != null) originals[url] = image
                             } catch (_: IOException) { /* shown as a missing image */ }
                             progress("加载图片  ${complete.incrementAndGet()} / ${images.size}")
                         }

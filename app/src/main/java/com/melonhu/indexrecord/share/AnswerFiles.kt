@@ -1,6 +1,9 @@
 package com.melonhu.indexrecord.share
 
 import android.content.Context
+import com.melonhu.indexrecord.nas.NasArchivedPictures
+import com.melonhu.indexrecord.search.ImageSearchProcessor
+import coil.imageLoader
 import android.graphics.BitmapFactory
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -63,6 +66,11 @@ internal object AnswerFiles {
                 }
             }
         }
+        return verified(file)
+    }
+
+    private fun verified(file:File):File? {
+        if (!file.isFile || file.length() !in 1L..MAX_IMAGE.toLong()) return null
         val meta=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeFile(file.path,meta)
         if(meta.outWidth<=0 || meta.outHeight<=0 || meta.outWidth.toLong()*meta.outHeight>100_000_000L)return null
@@ -70,7 +78,24 @@ internal object AnswerFiles {
         return file
     }
 
-    suspend fun prepare(context:Context,clip:AnswerClip,includeImages:Boolean,progress:(String)->Unit):Ready =
+    private fun copyFrom(source: File?, dest: File, budget: AtomicInteger): File? {
+        if (source==null || verified(source)==null) return null
+        val n=source.length().toInt()
+        if (budget.addAndGet(-n)<0) { budget.addAndGet(n);return null }
+        return try {
+            source.copyTo(dest,overwrite=true)
+            verified(dest)
+        } catch (_: java.io.IOException) {
+            budget.addAndGet(n)
+            null
+        }
+    }
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    suspend fun prepare(
+        context:Context, clip:AnswerClip, includeImages:Boolean,
+        previous:Ready? = null, useNas:Boolean = false, progress:(String)->Unit
+    ):Ready =
         withContext(Dispatchers.IO){
             prune(context)
             val root=File(context.cacheDir,"answer-shares/"+UUID.randomUUID()).apply { check(mkdirs()) }
@@ -80,6 +105,8 @@ internal object AnswerFiles {
             try {
                 if(includeImages){
                     val urls=clip.photos.map { it.url }.distinct().take(MAX_PHOTOS)
+                    val archive=if(useNas)NasArchivedPictures.archive() else null
+                    val cache=ImageSearchProcessor(context)
                     val waiting=Semaphore(3)
                     val completed=AtomicInteger()
                     val budget=AtomicInteger(MAX_TOTAL)
@@ -88,7 +115,18 @@ internal object AnswerFiles {
                             waiting.withPermit {
                                 ensureActive()
                                 if(budget.get()>0){
-                                    val loaded=runCatching{download(url,File(photoRoot,"p$index"),budget)}.getOrNull()
+                                    val dest=File(photoRoot, "p$index")
+                                    val loaded=runCatching {
+                                        val safe=AnswerClip.photoUrl(url) ?: return@runCatching null
+                                        copyFrom(previous?.images?.get(url),dest,budget)
+                                            ?: copyFrom(cache.cachedFileFor(safe), dest,budget)
+                                            ?: context.imageLoader.diskCache?.openSnapshot(safe)?.use {
+                                                copyFrom(it.data.toFile(), dest,budget)
+                                            }
+                                            ?: if (useNas) archive?.let {
+                                                NasArchivedPictures.restore(safe,dest,MAX_IMAGE.toLong(),budget,it)
+                                            } else download(safe,dest,budget)
+                                    }.getOrNull()
                                     if(loaded!=null)images[url]=loaded
                                 }
                                 progress("整理配图　${completed.incrementAndGet()} / ${urls.size}")
