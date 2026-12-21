@@ -5,7 +5,7 @@ import hashlib
 import re
 import time
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -118,69 +118,200 @@ def storage(container: AppContainer = Depends(get_container)):
     return result
 
 
+# A path such as ".../403.png" or an HTTP 4030 placeholder is not a refusal.
+# Only an explicit HTTP result excludes an image from a bulk retry.
+_DENIED = "(lower(m.last_error) || ' ' GLOB '*http 403[^0-9]*' OR trim(m.last_error)='403')"
+_REASON = f"""CASE WHEN {_DENIED} THEN 'denied'
+    WHEN m.status='GONE' THEN 'gone'
+    WHEN m.status='FAILED' OR (m.status='PENDING' AND (m.retry_count>0 OR m.last_error!='')) THEN 'temporary'
+    ELSE 'pending' END"""
+_SIZE = 30
+
+
+def _failure_filters(args):
+    # Positive status matches let SQLite start at idx_media_status, including
+    # archives where almost every attachment is already complete.
+    filters = ["m.status IN ('PENDING','FAILED','GONE')" if args["state"] == "ALL" else "m.status=:state"]
+    if args["host"]:
+        filters.append("instr(lower(m.url),:host)>0")
+    if args["reason"] != "all":
+        filters.append(f"({_REASON})=:reason")
+    if args["media"]:
+        filters.append("m.id=:media")
+    return " AND ".join(filters)
+
+
+def _group_failures(c, args, by_record):
+    """Page verified memberships. One attachment can affect multiple floors or topics."""
+    links = """ FROM src.media_map m JOIN src.record_media x ON x.media_id=m.id
+        JOIN src.records r ON r.id=x.record_id
+        JOIN docs d ON d.id=r.id AND d.platform=r.platform AND d.storage=r.platform_id
+        JOIN topic_members t ON t.id=d.id AND t.platform=d.platform
+        WHERE t.topic!='' AND """ + _failure_filters(args)
+    if args["platform"]:
+        links += " AND t.platform=:platform"
+    if args["topic"]:
+        links += " AND t.topic=:topic"
+    grouping = " GROUP BY t.id" if by_record else " GROUP BY t.platform,t.topic"
+    if by_record:
+        extra = "recordId AS sourceId,floor"
+        owner = "g.sourceId"
+        order = "g.floor IS NULL,g.floor,g.sourceId"
+    else:
+        extra = "NULL AS sourceId,NULL AS floor"
+        owner = """CASE WHEN g.platform='twitter' THEN
+                     (SELECT sn.chosen FROM docs owner JOIN social_nodes sn ON sn.id=owner.id
+                       WHERE owner.platform='twitter' AND owner.canonical=g.topicId AND sn.subject=1 LIMIT 1)
+                   ELSE (SELECT record.id FROM src.records record WHERE record.platform=g.platform
+                         AND record.platform_id=g.topicId AND record.is_primary=1) END"""
+        order = "g.platform='stage1st' DESC,g.imageCount DESC,g.updated DESC,g.platform,g.topicId"
+    # First reduce links to the identities on this page. Read source text only
+    # for those rows, never for an entire forum or all images on the NAS.
+    summary = f"""WITH affected AS (
+        SELECT t.platform,t.topic AS topicId,t.id AS recordId,t.floor,m.id AS mid,m.updated_at,{_REASON} AS reason
+        {links}
+    ), groups AS (
+        SELECT platform,topicId,{extra},max(updated_at) AS updated,
+            count(DISTINCT recordId) AS recordCount,count(DISTINCT floor) AS floorCount,
+            count(DISTINCT mid) AS imageCount,
+            count(DISTINCT CASE WHEN reason='denied' THEN mid END) AS deniedCount,
+            count(DISTINCT CASE WHEN reason='temporary' THEN mid END) AS temporaryCount,
+            count(DISTINCT CASE WHEN reason='gone' THEN mid END) AS goneCount,
+            count(DISTINCT CASE WHEN reason='pending' THEN mid END) AS pendingCount
+            FROM affected GROUP BY {"recordId" if by_record else "platform,topicId"}
+    ), paged AS (
+        SELECT *,count(*) OVER() AS total FROM groups g ORDER BY {order} LIMIT {_SIZE} OFFSET :offset
+    ) SELECT g.*,r.id AS recordId,coalesce(r.author_name,'') AS author,
+             substr(coalesce(nullif(r.title,''),r.plain_text,''),1,100) AS title
+        FROM paged g LEFT JOIN src.records r ON r.id={owner} ORDER BY {order}"""
+    rows = c.execute(summary, args).fetchall()
+    total = rows[0]["total"] if rows else 0
+    if not rows and args["offset"]:
+        total = c.execute("SELECT count(*) FROM (SELECT 1 " + links + grouping + ")", args).fetchone()[0]
+    items = []
+    for row in rows:
+        item = dict(row)
+        item.pop("total")
+        item.pop("sourceId")
+        items.append(item)
+    return {"items": items, "total": total, "size": _SIZE}
+
+
+def _media_failures(c, args):
+    # Keep the legacy flat list available even while the derived library is rebuilding.
+    indexed = bool(args["topic"])
+    db = "src." if indexed else ""
+    sources = f" FROM {db}record_media x JOIN {db}records r ON r.id=x.record_id"
+    if indexed:
+        sources += """ JOIN docs d ON d.id=r.id AND d.platform=r.platform AND d.storage=r.platform_id
+                       JOIN topic_members t ON t.id=d.id AND t.platform=d.platform"""
+    sources += " WHERE x.media_id={media}"
+    if args["platform"]:
+        sources += " AND r.platform=:platform"
+    if indexed:
+        sources += " AND t.topic=:topic"
+    if args["record"]:
+        sources += " AND r.id=:record"
+    where = f" FROM {db}media_map m WHERE " + _failure_filters(args)
+    if args["platform"] or indexed:
+        where += " AND EXISTS (SELECT 1" + sources.format(media="m.id") + ")"
+    total = c.execute("SELECT count(*)" + where, args).fetchone()[0]
+    items = []
+    for row in c.execute(
+        f"SELECT m.id,m.status,m.url,m.retry_count,m.next_retry_at,m.last_error,m.updated_at,{_REASON} AS reason"
+        + where
+        + f""" ORDER BY CASE m.status WHEN 'FAILED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END,
+                       m.updated_at DESC,m.id DESC LIMIT {_SIZE} OFFSET :offset""",
+        args,
+    ):
+        item = dict(row)
+        try:
+            item["host"] = urlsplit(item.pop("url")).hostname or "未知域名"
+        except ValueError:
+            item["host"] = "无效地址"
+        item["last_error"] = re.sub(r"https?://\S+", "[地址已隐藏]", item["last_error"], flags=re.IGNORECASE)[:144]
+        floor = "t.floor" if indexed else "NULL"
+        found = c.execute(
+            f"""SELECT r.id AS recordId,r.platform,r.author_name AS author,{floor} AS floor,
+                   substr(coalesce(nullif(r.title,''),r.plain_text),1,100) AS title,count(*) OVER() AS n"""
+            + sources.format(media=":id")
+            + " ORDER BY r.capture_time DESC,r.id DESC LIMIT 12",
+            {**args, "id": row["id"]},
+        ).fetchall()
+        item["sourceCount"] = found[0]["n"] if found else 0
+        item["sources"] = []
+        for src in found:
+            source = dict(src)
+            source.pop("n")
+            item["sources"].append(source)
+        items.append(item)
+    return {"items": items, "total": total, "size": _SIZE}
+
+
 @router.get("/failures")
 def failures(
     state: Literal["ALL", "FAILED", "GONE", "PENDING"] = "ALL",
     host: str = Query("", max_length=200),
-    page: int = Query(0, ge=0),
-    platform: str = "",
+    page: int = Query(0, ge=0, le=1000000),
+    platform: str = Query("", max_length=100),
+    group: Literal["media", "topic", "record"] = "media",
+    reason: Literal["all", "denied", "temporary", "gone", "pending"] = "all",
+    topic: str = Query("", alias="topicId", max_length=512),
+    record: int | None = Query(None, alias="recordId", ge=1, le=2**63 - 1),
+    media: int | None = Query(None, alias="mediaId", ge=1, le=2**63 - 1),
     container: AppContainer = Depends(get_container),
 ):
-    def query(c):
-        args = (state, state, host.lower(), platform, platform)
-        where = """ FROM media_map m WHERE status!='DONE' AND (?='ALL' OR status=?)
-            AND instr(lower(m.url),?) AND (?='' OR EXISTS (SELECT 1 FROM record_media x JOIN records y ON y.id=x.record_id
-              WHERE x.media_id=m.id AND y.platform=?))"""
-        total = c.execute("SELECT count(*)" + where, args).fetchone()[0]
-        items = []
-        for row in c.execute(
-            """SELECT m.id,m.status,m.url,m.retry_count,m.next_retry_at,m.last_error,m.updated_at"""
-            + where
-            + " ORDER BY CASE status WHEN 'FAILED' THEN 0 WHEN 'PENDING' THEN 1 ELSE 2 END,m.updated_at DESC,m.id DESC LIMIT 30 OFFSET ?",
-            (*args, page * 30),
-        ):
-            item = dict(row)
-            try:
-                item["host"] = urlsplit(item.pop("url")).hostname or "未知域名"
-            except ValueError:
-                item["host"] = "无效地址"
-            item["last_error"] = re.sub(r"https?://\S+", "[地址已隐藏]", item["last_error"])[:144]
-            item["sources"] = [
-                dict(r)
-                for r in c.execute(
-                    """SELECT r.id AS recordId,r.platform,r.author_name AS author,
-                substr(coalesce(nullif(r.title,''),r.plain_text),1,100) AS title FROM record_media rm
-                JOIN records r ON r.id=rm.record_id WHERE rm.media_id=? ORDER BY r.capture_time DESC LIMIT 12""",
-                    (row["id"],),
-                )
-            ]
-            items.append(item)
-        return {"items": items, "total": total, "size": 30}
-
-    return container.archive_db.read(query)
+    if (topic and not platform) or (group == "record" and not topic):
+        raise HTTPException(422, "请指定平台和所属主题")
+    if (record and not (group == "media" and topic)) or (media and group != "record"):
+        raise HTTPException(422, "所选来源与当前列表不匹配")
+    args = {
+        "state": state,
+        "host": host.lower(),
+        "platform": platform,
+        "topic": topic,
+        "reason": reason,
+        "offset": page * _SIZE,
+        "record": record,
+        "media": media,
+    }
+    if group == "media" and not topic:
+        return container.archive_db.read(lambda c: _media_failures(c, args))
+    with container.library.reader() as c:
+        c.execute("BEGIN")
+        if not c.execute("SELECT 1 FROM meta WHERE k='graph' AND v=1").fetchone():
+            raise HTTPException(503, "正在更新讨论目录，请稍后重试")
+        return _media_failures(c, args) if group == "media" else _group_failures(c, args, group == "record")
 
 
 class Retry(BaseModel):
-    ids: list[int] = Field(min_length=1, max_length=100)
+    ids: list[Annotated[int, Field(ge=1, le=2**63 - 1)]] = Field(min_length=1, max_length=100)
+    bulk: bool = False
 
 
 @router.post("/failures/retry")
 def retry(body: Retry, container: AppContainer = Depends(get_container)):
-    marks = ",".join("?" for _ in body.ids)
-    count = container.archive_db.write(
-        lambda c: (
-            c.execute(
-                """UPDATE media_map SET status='PENDING',retry_count=0,
-        ocr_status=CASE WHEN EXISTS(SELECT 1 FROM record_media WHERE media_id=media_map.id) AND url NOT LIKE '%/smiley/%' THEN 'PENDING' ELSE 'SKIPPED' END,
-        vision_status=CASE WHEN EXISTS(SELECT 1 FROM record_media WHERE media_id=media_map.id) AND url NOT LIKE '%/smiley/%' THEN 'PENDING' ELSE 'SKIPPED' END,
-        next_retry_at=0,updated_at=? WHERE id IN ("""
-                + marks
-                + ") AND status IN ('FAILED','GONE','PENDING')",
-                (int(time.time() * 1000), *body.ids),
-            ).rowcount
-        )
-    )
-    return {"queued": count}
+    ids = list(dict.fromkeys(body.ids))
+    marks = ",".join("?" for _ in ids)
+    batch = body.bulk or len(body.ids) > 1
+
+    def enqueue(c):
+        scope = f"m.id IN ({marks}) AND m.status IN ('FAILED','GONE','PENDING')"
+        skipped = 0
+        if batch:
+            skipped = c.execute(f"SELECT count(*) FROM media_map m WHERE {scope} AND {_DENIED}", ids).fetchone()[0]
+            scope += f" AND NOT {_DENIED}"
+        count = c.execute(
+            """UPDATE media_map AS m SET status='PENDING',retry_count=0,
+            ocr_status=CASE WHEN EXISTS(SELECT 1 FROM record_media WHERE media_id=m.id) AND url NOT LIKE '%/smiley/%' THEN 'PENDING' ELSE 'SKIPPED' END,
+            vision_status=CASE WHEN EXISTS(SELECT 1 FROM record_media WHERE media_id=m.id) AND url NOT LIKE '%/smiley/%' THEN 'PENDING' ELSE 'SKIPPED' END,
+            next_retry_at=0,updated_at=? WHERE """
+            + scope,
+            (int(time.time() * 1000), *ids),
+        ).rowcount
+        return {"queued": count, "skippedDenied": skipped}
+
+    return container.archive_db.write(enqueue)
 
 
 @router.post("/repair/{mid}")
