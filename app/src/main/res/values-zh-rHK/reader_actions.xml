@@ -46,4 +46,8 @@
     <string name="ux_enable_relay">在 NAS 設定開啟原圖直傳以補圖</string>
     <string name="ux_refresh">重新整理</string>
     <string name="ux_confirm_image">請確認圖片相符，原始檔案可能包含拍攝資訊，會依設定上載至目前資料庫。</string>
+    <string name="ux_recent">最近</string>
+    <string name="ux_offline_tab">離線</string>
+    <string name="ux_library_tab">收藏</string>
+    <string name="ux_continue">繼續閱讀</string>
 </resources>

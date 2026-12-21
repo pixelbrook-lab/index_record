@@ -28,6 +28,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import com.melonhu.indexrecord.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,8 +62,12 @@ internal fun ReadingLibraryScreen(onBack: () -> Unit, onOpen: (UniversalRecord) 
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             PrimaryTabRow(selectedTabIndex = tab) {
-                listOf("继续阅读", "离线", "收藏").forEachIndexed { index, title ->
-                    Tab(selected = index == tab, onClick = { tab = index }, text = { Text(title) })
+                val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 305
+                listOf(if (compact) R.string.ux_recent else R.string.ux_continue,
+                    R.string.ux_offline_tab, R.string.ux_library_tab).forEachIndexed { index, title ->
+                    Tab(selected = index == tab, onClick = { tab = index }, text = {
+                        Text(stringResource(title), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    })
                 }
             }
             key(access.archive) {

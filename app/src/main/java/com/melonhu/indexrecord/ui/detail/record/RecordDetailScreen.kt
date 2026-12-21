@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.RecordContent
+import com.melonhu.indexrecord.data.model.zhihuBody
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
@@ -96,7 +97,8 @@ fun RecordDetailScreen(
                 onBack = onBack,
                 actions = {
                     val host = LocalActivityResultRegistryOwner.current as? android.app.Activity
-                    if (host != null && detailRecord.platform == "zhihu" && detailRecord.recordType == "answer") {
+                    if (host != null && detailRecord.platform == "zhihu" && detailRecord.recordType == "answer" &&
+                        detailRecord.content.isNotBlank() && detailRecord.zhihuBody().canShareAsAnswer) {
                         IconButton(onClick = { AnswerShareActivity.launch(host, detailRecord) }) {
                             Icon(Icons.Default.Share, contentDescription = "分享全文")
                         }

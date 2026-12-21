@@ -46,4 +46,8 @@
     <string name="ux_enable_relay">Enable image relay in NAS settings to add a photo</string>
     <string name="ux_refresh">Refresh</string>
     <string name="ux_confirm_image">Check that this photo matches. The original file, including existing metadata, will be queued for this archive.</string>
+    <string name="ux_recent">Recent</string>
+    <string name="ux_offline_tab">Offline</string>
+    <string name="ux_library_tab">Saved</string>
+    <string name="ux_continue">Continue</string>
 </resources>

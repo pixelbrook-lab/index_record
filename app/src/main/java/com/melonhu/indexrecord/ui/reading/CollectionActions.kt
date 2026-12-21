@@ -1,6 +1,8 @@
 package com.melonhu.indexrecord.ui.reading
 
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -130,12 +132,13 @@ internal fun ReadingLibraryCollection(onOpen:(RecordIdentity)->Unit){
     }
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp)){
         item {
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(5.dp)){
                 listOf(R.string.ux_star,R.string.ux_later,R.string.ux_tagged).forEachIndexed { i,title->
                     FilterChip(filter==i,onClick={filter=i},label={Text(stringResource(title))})
                 }
-                if((access.connected && !device)||localFailed)TextButton(enabled=!loading,onClick={reload++}){
-                    Text(stringResource(if(failure || localFailed)R.string.ux_retry else R.string.ux_refresh))
+                if((access.connected && !device)||localFailed)IconButton(enabled=!loading,onClick={reload++}){
+                    Icon(Icons.Outlined.Refresh, contentDescription=stringResource(
+                        if(failure || localFailed)R.string.ux_retry else R.string.ux_refresh))
                 }
                 if(canSwitch)FilterChip(device,onClick={beforePairing=!device;tag=null},label={Text("配对前 · $deviceCount")})
             }
