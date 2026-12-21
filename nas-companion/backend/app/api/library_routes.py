@@ -47,6 +47,13 @@ def _row(row):
     return row
 
 
+# A Bilibili root RPID can anchor a partial branch without being the parent
+# that the author actually replied to. Only expose validated direct links.
+_DIRECT_EDGE = """LEFT JOIN social_nodes sn ON sn.id=d.id
+    LEFT JOIN docs p ON sn.id IS NOT NULL AND p.id=d.par"""
+_DIRECT_PARENT = "CASE WHEN sn.id IS NULL OR sn.parent=p.canonical THEN d.par END"
+
+
 def _ids(c, ids: list[int]):
     if not ids:
         return {}
@@ -54,8 +61,8 @@ def _ids(c, ids: list[int]):
     media = build_media_url_map(c, ids)
     result = {}
     for row in c.execute(
-        f"""SELECT r.*,d.par,d.depth FROM src.records r
-        LEFT JOIN docs d ON d.id=r.id WHERE r.id IN ({marks})""",
+        f"""SELECT r.*,{_DIRECT_PARENT} AS par,d.depth FROM src.records r
+        LEFT JOIN docs d ON d.id=r.id {_DIRECT_EDGE} WHERE r.id IN ({marks})""",
         ids,
     ):
         obj = dict(row)
@@ -91,7 +98,8 @@ def thread(
 ):
     with container.library.reader() as c:
         social = c.execute(
-            "SELECT chosen FROM social_nodes WHERE id=?", (record_id,)
+            "SELECT sn.chosen,t.partial FROM social_nodes sn JOIN topic_members t ON t.id=sn.id WHERE sn.id=?",
+            (record_id,),
         ).fetchone()
         if social and social[0]:
             record_id = social[0]
@@ -102,7 +110,7 @@ def thread(
         parents = []
         node = record_id
         while node != anchor and len(parents) < 64:
-            par = c.execute("SELECT par FROM docs WHERE id=?", (node,)).fetchone()
+            par = c.execute(f"SELECT {_DIRECT_PARENT} FROM docs d {_DIRECT_EDGE} WHERE d.id=?", (node,)).fetchone()
             if not par or not par[0] or par[0] == anchor or par[0] in parents:
                 break
             node = par[0]
@@ -112,7 +120,7 @@ def thread(
         subject = c.execute("SELECT subject FROM social_nodes WHERE id=?", (anchor,)).fetchone() if social else None
         return {
             "root": root,
-            "partial": not (subject[0] if subject else root["isPrimary"]),
+            "partial": bool(social and social[1]) or not (subject[0] if subject else root["isPrimary"]),
             "target": record_id,
             "targetIndex": hit,
             "ancestors": [rows[p] for p in reversed(parents) if p in rows],

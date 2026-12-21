@@ -161,6 +161,23 @@ class SocialDiscussionTest {
         assertEquals(3, end.items.size)
     }
 
+    @Test fun nasReplyRoleResolvesAnUnscopedLocalTweetButCannotReplaceExplicitEvidence() {
+        val local = assemble(alternate).overview
+        val remote = assemble(a, root).overview
+        val merged = mergeDiscussion(local, remote, DiscussionFilter())
+        assertEquals(root.identity.contentId, merged.topicId)
+        assertEquals(root.identity.contentId, merged.topic?.id)
+        assertEquals(root.identity.contentId, merged.branch?.id)
+        assertEquals(alternate.content, merged.target?.record?.content)
+        val explicitRoot = assemble(alternate.copy(extraMetadata = """{"conversation_id":"11"}""")).overview
+        assertThrows(IllegalArgumentException::class.java) {
+            mergeDiscussion(explicitRoot, remote, DiscussionFilter())
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            mergeDiscussion(local, assemble(b, a, root).overview, DiscussionFilter())
+        }
+    }
+
     @Test fun nonStoredSummariesAreNeverNewCaptures() {
         val summary = DiscussionNode("zhihu_answer_2", RelatedTargetState.REFERENCE_ONLY, published = 300, captured = 300)
         val older = DiscussionNode("zhihu_answer_3", RelatedTargetState.RECORDED, captured = 100)

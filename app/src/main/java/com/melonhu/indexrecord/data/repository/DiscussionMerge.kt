@@ -7,6 +7,8 @@ import com.melonhu.indexrecord.data.model.DiscussionPage
 import com.melonhu.indexrecord.data.model.DiscussionView
 import com.melonhu.indexrecord.data.model.bodyPlainText
 import com.melonhu.indexrecord.data.model.immutableList
+import com.melonhu.indexrecord.data.model.xConversationId
+import com.melonhu.indexrecord.data.model.xReplyId
 
 private fun reconcileNode(first: DiscussionNode?, second: DiscussionNode?): DiscussionNode? {
     if (first == null) return second
@@ -38,11 +40,29 @@ internal fun appendDiscussionPage(previous: DiscussionPage?, page: DiscussionPag
         else page.copy(items = mergeItems(previous.items, page.items), previousPage = previous.previousPage)
 }
 
+/**
+ * A standalone tweet capture can look like an original until another role
+ * supplies a reply edge. Drop only that provisional heading, never the body
+ * or an explicit local conversation. A missing target is not evidence.
+ */
+internal fun DiscussionPage.withVerifiedOwner(remote: DiscussionPage?): DiscussionPage {
+    val owner = topicId ?: return this
+    val remoteOwner = remote?.topicId ?: return this
+    if (owner == remoteOwner || target?.id != owner || remote.target?.id != owner) return this
+    val root = topic?.record ?: return this
+    if (root.platform != "twitter" || root.recordType != "tweet" || !remoteOwner.startsWith("twitter_status_") ||
+        root.xConversationId() != null || root.xReplyId() != null) return this
+    if (remote.topic == null && (remote.branch == null || remote.branch.id == remoteOwner)) return this
+    if (items.any { it.record?.xConversationId()?.let { id -> id != remoteOwner } == true }) return this
+    return copy(topicId = null, topic = null, title = "", branch = null, partial = true)
+}
+
 internal fun mergeDiscussion(
-    local: DiscussionPage,
+    source: DiscussionPage,
     remote: DiscussionPage?,
     filter: DiscussionFilter
 ): DiscussionPage {
+    val local = source.withVerifiedOwner(remote)
     require(local.topicId == null || remote?.topicId == null || local.topicId == remote.topicId)
     val query = filter.query.trim()
     val platform = (local.topicId ?: remote?.topicId ?: local.target?.id)?.substringBefore('_')

@@ -50,12 +50,19 @@ def test_bili_root_reply_and_late_parent(appdata):
     assert get(client, c, locate=c, size=1)["targetIndex"] == 0
     assert ids(get(client, a, "replies")) == [c]
     assert data["topic"]["record"]["title"] == "合成视频"
+    record_id = data["target"]["record"]["id"]
+    thread = client.get(f"/api/v1/library/thread/{record_id}").json()
+    assert thread["partial"] and not thread["ancestors"]
+    assert next(r for r in thread["items"] if r["platformId"] == c)["parentRecordId"] is None
     push(client, [rec(b, a, meta={"parent": 11, "root": 11}, ts=stamp + 2)])
     data = get(client, c, "all", brief=True, locate=c, size=2)
     assert not data["partial"] and data["page"] == 1
     assert data["previousId"] == b and data["nextId"] == d
     assert [n["platformId"] for n in data["ancestors"]] == [a, b]
     assert data["branch"]["replyCount"] == 2
+    thread = client.get(f"/api/v1/library/thread/{record_id}").json()
+    assert not thread["partial"] and [r["platformId"] for r in thread["ancestors"]] == [a, b]
+    assert next(r for r in thread["items"] if r["platformId"] == c)["parentRecordId"] == thread["ancestors"][-1]["id"]
     assert ids(get(client, b, "replies")) == [c]
     assert ids(get(client, video, "replies")) == [a, b, c, d]
     assert ids(get(client, video, "members", sinceMillis=stamp + 1)) == [d]
