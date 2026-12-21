@@ -1,6 +1,9 @@
 package com.melonhu.indexrecord.viewmodel
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import android.content.Context
@@ -9,6 +12,7 @@ import com.melonhu.indexrecord.nas.NasSearchAccess
 import com.melonhu.indexrecord.nas.NasSettings
 import com.melonhu.indexrecord.nas.SearchIssue
 import com.melonhu.indexrecord.nas.SearchProgress
+import com.melonhu.indexrecord.nas.SearchWindow
 import com.melonhu.indexrecord.data.repository.HomeRecordRepository
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.search.SearchFacetCache
@@ -19,6 +23,7 @@ import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
 import com.melonhu.indexrecord.search.SearchRuntime
+import com.melonhu.indexrecord.search.SearchTextAnchor
 import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -50,7 +55,9 @@ internal data class SearchUiState(
     val searchError: String? = null,
     val issue: SearchIssue? = null,
     val limit: Int = 60,
-    val previous: Boolean = false
+    val previous: Boolean = false,
+    val canLoadMore: Boolean = false,
+    val atCap: Boolean = false
 )
 
 internal data class SearchQuerySignal(
@@ -93,6 +100,9 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     private val privacy = application.getSharedPreferences("search_privacy", Context.MODE_PRIVATE)
     private val _localOnly = MutableStateFlow(privacy.getBoolean("local_only", false))
     val localOnly = _localOnly.asStateFlow()
+    private val _window = MutableStateFlow(SearchWindow(privacy.getBoolean("grouped", false)))
+    val window = _window.asStateFlow()
+    var searchAnchor by mutableStateOf<SearchTextAnchor?>(null)
     private val facetCache = SearchFacetCache(application)
     private val origin = combine(NasSettings.config, _localOnly, NasSearchAccess.revision) { config, only, rev ->
         (if (only || !config.remoteSearchEnabled || !config.isConfigured) NasConfigSnapshot() else config) to rev
@@ -154,12 +164,23 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         privacy.edit().putBoolean("local_only", only).apply()
     }
 
+    fun setGrouped(grouped: Boolean) {
+        _window.value = _window.value.copy(grouped = grouped)
+        privacy.edit().putBoolean("grouped", grouped).apply()
+    }
+
+    fun loadMore() {
+        if (!searchFlow.value.canLoadMore) return
+        _window.value = _window.value.copy(more = _window.value.more + 1)
+    }
+
     val searchFlow = buildSearchUiFlow(
         combine(_querySignal, _filter, RecordSettings.searchResultLimit, origin) { signal, selected, limit, source ->
             SearchRequest(signal, selected, limit, source.first, source.second)
         }
     ) { request ->
-        SearchRuntime.search(searchText(request.signal.text), request.filter, request.limit, request.config, request.signal.immediate)
+        SearchRuntime.search(searchText(request.signal.text), request.filter, request.limit, request.config,
+            request.signal.immediate, window)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchUiState())
 
     private val remoteFacets = origin.flatMapLatest { (config, _) -> facetCache.observe(config) }
@@ -239,7 +260,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                 endMillis = normalized.second,
                 platforms = platforms,
                 types = validTypes
-            )
+            ).withPrimary(it.onlyPrimary)
         }
     }
 
@@ -251,17 +272,10 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         _filter.value = _filter.value.copy(onlyWithImages = !_filter.value.onlyWithImages)
     }
 
+    fun togglePrimary() = updateAndPersistFilter { it.withPrimary(!it.onlyPrimary) }
+
     fun clearMetadataFilter() {
-        updateAndPersistFilter {
-            it.copy(
-                startMillis = null,
-                endMillis = null,
-                author = "",
-                onlyWithImages = false,
-                platforms = emptySet(),
-                types = emptySet()
-            )
-        }
+        updateAndPersistFilter { it.clearMetadata() }
     }
 
     fun setStartTime(startMillis: Long?) {
@@ -308,6 +322,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun toggleType(typeKey: String) {
+        if (_filter.value.onlyPrimary && !SearchFilter.isPrimaryType(typeKey)) return
         updateAndPersistFilter { current ->
             val nextTypes = if (typeKey in current.types) current.types - typeKey else current.types + typeKey
             current.copy(types = nextTypes)
@@ -405,7 +420,8 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                                         results = out.results, highlightTerms = out.highlightTerms,
                                         usedVectorSearch = out.usedVectorSearch,
                                         searchError = out.errorMessage.takeIf { out.results.isEmpty() },
-                                        issue = stage.issue
+                                        issue = stage.issue,
+                                        canLoadMore = stage.canLoadMore, atCap = stage.atCap
                                     )
                                     last = next
                                     send(next)

@@ -6,6 +6,7 @@ import com.melonhu.indexrecord.search.HybridSearchOutput
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchTokenizer
+import com.melonhu.indexrecord.search.groupSearchHits
 import com.melonhu.indexrecord.search.mergeSearchHits
 import com.melonhu.indexrecord.search.withThreadContexts
 import java.io.InterruptedIOException
@@ -19,6 +20,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.merge
@@ -45,8 +48,16 @@ internal fun searchIssue(error: Throwable): SearchIssue = when (error) {
 internal data class SearchProgress(
     val output: HybridSearchOutput,
     val pending: Boolean,
-    val issue: SearchIssue? = null
+    val issue: SearchIssue? = null,
+    val canLoadMore: Boolean = false,
+    val atCap: Boolean = false
 )
+
+/** A change in presentation does not invalidate an active query or restart its model. */
+internal data class SearchWindow(val grouped: Boolean, val more: Long = 0L)
+
+internal const val MAX_SEARCH_WINDOW = 200
+internal fun expandSearchWindow(limit: Int): Int = (limit * 2).coerceIn(60, MAX_SEARCH_WINDOW)
 
 internal typealias SearchProvider = suspend (String, SearchFilter, Int) -> HybridSearchOutput
 
@@ -62,9 +73,10 @@ internal object NasSearchGateway {
         limit: Int,
         config: NasConfigSnapshot,
         immediate: Boolean,
+        window: StateFlow<SearchWindow>? = null,
         localEngineProvider: suspend () -> HybridSearchEngine?
     ): Flow<SearchProgress> = searchWithProviders(
-        query, filter, limit, config, immediate,
+        query, filter, limit, config, immediate, window = window,
         localSearch = { q, f, lim ->
             localEngineProvider()?.search(q, filter = f, limit = lim)
                 ?: error("手机索引暂时不可用")
@@ -73,7 +85,14 @@ internal object NasSearchGateway {
             val out = NasSyncManager.apiClient.searchDetailed(config, q, f, lim).output
             // Older servers lack context. Reconstruct only verifiable parent paths on this device.
             val records = if (out.results.any { it.thread == null || it.thread.partial }) {
-                out.results.withThreadContexts(ObjectBox.store)
+                try {
+                    out.results.withThreadContexts(ObjectBox.store)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // Context is optional. A closed local box must not discard valid remote hits.
+                    out.results
+                }
             } else out.results
             out.copy(results = records)
         }
@@ -92,11 +111,12 @@ internal object NasSearchGateway {
         remoteSearch: SearchProvider,
         localSearch: SearchProvider,
         exactTimeout: Long = 5_000,
-        modelTimeout: Long = 15_000
+        modelTimeout: Long = 15_000,
+        window: StateFlow<SearchWindow>? = null
     ): Flow<SearchProgress> = flow {
         val text = query.trim()
         val empty = HybridSearchOutput(text, SearchTokenizer.extractHighlightTerms(text), emptyList(), false)
-        if (text.isEmpty() || filter.sources.isEmpty()) {
+        if (text.isEmpty() || filter.sources.isEmpty() || (filter.onlyPrimary && filter.scopedTypes.isEmpty())) {
             emit(SearchProgress(empty, false))
             return@flow
         }
@@ -120,71 +140,114 @@ internal object NasSearchGateway {
             emit(SearchProgress(empty, false, issue ?: SearchIssue.REMOTE_MODEL))
             return@flow
         }
-        var pending = stages.size
+        val goal = limit.coerceIn(1, MAX_SEARCH_WINDOW)
+        val widths = stages.associateWith { goal }.toMutableMap()
+        val saturated = linkedSetOf<Stage>()
+        var batch = stages
+        var firstBatch = true
+        var more = window?.value?.more
         var local = empty
         var combined = empty
         var modelError: String? = null
         val localReady = CompletableDeferred<Unit>()
-        val jobs = stages.map { stage ->
-            flow {
-                if (!immediate) delay(when {
-                    stage.model -> MODEL_SEARCH_DEBOUNCE_MS
-                    !stage.remote -> LOCAL_SEARCH_DEBOUNCE_MS
-                    else -> REMOTE_SEARCH_DEBOUNCE_MS
-                })
-                val result = try {
-                    val scoped = filter.copy(sources = stage.sources)
-                    if (stage.remote) {
-                        val out = withTimeoutOrNull(if (stage.model) modelTimeout else exactTimeout) {
-                            remoteSearch(text, scoped, limit)
-                        }
-                        Response(stage, out, when {
-                            out == null -> SearchIssue.TIMEOUT
-                            !out.errorMessage.isNullOrBlank() -> if (stage.model) SearchIssue.REMOTE_MODEL else SearchIssue.REMOTE_ERROR
-                            else -> null
-                        })
-                    } else Response(stage, localSearch(text, scoped, limit))
-                } catch (cancelled: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                    Response(stage, null, cancelled = cancelled)
-                } catch (failure: Exception) {
-                    Response(stage, null, if (stage.remote) searchIssue(failure) else SearchIssue.LOCAL_ERROR)
+        while (true) {
+            var pending = batch.size
+            if (!firstBatch) emit(SearchProgress(combined, true, issue))
+            val jobs = batch.map { stage ->
+                val size = widths.getValue(stage)
+                flow {
+                    if (firstBatch && !immediate) delay(when {
+                        stage.model -> MODEL_SEARCH_DEBOUNCE_MS
+                        !stage.remote -> LOCAL_SEARCH_DEBOUNCE_MS
+                        else -> REMOTE_SEARCH_DEBOUNCE_MS
+                    })
+                    val result = try {
+                        val scoped = filter.copy(sources = stage.sources)
+                        if (stage.remote) {
+                            val out = withTimeoutOrNull(if (stage.model) modelTimeout else exactTimeout) {
+                                remoteSearch(text, scoped, size)
+                            }
+                            Response(stage, out, when {
+                                out == null -> SearchIssue.TIMEOUT
+                                !out.errorMessage.isNullOrBlank() -> if (stage.model) SearchIssue.REMOTE_MODEL else SearchIssue.REMOTE_ERROR
+                                else -> null
+                            })
+                        } else Response(stage, localSearch(text, scoped, size))
+                    } catch (cancelled: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        Response(stage, null, cancelled = cancelled)
+                    } catch (failure: Exception) {
+                        Response(stage, null, if (stage.remote) searchIssue(failure) else SearchIssue.LOCAL_ERROR)
+                    }
+                    // A cold local index cannot hold up a ready server for more than one short grace period.
+                    if ((stage.remote || stage.model) && localSources.isNotEmpty()) {
+                        withTimeoutOrNull(90) { localReady.await() }
+                    }
+                    emit(result)
                 }
-                // A cold local index cannot hold up a ready server for more than one short grace period.
-                if ((stage.remote || stage.model) && localSources.isNotEmpty()) {
-                    withTimeoutOrNull(90) { localReady.await() }
+            }
+            jobs.merge().collect { response ->
+                currentCoroutineContext().ensureActive()
+                response.cancelled?.let { throw it }
+                pending--
+                val stage = response.stage
+                val size = widths.getValue(stage)
+                val output = response.output
+                val incoming = output?.copy(results = filter.selectedHits(output.results))
+                if (output != null && (output.results.size >= size || output.windowFull)) {
+                    saturated.add(stage)
+                } else saturated.remove(stage)
+                if (response.issue != null && (issue == null || response.issue.ordinal < issue!!.ordinal)) {
+                    issue = response.issue
                 }
-                emit(result)
-            }
-        }
-        jobs.merge().collect { response ->
-            currentCoroutineContext().ensureActive()
-            response.cancelled?.let { throw it }
-            pending--
-            val stage = response.stage
-            val incoming = response.output
-            if (response.issue != null && (issue == null || response.issue.ordinal < issue!!.ordinal)) {
-                issue = response.issue
-            }
-            if (incoming != null) {
-                if (!stage.remote) {
-                    if (!incoming.errorMessage.isNullOrBlank()) modelError = incoming.errorMessage
-                    local = local.copy(
-                        results = mergeSearchHits(local.results, incoming.results),
-                        usedVectorSearch = local.usedVectorSearch || incoming.usedVectorSearch
+                if (incoming != null) {
+                    if (!stage.remote) {
+                        if (!incoming.errorMessage.isNullOrBlank()) modelError = incoming.errorMessage
+                        local = local.copy(
+                            results = mergeSearchHits(local.results, incoming.results),
+                            usedVectorSearch = local.usedVectorSearch || incoming.usedVectorSearch
+                        )
+                    }
+                    combined = combined.copy(
+                        results = mergeSearchHits(combined.results, incoming.results),
+                        highlightTerms = (combined.highlightTerms + incoming.highlightTerms).distinct(),
+                        usedVectorSearch = combined.usedVectorSearch || incoming.usedVectorSearch
                     )
                 }
-                combined = combined.copy(
-                    results = mergeSearchHits(combined.results, incoming.results),
-                    highlightTerms = (combined.highlightTerms + incoming.highlightTerms).distinct(),
-                    usedVectorSearch = combined.usedVectorSearch || incoming.usedVectorSearch
-                )
+                val revoked = issue == SearchIssue.LIBRARY_CHANGED || issue == SearchIssue.PAIRING
+                if (revoked) {
+                    combined = local
+                    saturated.removeAll { it.remote }
+                }
+                val terminal = pending == 0
+                val error = modelError.takeIf { terminal && combined.results.isEmpty() && issue == null }
+                emit(SearchProgress(
+                    combined.copy(errorMessage = error), !terminal, issue,
+                    canLoadMore = terminal && saturated.any { widths.getValue(it) < MAX_SEARCH_WINDOW },
+                    atCap = terminal && saturated.any { widths.getValue(it) >= MAX_SEARCH_WINDOW }
+                ))
+                if (!stage.remote && !stage.model) localReady.complete(Unit)
             }
-            if (issue == SearchIssue.LIBRARY_CHANGED || issue == SearchIssue.PAIRING) combined = local
-            val terminal = pending == 0
-            val error = modelError.takeIf { terminal && combined.results.isEmpty() && issue == null }
-            emit(SearchProgress(combined.copy(errorMessage = error), !terminal, issue))
-            if (!stage.remote && !stage.model) localReady.complete(Unit)
+
+            if (window == null) break
+            val available = saturated.filter { widths.getValue(it) < MAX_SEARCH_WINDOW }
+            if (available.isEmpty()) break
+            // Widen exact lanes only if folding actually hid other discussions. Additional model
+            // work always requires an explicit tap. Keep each lane's previous order on refresh.
+            val sparse = available.any { !it.model } && groupSearchHits(combined.results).size < goal
+            var choice: SearchWindow
+            do {
+                choice = window.first { it.more != more || (it.grouped && sparse) }
+                if (choice.more == more && !immediate) {
+                    delay(250)
+                    choice = window.value
+                }
+            } while (choice.more == more && !choice.grouped)
+            val manual = choice.more != more
+            more = choice.more
+            batch = if (manual) available else available.filterNot { it.model }
+            for (stage in batch) widths[stage] = expandSearchWindow(widths.getValue(stage))
+            firstBatch = false
         }
     }.flowOn(Dispatchers.IO)
 }

@@ -21,6 +21,7 @@ import com.melonhu.indexrecord.logic.RecordStorageEvents
 import com.melonhu.indexrecord.logic.RecordStorageObserver
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasSearchGateway
+import com.melonhu.indexrecord.nas.SearchWindow
 import com.melonhu.indexrecord.nas.SearchProgress
 import kotlinx.coroutines.flow.Flow
 import com.melonhu.indexrecord.settings.RecordSettings
@@ -148,7 +149,8 @@ internal object SearchRuntime {
         filter: SearchFilter,
         limit: Int,
         config: NasConfigSnapshot,
-        immediate: Boolean
+        immediate: Boolean,
+        window: StateFlow<SearchWindow>? = null
     ): Flow<SearchProgress> {
         return NasSearchGateway.search(
             query = query,
@@ -156,6 +158,7 @@ internal object SearchRuntime {
             limit = limit,
             config = config,
             immediate = immediate,
+            window = window,
             localEngineProvider = ::awaitEngine
         )
     }

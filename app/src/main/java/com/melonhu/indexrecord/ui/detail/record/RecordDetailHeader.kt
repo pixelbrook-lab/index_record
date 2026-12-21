@@ -26,6 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.melonhu.indexrecord.ui.components.AvatarImage
 import com.melonhu.indexrecord.ui.components.CoverImage
 import com.melonhu.indexrecord.ui.components.RatingStars
+import com.melonhu.indexrecord.ui.search.currentSearchAnchor
+import com.melonhu.indexrecord.ui.search.highlightKeywords
 
 
 @Composable
@@ -36,6 +38,7 @@ internal fun RecordDetailHeader(
 ) {
     Spacer(modifier = Modifier.height(16.dp))
     val presentation = recordHeaderPresentation(record)
+    val terms = currentSearchAnchor(record)?.terms.orEmpty()
     val titleImage = presentation.titleImage
     if (titleImage.isNotBlank()) {
         Surface(
@@ -54,7 +57,7 @@ internal fun RecordDetailHeader(
     }
     if (com.melonhu.indexrecord.presentation.contentStructure(record).hasTitle) {
         Text(
-            text = presentation.title,
+            text = highlightKeywords(presentation.title, terms),
             modifier = if (onOpenQuestion == null) Modifier else
                 Modifier.clickable(onClickLabel = "查看同题回答", onClick = onOpenQuestion),
             style = MaterialTheme.typography.headlineSmall,
@@ -71,7 +74,7 @@ internal fun RecordDetailHeader(
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = presentation.author,
+                    text = highlightKeywords(presentation.author, terms),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary,

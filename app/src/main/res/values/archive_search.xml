@@ -24,4 +24,11 @@
     <string name="archive_search_expand">展开命中记录</string>
     <string name="archive_search_recent">刚刚查看 · %1$s</string>
     <string name="archive_search_open_as">以%1$s打开</string>
+    <string name="archive_search_primary">只看主内容</string>
+    <string name="archive_search_locate">回到命中处</string>
+    <string name="archive_search_more_threads">再显示 %1$d 个讨论</string>
+    <string name="archive_search_load_more">继续搜索</string>
+    <string name="archive_search_limit">本次每路最多取 %1$d 条。可按平台、时间或作者缩小范围。</string>
+    <string name="archive_search_heading_match">命中标题或作者</string>
+    <string name="archive_search_unlocated">未能在当前正文中定位</string>
 </resources>

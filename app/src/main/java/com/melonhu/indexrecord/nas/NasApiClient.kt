@@ -16,7 +16,7 @@ import com.melonhu.indexrecord.search.MatchedOcrItem
 import com.melonhu.indexrecord.search.MatchedVisualItem
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchFacets
-import com.melonhu.indexrecord.search.SearchThread
+import com.melonhu.indexrecord.search.serverThread
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
 import okhttp3.MediaType.Companion.toMediaType
@@ -457,13 +457,14 @@ internal class NasApiClient(
             addProperty("query", query)
             addProperty("limit", limit.coerceIn(1, 200))
             addProperty("includeThreadContext", true)
+            if (filter.onlyPrimary) addProperty("onlyPrimary", true)
             if (filter.author.isNotBlank()) addProperty("author", filter.author.trim())
             if (filter.onlyWithImages) addProperty("onlyWithImages", true)
             filter.startMillis?.let { addProperty("startMillis", it) }
             filter.endMillis?.let { addProperty("endMillis", it) }
             add("sources", JsonArray().apply { filter.sources.forEach { add(it.name) } })
             add("platforms", JsonArray().apply { filter.platforms.forEach { add(it) } })
-            add("types", JsonArray().apply { filter.types.forEach { add(it) } })
+            add("types", JsonArray().apply { filter.scopedTypes.forEach { add(it) } })
         }
         val started = System.nanoTime()
         return searchClient.searchRequest(resolver, config, { base ->
@@ -775,9 +776,9 @@ internal class NasApiClient(
                         matchedOcrItems = ocrItems,
                         matchedVisualItems = visItems,
                         thread = context?.let {
-                            SearchThread(
-                                RecordIdentity.of(record.platform, it.stringOrEmpty("threadId")),
-                                it.stringOrEmpty("threadTitle").ifBlank { it.stringOrEmpty("topicTitle") },
+                            record.serverThread(
+                                it.stringOrEmpty("threadId"), it.stringOrEmpty("threadTitle"),
+                                it.stringOrEmpty("topicId"), it.stringOrEmpty("topicTitle"),
                                 it.boolOrDefault("partial", false)
                             )
                         }

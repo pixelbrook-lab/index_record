@@ -55,7 +55,9 @@ internal data class HybridSearchOutput(
     val highlightTerms: List<String>,
     val results: List<SearchResultItem>,
     val usedVectorSearch: Boolean,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    // Expose saturation before merging capture roles and recent rows.
+    val windowFull: Boolean = false
 )
 
 internal object RrfFusion {
@@ -305,6 +307,7 @@ internal class HybridSearchEngine(
 
             val items = fused.mapNotNull { candidate ->
                 val record = recordsById[candidate.recordId] ?: return@mapNotNull null
+                if (!filter.acceptsRole(record)) return@mapNotNull null
                 val isTextExactMatched = SearchMatchSource.TEXT_EXACT in candidate.sources
                 val isTextSemanticMatched = SearchMatchSource.TEXT_SEMANTIC in candidate.sources
                 val isOcrMatched = SearchMatchSource.OCR_EXACT in candidate.sources
@@ -350,7 +353,8 @@ internal class HybridSearchEngine(
                 query = trimmed,
                 highlightTerms = terms,
                 results = items,
-                usedVectorSearch = vectorTriple != null
+                usedVectorSearch = vectorTriple != null,
+                windowFull = fused.size >= effectiveLimit
             )
         }
         val hits = mergeSearchHits(recentHits, indexed.results).take(effectiveLimit)

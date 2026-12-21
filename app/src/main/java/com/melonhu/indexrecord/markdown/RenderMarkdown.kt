@@ -45,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -83,6 +84,16 @@ import dev.snipme.highlights.model.SyntaxThemes
 import io.ratex.RaTeXEngine
 import io.ratex.RaTeXView
 import kotlinx.coroutines.launch
+
+/** Optional decoration for the current document only. Keep links, inline math and selection
+ * attached to the original AnnotatedString; the caller may request a measured line on screen. */
+internal class MarkdownMark(
+    val text: AnnotatedString,
+    val modifier: Modifier,
+    val onLayout: (TextLayoutResult) -> Unit
+)
+
+internal val LocalMarkdownMarker = compositionLocalOf<(@Composable (AnnotatedString) -> MarkdownMark?)?> { null }
 
 @Composable
 fun RenderMarkdownText(
@@ -270,11 +281,13 @@ private fun RenderHeading(heading: MdHeading, onLinkClick: (String) -> Unit) {
             buildInlineSpans(heading.children, this, linkColor)
         }
     }
+    val mark = LocalMarkdownMarker.current?.invoke(annotated)
     Text(
-        text = annotated,
+        text = mark?.text ?: annotated,
+        onTextLayout = { mark?.onLayout?.invoke(it) },
         style = style,
         color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp).then(mark?.modifier ?: Modifier)
     )
 }
 
@@ -352,9 +365,9 @@ private fun RenderParagraph(
     } else Modifier
 
     val bringModifier = if (refRequester != null) Modifier.bringIntoViewRequester(refRequester) else Modifier
-
+    val mark = LocalMarkdownMarker.current?.invoke(annotated)
     Text(
-        text = annotated,
+        text = mark?.text ?: annotated,
         style = MaterialTheme.typography.bodyLarge.copy(
             color = contentColor,
             lineHeight = 26.sp
@@ -362,9 +375,10 @@ private fun RenderParagraph(
         modifier = Modifier
             .fillMaxWidth()
             .then(bringModifier)
+            .then(mark?.modifier ?: Modifier)
             .then(gestureModifier),
         inlineContent = inlineMap,
-        onTextLayout = { layoutResult.value = it }
+        onTextLayout = { layoutResult.value = it; mark?.onLayout?.invoke(it) }
     )
 }
 
@@ -626,8 +640,11 @@ fun RenderCodeBlock(block: MdFencedCodeBlock, modifier: Modifier = Modifier) {
             }
             Spacer(modifier = Modifier.height(4.dp))
             Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                val mark = LocalMarkdownMarker.current?.invoke(highlightedText)
                 Text(
-                    text = highlightedText,
+                    text = mark?.text ?: highlightedText,
+                    modifier = mark?.modifier ?: Modifier,
+                    onTextLayout = { mark?.onLayout?.invoke(it) },
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
@@ -763,9 +780,11 @@ private fun RenderTable(table: MdTable, onLinkClick: (String) -> Unit) {
                                         buildInlineSpans(cell.children, this, Color.Blue)
                                     }
                                 }
+                                val mark = LocalMarkdownMarker.current?.invoke(annotated)
                                 Text(
-                                    text = annotated,
-                                    modifier = Modifier.weight(1f),
+                                    text = mark?.text ?: annotated,
+                                    modifier = Modifier.weight(1f).then(mark?.modifier ?: Modifier),
+                                    onTextLayout = { mark?.onLayout?.invoke(it) },
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
                                         textAlign = align

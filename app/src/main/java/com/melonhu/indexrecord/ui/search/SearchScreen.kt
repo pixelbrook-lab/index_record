@@ -105,6 +105,7 @@ import com.melonhu.indexrecord.search.SearchFacets
 import com.melonhu.indexrecord.nas.NasSettings
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
+import com.melonhu.indexrecord.search.detailAnchor
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendDisplay
@@ -113,7 +114,6 @@ import com.melonhu.indexrecord.share.XhsShareActivity
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.filterPlatformLabel
-import com.melonhu.indexrecord.ui.detail.DetailOverlayHost
 import com.melonhu.indexrecord.viewmodel.DetailNavigationViewModel
 import com.melonhu.indexrecord.viewmodel.SearchViewModel
 import java.text.SimpleDateFormat
@@ -136,6 +136,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
     val indexingState by viewModel.indexingState.collectAsState()
     val uiState by viewModel.searchFlow.collectAsState()
     val localOnly by viewModel.localOnly.collectAsState()
+    val window by viewModel.window.collectAsState()
     val nas by NasSettings.config.collectAsState()
     val navigation: DetailNavigationViewModel = viewModel(key = "search_detail_nav")
     val listState = rememberLazyListState()
@@ -159,7 +160,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
         viewModel.onSearchTabOpened()
     }
 
-    DetailOverlayHost(navigation = navigation) {
+    SearchDetailHost(navigation, viewModel.searchAnchor) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
@@ -254,6 +255,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     availableTypes = (facets.types + filter.types).sortedBy(RecordContentPolicy::filterTypeLabel),
                     onAuthor = viewModel::setAuthor,
                     onImages = viewModel::toggleImages,
+                    onPrimary = viewModel::togglePrimary,
                     onPickStartTime = {
                         keyboardController?.hide()
                         pickingStart = true
@@ -379,10 +381,16 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                         state = uiState,
                         filter = filter,
                         listState = listState,
-                        onOpen = { record ->
+                        grouped = window.grouped,
+                        onGrouped = viewModel::setGrouped,
+                        loadMore = viewModel::loadMore,
+                        onOpen = { hit, record ->
                             keyboardController?.hide()
                             viewModel.recordSearchHistory()
                             navigation.push(record)
+                            navigation.entries.lastOrNull()?.let { entry ->
+                                viewModel.searchAnchor = hit.detailAnchor(entry.key, uiState.highlightTerms)
+                            }
                         },
                         onImageClick = { urls, index ->
                             keyboardController?.hide()
@@ -564,6 +572,7 @@ private fun SearchFilterBar(
     availableTypes: List<String>,
     onAuthor: (String) -> Unit,
     onImages: () -> Unit,
+    onPrimary: () -> Unit,
     onPickStartTime: () -> Unit,
     onPickEndTime: () -> Unit,
     onTogglePlatform: (String) -> Unit,
@@ -624,11 +633,10 @@ private fun SearchFilterBar(
         )
     }
 
-    val visibleTypes = remember(availableTypes, filter.platforms) {
-        if (filter.platforms.isEmpty()) {
-            availableTypes
-        } else {
-            availableTypes.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in filter.platforms }
+    val visibleTypes = remember(availableTypes, filter.platforms, filter.onlyPrimary) {
+        availableTypes.filter {
+            (filter.platforms.isEmpty() || RecordContentPolicy.platformFromFilterTypeKey(it) in filter.platforms) &&
+                (!filter.onlyPrimary || SearchFilter.isPrimaryType(it))
         }
     }
 
@@ -660,6 +668,12 @@ private fun SearchFilterBar(
             }
         }
 
+        item(key = "primary") {
+            FilterChip(
+                selected = filter.onlyPrimary, onClick = onPrimary,
+                label = { Text(stringResource(R.string.archive_search_primary)) }
+            )
+        }
         item(key = "start_time") {
             val startTimeText = remember(filter.startMillis) {
                 formatSingleTimeChipLabel(filter.startMillis)

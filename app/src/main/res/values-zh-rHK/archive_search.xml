@@ -24,4 +24,11 @@
     <string name="archive_search_expand">展開命中記錄</string>
     <string name="archive_search_recent">剛剛檢視 · %1$s</string>
     <string name="archive_search_open_as">以%1$s開啟</string>
+    <string name="archive_search_primary">只看主內容</string>
+    <string name="archive_search_locate">回到符合處</string>
+    <string name="archive_search_more_threads">再顯示 %1$d 個討論</string>
+    <string name="archive_search_load_more">繼續搜尋</string>
+    <string name="archive_search_limit">本次每路最多取 %1$d 筆。可按平台、時間或作者縮小範圍。</string>
+    <string name="archive_search_heading_match">標題或作者符合</string>
+    <string name="archive_search_unlocated">無法在目前的內文中定位</string>
 </resources>

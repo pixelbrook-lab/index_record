@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.presentation.recordBodyPresentation
-import com.melonhu.indexrecord.markdown.RenderMarkdownText
+import com.melonhu.indexrecord.ui.search.SearchableRecordText
 import com.melonhu.indexrecord.presentation.displayPublishTime
 import com.melonhu.indexrecord.ui.components.CoverImage
 
@@ -29,15 +29,7 @@ import com.melonhu.indexrecord.ui.components.CoverImage
 internal fun RecordDetailBody(record: RecordContent, onImageClick: (List<String>, Int) -> Unit) {
     val presentation = recordBodyPresentation(record)
     if (presentation.content.isNotBlank()) {
-        RenderMarkdownText(
-            markdown = presentation.content,
-            modifier = Modifier.fillMaxWidth(),
-            enableScroll = false,
-            selectable = true,
-            onImageClick = onImageClick,
-            contentFormat = presentation.contentFormat,
-            enableMath = presentation.enableMath
-        )
+        SearchableRecordText(record, presentation, onImageClick)
     }
     if (presentation.fullWidthImages) {
         RecordFullWidthImages(presentation.images, onImageClick)

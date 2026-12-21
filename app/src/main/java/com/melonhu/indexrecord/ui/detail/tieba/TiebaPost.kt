@@ -19,7 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.TiebaMetadata
 import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.markdown.RenderMarkdownText
+import com.melonhu.indexrecord.ui.search.SearchableRecordText
 import com.melonhu.indexrecord.presentation.displayAuthor
 import com.melonhu.indexrecord.presentation.displayPublishTime
 import com.melonhu.indexrecord.presentation.recordBodyPresentation
@@ -65,15 +65,7 @@ internal fun TiebaPost(
     if (body.content.isBlank()) {
         TiebaLocalNotice("正文尚未记录")
     } else {
-        RenderMarkdownText(
-            markdown = body.content,
-            modifier = Modifier.fillMaxWidth(),
-            enableScroll = false,
-            selectable = true,
-            onImageClick = onImageClick,
-            contentFormat = body.contentFormat,
-            enableMath = body.enableMath
-        )
+        SearchableRecordText(record, body, onImageClick)
     }
     RecordCommentStatistics(record)
     Spacer(Modifier.height(8.dp))

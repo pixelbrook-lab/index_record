@@ -24,4 +24,11 @@
     <string name="archive_search_expand">Expand matches</string>
     <string name="archive_search_recent">Just viewed · %1$s</string>
     <string name="archive_search_open_as">Open as %1$s</string>
+    <string name="archive_search_primary">Main posts only</string>
+    <string name="archive_search_locate">Find match</string>
+    <string name="archive_search_more_threads">Show %1$d more discussions</string>
+    <string name="archive_search_load_more">Search for more</string>
+    <string name="archive_search_limit">Up to %1$d matches per source. Narrow the search by platform, date or author.</string>
+    <string name="archive_search_heading_match">Title or author match</string>
+    <string name="archive_search_unlocated">Passage not found in this copy</string>
 </resources>

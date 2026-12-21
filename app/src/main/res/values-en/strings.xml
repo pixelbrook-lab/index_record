@@ -280,8 +280,8 @@
     >Remember last search filters</string>
     <string
         name="settings_search_remember_filters_desc"
-    >Remembers selected platforms, types, and search sources on the Search screen.</string>
-    <string name="settings_search_result_limit">Max results per search</string>
+    >Remember selected platforms, types, search sources, and the main posts filter.</string>
+    <string name="settings_search_result_limit">Initial results shown</string>
     <string name="settings_search_result_limit_value">%1$d items</string>
 
     <!-- LSPosed Card -->
