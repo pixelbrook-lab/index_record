@@ -1,13 +1,39 @@
 import React,{useEffect,useState} from 'react';
 import {Archive,CheckCircle2,ChevronRight,FileCheck2,RefreshCw,RotateCcw,ShieldCheck,UploadCloud,X} from 'lucide-react';
-import {lib,send,type Maintenance,type Action,type Job,type Page,type Source} from '../api/library';
+import {lib,send,useRead,type Maintenance,type Action,type Job,type Page,type Source} from '../api/library';
 import {formatBytes,formatTime,platformDisplayName} from '../utils/format';
 import {Notice,Pages} from './LibraryReader';
 
 const actionTitle:Record<Action,string>={backup:'创建完整备份',inspect:'运行一致性检查',verify:'校验备份',recover:'恢复到新目录',fingerprints:'建立图片指纹'};
 const issueNames:Record<string,string>={missing:'原图缺失',corrupt:'哈希异常',thumbnailMissing:'缩略图缺失'};
 const toText=(e:unknown)=>e instanceof Error?e.message:'操作失败';
-type Fault={id:number;host:string;last_error:string;status:string;retry_count:number;updated_at:number;next_retry_at:number;sources:Source[]};
+type Fault={
+  id:number;host:string;last_error:string;status:string;retry_count:number;updated_at:number;next_retry_at:number;
+  reason:'denied'|'temporary'|'gone'|'pending';sources:(Source & {floor:number|null})[];sourceCount:number;
+};
+type FaultGroup={
+  platform:string;topicId:string;recordId:number|null;floor:number|null;title:string;author:string;
+  recordCount:number;floorCount:number;imageCount:number;deniedCount:number;
+  temporaryCount:number;goneCount:number;pendingCount:number;
+};
+type RepairView={
+  group:'media'|'topic'|'record';page:number;topic?:FaultGroup;record?:FaultGroup;mediaId?:number;
+};
+const statusChoices=[['FAILED','失败'],['PENDING','等待重试'],['GONE','已失效'],['ALL','全部未完成']];
+const reasonChoices=[['all','全部缺图'],['denied','源站拒绝'],['temporary','暂时失败'],['gone','已失效'],['pending','待下载']];
+
+function groupLabel(group:FaultGroup){
+  return [
+    group.deniedCount && `源站拒绝 ${group.deniedCount}`,
+    group.temporaryCount && `暂时失败 ${group.temporaryCount}`,
+    group.goneCount && `已失效 ${group.goneCount}`,
+    group.pendingCount && `待下载 ${group.pendingCount}`,
+  ].filter(Boolean).join(' · ');
+}
+
+function sourceLabel(source:{floor:number|null;title:string;author:string}){
+  return [source.floor!=null && source.floor+' 楼',source.author,source.title].filter(Boolean).join(' · ')||'打开关联记录';
+}
 
 function FileRepair({id,done,proof=false}:{id:number;done:()=>void;proof?:boolean}){
   const [file,set]=useState<File|null>(null);
@@ -34,57 +60,125 @@ function FileRepair({id,done,proof=false}:{id:number;done:()=>void;proof?:boolea
 }
 
 export function MediaRepair({platforms,onRecord}:{platforms:string[];onRecord:(id:number)=>void}){
-  const [state,choose]=useState('FAILED'),[host,setHost]=useState(''),[platform,setPlatform]=useState('');
-  const [page,setPage]=useState(0),[tick,refresh]=useState(0);
-  const [data,setData]=useState<Page<Fault>>(),[error,warn]=useState(''),[msg,note]=useState('');
+  const [state,choose]=useState('FAILED'),[reason,setReason]=useState('all');
+  const [draft,setDraft]=useState(''),[host,setHost]=useState(''),[platform,setPlatform]=useState('');
+  const [view,setView]=useState<RepairView>({group:'media',page:0});
+  const [history,setHistory]=useState<RepairView[]>([]);
+  const [tick,refresh]=useState(0),[error,warn]=useState(''),[msg,note]=useState('');
   const [waiting,wait]=useState(false);
   const [selected,select]=useState<number[]>([]);
-  useEffect(()=>{
-    const ctrl=new AbortController();
-    setData(undefined);warn('');select([]);
-    const timer=setTimeout(()=>{
-      lib<Page<Fault>>(`/failures?${new URLSearchParams({state,host,platform,page:String(page)})}`,{signal:ctrl.signal})
-        .then(d=>{if(!ctrl.signal.aborted)setData(d)}).catch(e=>{if(!ctrl.signal.aborted)warn(toText(e))});
-    },180);
-    return ()=>{ctrl.abort();clearTimeout(timer)};
-  },[state,host,platform,page,tick]);
+  const {page,group,topic,record,mediaId}=view;
+  const grouped=group==='topic'||!!topic;
+  const params=new URLSearchParams({
+    state:grouped?'ALL':state,reason:grouped?reason:'all',host,platform:topic?.platform||platform,group,page:String(page),
+  });
+  if(topic)params.set('topicId',topic.topicId);
+  if(record?.recordId)params.set('recordId',String(record.recordId));
+  if(mediaId)params.set('mediaId',String(mediaId));
+  const path='/failures?'+params;
+  const result=useRead<Page<Fault|FaultGroup>>(path,tick);
+  const data=result.data;
+  const files=group==='media'?data?.items as Fault[]|undefined:undefined;
+  const groups=group!=='media'?data?.items as FaultGroup[]|undefined:undefined;
+  const eligible=files?.filter(x=>x.reason!=='denied').map(x=>x.id)||[];
   const reload=()=>refresh(x=>x+1);
-  async function retry(ids:number[]){
-    wait(true);note('');
-    try{const d=await send<{queued:number}>('/failures/retry',{ids});note(`已重新排队 ${d.queued} 张，下载结果取决于源站`);reload()}
-    catch(e){warn(toText(e))}finally{wait(false)}
+  const setPage=(n:number)=>setView(old=>({...old,page:n}));
+  const resetPage=()=>{setPage(0);note('');warn('')};
+  function mode(next:'topic'|'media'){
+    setHistory([]);setView({group:next,page:0});setReason('all');note('');warn('');
+  }
+  function drill(next:Omit<RepairView,'page'>){
+    setHistory([...history,view]);setView({...next,page:0});note('');warn('');
+  }
+  function back(){
+    const prev=history[history.length-1];
+    if(prev){setHistory(history.slice(0,-1));setView(prev);note('');warn('')}
+  }
+  useEffect(()=>{
+    const timer=setTimeout(()=>{if(host!==draft.trim()){setHost(draft.trim());setPage(0)}},180);
+    return ()=>clearTimeout(timer);
+  },[draft,host]);
+  useEffect(()=>{select([])},[path,tick]);
+  useEffect(()=>{
+    if(data&&page>0&&!data.items.length)setPage(Math.max(0,Math.ceil(data.total/data.size)-1));
+  },[data,page]);
+  async function retry(ids:number[],bulk=false){
+    wait(true);note('');warn('');
+    try{
+      const d=await send<{queued:number;skippedDenied:number}>('/failures/retry',{ids,bulk});
+      note(`已重新排队 ${d.queued} 张`+(d.skippedDenied?`，跳过 ${d.skippedDenied} 张源站拒绝的图片`:''));
+      reload();
+    }catch(e){warn(toText(e))}finally{wait(false)}
   }
   return <section className="lib-stack">
     <div className="lib-actions">
-      {[['FAILED','失败'],['PENDING','等待重试'],['GONE','已失效'],['ALL','全部未完成']].map(([s,t])=>
-        <button key={s} className={'pill-btn '+(state===s?'active':'')} onClick={()=>{choose(s);setPage(0);note('')}}>{t}</button>)}
-      <select className="lib-input" value={platform} aria-label="来源平台" onChange={e=>{setPlatform(e.target.value);setPage(0)}}>
+      <button className={'lib-tab'+(!grouped?' is-on':'')} aria-pressed={!grouped} onClick={()=>mode('media')}>按图片</button>
+      <button className={'lib-tab'+(grouped?' is-on':'')} aria-pressed={grouped} onClick={()=>mode('topic')}>按主题</button>
+      {!topic&&<select className="lib-input" value={platform} aria-label="来源平台" onChange={e=>{setPlatform(e.target.value);resetPage()}}>
         <option value="">所有平台</option>{platforms.map(p=><option key={p} value={p}>{platformDisplayName(p)}</option>)}
-      </select>
-      <input className="lib-input" type="search" value={host} placeholder="按域名或地址片段过滤" onChange={e=>{setHost(e.target.value);setPage(0)}}/>
+      </select>}
+      <input className="lib-input" type="search" value={draft} aria-label="过滤缺图地址" placeholder="按域名或地址片段过滤" onChange={e=>setDraft(e.target.value)}/>
       <button className="btn-icon" onClick={reload} aria-label="刷新缺图"><RefreshCw size={16}/></button>
     </div>
-    <div className="lib-row-head">
-      <span>共 {data?.total??'…'} 张 · 仅列未完成的原图</span>
-      <div className="lib-actions">
-        <button className="btn" disabled={!data?.items.length||waiting} onClick={()=>select(selected.length?[]:data!.items.map(x=>x.id))}>{selected.length?'清空选择':'全选本页'}</button>
-        <button className="btn btn-primary" disabled={!selected.length||waiting} onClick={()=>retry(selected)}>重试所选 {selected.length}</button>
-      </div>
+    {topic&&<div className="lib-actions">
+      <button className="btn" onClick={back}>返回上一级</button>
+      <span className="lib-tag">{platformDisplayName(topic.platform)}</span>
+      <b style={{overflowWrap:'anywhere'}}>{topic.title||topic.topicId}</b>
+      {record&&<span>{record.floor!=null?record.floor+' 楼':record.author||'当前记录'}</span>}
+      {mediaId&&<span>图片 #{mediaId}</span>}
+      {topic.recordId&&<button className="lib-inline" onClick={()=>onRecord(topic.recordId!)}>打开主题</button>}
+    </div>}
+    <div className="lib-actions">
+      {(grouped?reasonChoices:statusChoices).map(([s,t])=>
+        <button key={s} className={'pill-btn '+((grouped?reason:state)===s?'active':'')}
+          aria-pressed={(grouped?reason:state)===s} onClick={()=>{if(grouped)setReason(s);else choose(s);resetPage()}}>{t}</button>)}
     </div>
+    <div className="lib-row-head">
+      <span>共 {data?.total??'…'} {group==='topic'?'个主题':group==='record'?'条来源记录':'张待补图片'}</span>
+      {group==='media'&&<div className="lib-actions">
+        <button className="btn" disabled={!eligible.length||waiting} onClick={()=>select(selected.length?[]:eligible)}>
+          {selected.length?'清空选择':'全选本页可重试项'}
+        </button>
+        <button className="btn btn-primary" disabled={!selected.length||waiting} onClick={()=>retry(selected,true)}>重试所选 {selected.length}</button>
+      </div>}
+    </div>
+    {group==='topic'&&<p className="lib-meta">同一主题内的图片按地址去重。没有关联记录的图片可切换到「按图片」查看。</p>}
+    {files?.some(x=>x.reason==='denied')&&<p className="lib-meta">源站拒绝的图片会跳过批量重试。可直接补入原图，或在来源恢复后单张重试。</p>}
     {msg&&<div className="lib-success" role="status">{msg}</div>}
-    {error&&<Notice error={error}/>}
-    {!data&&!error&&<Notice/>}
+    {(error||result.error)&&<Notice error={error||result.error}/>}
+    {!data&&!result.error&&<Notice/>}
     {data&&!data.items.length&&<Notice>当前筛选下没有待修复图片。</Notice>}
-    <div className="lib-rows">{data?.items.map(x=><div className="lib-row" key={x.id}>
+    {!!groups?.length&&<div className="lib-rows">{groups.map(x=><article className="lib-row" key={x.platform+':'+x.topicId+':'+x.recordId}>
       <div className="lib-row-head">
-        <label><input type="checkbox" checked={selected.includes(x.id)} onChange={()=>select(prev=>prev.includes(x.id)?prev.filter(id=>id!==x.id):prev.concat(x.id))}/> <b>{x.host}</b> · #{x.id}</label>
-        <button className="btn" disabled={waiting} onClick={()=>retry([x.id])}><RotateCcw size={13}/>重试这张</button>
+        <div className="lib-actions">
+          {group==='topic'&&<span className="lib-tag">{platformDisplayName(x.platform)}</span>}
+          <b>{group==='topic'?x.title||x.topicId:sourceLabel(x)}</b>
+          {group==='topic'&&!x.recordId&&<span>未收录主题原页</span>}
+        </div>
+        <span>{x.imageCount} 张待补</span>
+      </div>
+      <p>{groupLabel(x)}</p>
+      <div className="lib-actions">
+        <button className="btn" onClick={()=>drill({group:'media',topic:topic||x,record:topic?x:undefined})}>查看缺图</button>
+        {group==='topic'&&<button className="btn" onClick={()=>drill({group:'record',topic:x})}>
+          {x.floorCount?`涉及 ${x.floorCount} 层 · `:''}{x.recordCount} 条来源记录
+        </button>}
+        {x.recordId&&<button className="lib-inline" onClick={()=>onRecord(x.recordId!)}>{topic?'打开记录':'打开主题'}<ChevronRight size={13}/></button>}
+      </div>
+    </article>)}</div>}
+    {!!files?.length&&<div className="lib-rows">{files.map(x=><div className="lib-row" key={x.id}>
+      <div className="lib-row-head">
+        <label><input type="checkbox" disabled={x.reason==='denied'||waiting} checked={selected.includes(x.id)}
+          onChange={()=>select(prev=>prev.includes(x.id)?prev.filter(id=>id!==x.id):prev.concat(x.id))}/> <b>{x.host}</b> · #{x.id}
+          {x.reason==='denied'&&' · 源站拒绝'}</label>
+        <button className="btn" disabled={waiting} onClick={()=>retry([x.id])}><RotateCcw size={13}/>单张重试</button>
       </div>
       <div className="lib-warning">{x.last_error||'等待归档'}</div>
       <p>最近更新 {formatTime(x.updated_at)} · 已重试 {x.retry_count} 次{x.status==='PENDING'&&x.next_retry_at>0?' · 计划重试 '+formatTime(x.next_retry_at):''}</p>
-      {x.sources.map(s=><button key={s.recordId} className="lib-path" onClick={()=>onRecord(s.recordId)}>{platformDisplayName(s.platform)} · {s.title||s.author||'打开关联记录'} <ChevronRight size={13}/></button>)}
+      {x.sources.map(s=><button key={s.recordId} className="lib-path" onClick={()=>onRecord(s.recordId)}>{platformDisplayName(s.platform)} · {sourceLabel(s)} <ChevronRight size={13}/></button>)}
+      {topic&&x.sourceCount>x.sources.length&&<button className="lib-inline" onClick={()=>drill({group:'record',topic,mediaId:x.id})}>查看全部 {x.sourceCount} 条来源记录</button>}
       <FileRepair id={x.id} done={reload}/>
-    </div>)}</div>
+    </div>)}</div>}
     {data&&<Pages page={page} total={data.total} size={data.size} change={setPage}/>}
   </section>
 }
