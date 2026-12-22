@@ -138,6 +138,7 @@ def create_app(
     archive_db = ArchiveDB(paths.archive_db)
     fts_db = SearchFtsDB(paths.fts_db)
     fts_db.repair_filter_metadata(paths.archive_db)
+    fts_db.repair_ocr_links(archive_db)
     vector_store = VectorStoreManager(paths.vectors_dir)
     emb_client = embedder or EmbeddingClient()
     search_service = HybridSearchService(archive_db, fts_db, vector_store, emb_client)

@@ -228,6 +228,8 @@ async def sync_push(
     )
     if result["revisits"]:
         await asyncio.to_thread(container.fts_db.update_revisits, result["revisits"])
+    if result["ocr_refresh_ids"]:
+        await asyncio.to_thread(container.fts_db.refresh_ocr_links, container.archive_db, result["ocr_refresh_ids"])
     if result["touched_records"]:
         removed_chunks = await asyncio.to_thread(
             container.fts_db.upsert_records,

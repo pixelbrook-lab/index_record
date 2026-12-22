@@ -348,17 +348,69 @@ class SearchFtsDB:
 
     def upsert_ocr(self, media_id: int, record_ids: list[int], image_url: str, ocr_text: str, *, fresh: bool = False) -> None:
         with self._index_write() as cur:
-            if not fresh:
-                self._remove_ocr(cur, int(media_id))
-            cleaned = (ocr_text or "").strip()
-            if cleaned and record_ids:
-                tokens = tokenize_for_fts(cleaned)
-                for rid in record_ids:
-                    cur.execute(
-                        "INSERT INTO ocr_fts (media_id, record_id, image_url, ocr_tokens, raw_ocr) VALUES (?, ?, ?, ?, ?)",
-                        (int(media_id), int(rid), image_url, tokens, cleaned),
-                    )
-                    cur.execute("INSERT INTO temp.fts_links VALUES ('ocr', ?, ?)", (int(media_id), cur.lastrowid))
+            self._write_ocr(cur, media_id, record_ids, image_url, ocr_text, fresh=fresh)
+
+    def _write_ocr(
+        self, cur: sqlite3.Cursor, media_id: int, record_ids: list[int],
+        image_url: str, ocr_text: str, *, fresh: bool = False,
+    ) -> None:
+        if not fresh:
+            self._remove_ocr(cur, int(media_id))
+        cleaned = (ocr_text or "").strip()
+        if cleaned and record_ids:
+            tokens = tokenize_for_fts(cleaned)
+            for rid in record_ids:
+                cur.execute(
+                    "INSERT INTO ocr_fts (media_id, record_id, image_url, ocr_tokens, raw_ocr) VALUES (?, ?, ?, ?, ?)",
+                    (int(media_id), int(rid), image_url, tokens, cleaned),
+                )
+                cur.execute("INSERT INTO temp.fts_links VALUES ('ocr', ?, ?)", (int(media_id), cur.lastrowid))
+
+    def refresh_ocr_links(self, archive_db: Any, media_ids: list[int]) -> None:
+        """Use current owners, even when sync, import and recognition finish out of order."""
+        for offset in range(0, len(media_ids), 128):
+            batch = media_ids[offset:offset + 128]
+            args = ",".join("?" for _ in batch)
+
+            def load(conn):
+                return conn.execute(
+                    f"""SELECT m.id, m.url, m.ocr_text, group_concat(rm.record_id)
+                        FROM media_map m JOIN record_media rm ON rm.media_id=m.id
+                        WHERE m.id IN ({args}) AND m.ocr_status='DONE' AND m.ocr_text!=''
+                        GROUP BY m.id""", batch,
+                ).fetchall()
+
+            # Acquire the index lock before taking the archive snapshot. The archive
+            # transaction has already committed. Never hold its writer during FTS work.
+            with self._lock:
+                current = {mid: (url, text, ids) for mid, url, text, ids in archive_db.read(load)}
+                with self._index_write() as cur:
+                    for mid in batch:
+                        if mid not in current:
+                            self._remove_ocr(cur, mid)
+                            continue
+                        url, text, ids = current[mid]
+                        self._write_ocr(cur, mid, [int(rid) for rid in ids.split(",")], url, text)
+
+    def repair_ocr_links(self, archive_db: Any) -> int:
+        """At startup compare only ID pairs. Retokenize only mismatched images."""
+        with self._lock:
+            self._conn.execute("ATTACH DATABASE ? AS origin", (archive_db.db_path.as_uri() + "?mode=ro",))
+            try:
+                affected = self._conn.execute(
+                    """WITH wanted AS (
+                           SELECT rm.media_id, rm.record_id FROM origin.record_media rm
+                           JOIN origin.media_map m ON m.id=rm.media_id
+                           WHERE m.ocr_status='DONE' AND trim(m.ocr_text)!=''
+                       ), indexed AS (SELECT media_id, record_id FROM ocr_fts),
+                       missing AS (SELECT * FROM wanted EXCEPT SELECT * FROM indexed),
+                       obsolete AS (SELECT * FROM indexed EXCEPT SELECT * FROM wanted)
+                       SELECT media_id FROM missing UNION SELECT media_id FROM obsolete"""
+                ).fetchall()
+            finally:
+                self._conn.execute("DETACH DATABASE origin")
+            self.refresh_ocr_links(archive_db, [row[0] for row in affected])
+            return len(affected)
 
     def search_text_exact(self, query: str, limit: int = 40, flt: FtsFilter | None = None) -> list[int]:
         fts_query = build_fts5_match_query(query)
@@ -475,7 +527,6 @@ class SearchFtsDB:
     def rebuild_from_archive(self, archive_db: Any, *, chunk_size: int = 500, chunk_overlap: int = 80, fresh: bool = False) -> dict[str, int]:
         """Rebuild derived FTS5 rows cleanly in streamed batches with deterministic chunk IDs and no search blackout."""
         total_records = 0
-        total_ocr = 0
         # Only rows already indexed before the scan can be orphans. A sync or
         # OCR worker may commit a new hit after the last archive page was read.
         with self._index_write() as cur:
@@ -518,32 +569,18 @@ class SearchFtsDB:
                     self._remove_text(cur, rid)
                     cur.execute("DELETE FROM text_chunks WHERE record_id = ?", (rid,))
 
-        ocr_rows = archive_db.read(
+        # Re-read owners under the index lock per page. A shared image may have
+        # gained a second reference after the catalog scan.
+        active_media = archive_db.read(
             lambda conn: [
-                dict(r)
-                for r in conn.execute(
-                    """
-                    SELECT m.id AS media_id, m.url AS image_url, m.ocr_text, rm.record_id
-                    FROM media_map m
-                    JOIN record_media rm ON rm.media_id = m.id
-                    WHERE m.ocr_status = 'DONE' AND m.ocr_text != ''
-                    """
-                ).fetchall()
+                r[0] for r in conn.execute(
+                    """SELECT m.id FROM media_map m
+                       WHERE m.ocr_status='DONE' AND m.ocr_text!=''
+                         AND EXISTS (SELECT 1 FROM record_media rm WHERE rm.media_id=m.id)"""
+                )
             ]
         )
-        by_media: dict[int, tuple[str, str, list[int]]] = {}
-        for r in ocr_rows:
-            mid = int(r["media_id"])
-            if mid not in by_media:
-                by_media[mid] = (str(r["image_url"]), str(r["ocr_text"]), [])
-            by_media[mid][2].append(int(r["record_id"]))
-        stale_media_ids.difference_update(by_media)
-        for mid, (url, ocr_txt, rids) in by_media.items():
-            self.upsert_ocr(mid, rids, url, ocr_txt, fresh=fresh)
-            total_ocr += 1
-        if stale_media_ids:
-            with self._index_write() as cur:
-                for stale_mid in stale_media_ids:
-                    self._remove_ocr(cur, stale_mid)
+        total_ocr = len(active_media)
+        self.refresh_ocr_links(archive_db, sorted(stale_media_ids.union(active_media)))
 
         return {"records_indexed": total_records, "ocr_indexed": total_ocr}

@@ -618,6 +618,7 @@ class ArchiveDB:
             touched_records: list[dict[str, Any]] = []
             revisits: dict[int, int] = {}
             new_media_ids: list[int] = []
+            changed_ocr: set[int] = set()
 
             for rec in norm_records:
                 row = conn.execute(
@@ -830,6 +831,13 @@ class ArchiveDB:
 
                 # Link extracted images idempotently only on new insert or actual content/metadata change
                 if changed_content:
+                    # A recognized image can acquire or lose another owner without
+                    # ever re-entering the OCR worker's pending queue.
+                    previous_media = set() if row is None else {
+                        link[0] for link in conn.execute(
+                            "SELECT media_id FROM record_media WHERE record_id=?", (record_id,)
+                        )
+                    }
                     current_media_ids: list[int] = []
                     for pos, img_url in enumerate(final_row["image_urls"]):
                         candidates = url_match_candidates(img_url)
@@ -881,6 +889,7 @@ class ArchiveDB:
                             """,
                             (record_id, media_id, pos),
                         )
+                    changed_ocr.update(previous_media.symmetric_difference(current_media_ids))
                     if current_media_ids:
                         placeholders = ",".join("?" for _ in current_media_ids)
                         conn.execute(
@@ -972,6 +981,7 @@ class ArchiveDB:
                 "touched_records": touched_records,
                 "revisits": revisits,
                 "new_media_ids": new_media_ids,
+                "ocr_refresh_ids": sorted(changed_ocr.difference(new_media_ids)),
                 "server_time": now,
                 "identity": read_identity(conn),
             }

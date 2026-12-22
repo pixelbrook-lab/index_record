@@ -196,7 +196,6 @@ class OcrWorker:
         media_id = int(item["id"])
         sha256_hex = str(item["sha256"])
         ext = str(item["ext"])
-        url = str(item["url"])
         try:
             img_path = safe_media_path(self.paths.media_orig_dir, sha256_hex, ext)
             if not img_path.is_file():
@@ -209,14 +208,9 @@ class OcrWorker:
                     "UPDATE media_map SET ocr_status = 'DONE', ocr_text = ?, last_error = '', updated_at = ? WHERE id = ?",
                     (ocr_text, now, media_id),
                 )
-                rows = conn.execute(
-                    "SELECT record_id FROM record_media WHERE media_id = ?",
-                    (media_id,),
-                ).fetchall()
-                return [int(r["record_id"]) for r in rows]
 
-            record_ids = await self.archive_db.write_async(_commit)
-            self.fts_db.upsert_ocr(media_id, record_ids, url, ocr_text)
+            await self.archive_db.write_async(_commit)
+            await asyncio.to_thread(self.fts_db.refresh_ocr_links, self.archive_db, [media_id])
             return True
         except Exception as exc:
             err = str(exc)

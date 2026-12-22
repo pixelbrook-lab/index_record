@@ -101,6 +101,7 @@ def import_backup_zip(
                         removed_chunks = fts_db.upsert_records(
                             res["touched_records"], chunk_size=chunk_size, chunk_overlap=chunk_overlap
                         )
+                        fts_db.refresh_ocr_links(archive_db, res["ocr_refresh_ids"])
                         if removed_chunks and vector_store is not None:
                             vector_store.remove_text_keys(removed_chunks, flush=False)
                         totals["records_inserted"] += res["records_inserted"]
@@ -114,6 +115,7 @@ def import_backup_zip(
                     removed_chunks = fts_db.upsert_records(
                         res["touched_records"], chunk_size=chunk_size, chunk_overlap=chunk_overlap
                     )
+                    fts_db.refresh_ocr_links(archive_db, res["ocr_refresh_ids"])
                     if removed_chunks and vector_store is not None:
                         vector_store.remove_text_keys(removed_chunks, flush=False)
                     totals["records_inserted"] += res["records_inserted"]
