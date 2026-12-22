@@ -133,11 +133,12 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
     val filter by viewModel.filter.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
     val facets by viewModel.facets.collectAsState(initial = SearchFacets())
-    val indexingState by viewModel.indexingState.collectAsState()
     val uiState by viewModel.searchFlow.collectAsState()
     val localOnly by viewModel.localOnly.collectAsState()
     val window by viewModel.window.collectAsState()
     val nas by NasSettings.config.collectAsState()
+    val showWithNas by NasSettings.showLocalIndex.collectAsState()
+    val showIndex = nas.showLocalIndexProgress(localOnly, showWithNas)
     val navigation: DetailNavigationViewModel = viewModel(key = "search_detail_nav")
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -150,7 +151,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
         noteLink?.let { if (host != null) XhsShareActivity.openLink(host, it) }
         Unit
     }
-    var showProgressSheet by remember { mutableStateOf(false) }
+    var showProgressSheet by remember(showIndex) { mutableStateOf(false) }
     var showDatePicker by remember { mutableStateOf(false) }
     var pickingStart by remember { mutableStateOf(true) }
     var viewerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -167,20 +168,23 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                 MainTopAppBar(
                     title = stringResource(R.string.nav_search),
                     actions = {
-                        if (nas.isConfigured && nas.remoteSearchEnabled) {
+                        if (nas.usesRemoteSearch) {
                             FilterChip(
                                 selected = localOnly,
                                 onClick = { viewModel.setLocalOnly(!localOnly) },
                                 label = { Text(stringResource(R.string.archive_search_local_only)) }
                             )
-                            Spacer(Modifier.width(6.dp))
+                            if (showIndex) Spacer(Modifier.width(6.dp))
                         }
-                        IndexingProgressEntryButton(
-                            state = indexingState,
-                            compact = nas.isConfigured && nas.remoteSearchEnabled &&
-                                LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 350f,
-                            onClick = { showProgressSheet = true }
-                        )
+                        if (showIndex) {
+                            val indexingState by viewModel.indexingState.collectAsState()
+                            IndexingProgressEntryButton(
+                                state = indexingState,
+                                compact = nas.usesRemoteSearch &&
+                                    LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 350f,
+                                onClick = { showProgressSheet = true }
+                            )
+                        }
                         Spacer(modifier = Modifier.width(12.dp))
                     }
                 )
@@ -462,7 +466,8 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
         }
     }
 
-    if (showProgressSheet) {
+    if (showIndex && showProgressSheet) {
+        val indexingState by viewModel.indexingState.collectAsState()
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showProgressSheet = false },
@@ -985,7 +990,7 @@ private fun IndexingProgressSheetContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.search_progress_title),
+                    text = stringResource(R.string.local_index_progress_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )

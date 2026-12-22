@@ -26,6 +26,17 @@ import kotlin.concurrent.thread
 class SearchTransportTest {
     private val filter = SearchFilter(sources = setOf(SearchMatchSource.TEXT_EXACT))
 
+    @Test fun localProgressIsOptionalOnlyWhileUsingThePairedArchive() {
+        val paired = NasConfigSnapshot(enabled = true, lanBaseUrl = "http://127.0.0.1:8787", bearerToken = "fixture")
+        assertFalse(paired.showLocalIndexProgress(localOnly = false, showWithNas = false))
+        assertTrue(paired.showLocalIndexProgress(localOnly = true, showWithNas = false))
+        assertTrue(paired.showLocalIndexProgress(localOnly = false, showWithNas = true))
+        for (local in listOf(NasConfigSnapshot(), paired.copy(enabled = false),
+            paired.copy(remoteSearchEnabled = false), paired.copy(bearerToken = ""), paired.copy(lanBaseUrl = ""))) {
+            assertTrue(local.showLocalIndexProgress(localOnly = false, showWithNas = false))
+        }
+    }
+
     @Test fun onlyModelSearchGetsTheColdStartBudget() = runBlocking {
         val requests = CopyOnWriteArrayList<Triple<Int, Int, Long>>()
         val client = OkHttpClient.Builder()

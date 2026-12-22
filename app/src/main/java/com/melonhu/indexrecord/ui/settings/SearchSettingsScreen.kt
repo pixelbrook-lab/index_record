@@ -11,12 +11,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.nas.NasSettings
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SearchSettingsDefaults
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendDisplay
 import com.melonhu.indexrecord.settings.SemanticBackendMode
 import com.melonhu.indexrecord.viewmodel.SettingsViewModel
+
+@Composable
+internal fun LocalIndexProgressSwitch() {
+    val nas by NasSettings.config.collectAsState()
+    if (!nas.usesRemoteSearch) return
+    val show by NasSettings.showLocalIndex.collectAsState()
+    SettingsSwitchRow(
+        title = stringResource(R.string.local_index_with_nas),
+        description = stringResource(R.string.local_index_with_nas_desc),
+        checked = show,
+        onCheckedChange = NasSettings::setShowLocalIndex
+    )
+}
 
 @Composable
 internal fun SearchSettingsScreen(
@@ -43,6 +57,8 @@ internal fun SearchSettingsScreen(
         title = stringResource(R.string.settings_section_search),
         onBack = onBack
     ) {
+        LocalIndexProgressSwitch()
+
         SettingsDropdownRow(
             title = stringResource(R.string.settings_search_auto_index),
             selected = autoIndexMode,

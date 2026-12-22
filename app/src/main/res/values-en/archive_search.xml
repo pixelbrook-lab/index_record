@@ -31,4 +31,7 @@
     <string name="archive_search_limit">Up to %1$d matches per source. Narrow the search by platform, date or author.</string>
     <string name="archive_search_heading_match">Title or author match</string>
     <string name="archive_search_unlocated">Passage not found in this copy</string>
+    <string name="local_index_progress_title">Local indexing progress</string>
+    <string name="local_index_with_nas">Show local indexing during NAS searches</string>
+    <string name="local_index_with_nas_desc">When off, the search page hides local progress and the model download shortcut. Both remain available in Local only mode. Indexing and sync are unaffected.</string>
 </resources>

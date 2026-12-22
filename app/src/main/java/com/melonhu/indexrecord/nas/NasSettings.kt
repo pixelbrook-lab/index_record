@@ -40,6 +40,11 @@ internal data class NasConfigSnapshot(
     val isConfigured: Boolean
         get() = enabled && bearerToken.isNotBlank() && (lanBaseUrl.isNotBlank() || wanBaseUrl.isNotBlank())
 
+    val usesRemoteSearch: Boolean get() = isConfigured && remoteSearchEnabled
+
+    fun showLocalIndexProgress(localOnly: Boolean, showWithNas: Boolean): Boolean =
+        !usesRemoteSearch || localOnly || showWithNas
+
     val webReaderUrl: String
         get() = wanBaseUrl.ifBlank { lanBaseUrl }.trim().trimEnd('/')
 }
@@ -90,6 +95,7 @@ object NasSettings {
     private const val KEY_WAN_URL = "nas_wan_url"
     private const val KEY_TOKEN = "nas_bearer_token"
     private const val KEY_REMOTE_SEARCH = "nas_remote_search"
+    private const val KEY_SHOW_LOCAL_INDEX = "show_local_index_with_nas"
     private const val KEY_AUTO_SYNC = "nas_auto_sync"
     private const val KEY_WIFI_ONLY = "nas_sync_wifi_only"
     private const val KEY_CHARGING_ONLY = "nas_sync_charging_only"
@@ -108,6 +114,16 @@ object NasSettings {
 
     private val _config = MutableStateFlow(NasConfigSnapshot())
     internal val config: StateFlow<NasConfigSnapshot> = _config.asStateFlow()
+    // View preference only. Toggling it must not restart transport, sync or indexing.
+    private val _showLocalIndex = MutableStateFlow(false)
+    internal val showLocalIndex = _showLocalIndex.asStateFlow()
+
+    internal fun setShowLocalIndex(value: Boolean) {
+        synchronized(lock) {
+            prefs?.edit()?.putBoolean(KEY_SHOW_LOCAL_INDEX, value)?.apply()
+            _showLocalIndex.value = value
+        }
+    }
 
     fun init(context: Context) {
         synchronized(lock) {
@@ -115,6 +131,7 @@ object NasSettings {
             val appCtx = context.applicationContext ?: context
             val sp = appCtx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             prefs = sp
+            _showLocalIndex.value = sp.getBoolean(KEY_SHOW_LOCAL_INDEX, false)
             _config.value = NasConfigSnapshot(
                 enabled = sp.getBoolean(KEY_ENABLED, false),
                 lanBaseUrl = sp.getString(KEY_LAN_URL, "").orEmpty(),

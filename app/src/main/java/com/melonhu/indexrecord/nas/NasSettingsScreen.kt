@@ -61,6 +61,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.ui.settings.SettingsDropdownRow
+import com.melonhu.indexrecord.ui.settings.LocalIndexProgressSwitch
 import com.melonhu.indexrecord.ui.settings.SettingsSliderRow
 import com.melonhu.indexrecord.ui.settings.SettingsSubPageScaffold
 import com.melonhu.indexrecord.ui.settings.SettingsSwitchRow
@@ -334,6 +335,8 @@ internal fun NasSettingsScreen(onBack: () -> Unit) {
             checked = cfg.remoteSearchEnabled,
             onCheckedChange = { v -> changeSettings { it.copy(remoteSearchEnabled = v) } }
         )
+
+        LocalIndexProgressSwitch()
 
         SettingsSwitchRow(
             title = "自动增量同步至 NAS",

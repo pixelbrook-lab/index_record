@@ -31,4 +31,7 @@
     <string name="archive_search_limit">本次每路最多取 %1$d 筆。可按平台、時間或作者縮小範圍。</string>
     <string name="archive_search_heading_match">標題或作者符合</string>
     <string name="archive_search_unlocated">無法在目前的內文中定位</string>
+    <string name="local_index_progress_title">本機索引進度</string>
+    <string name="local_index_with_nas">搜尋 NAS 時顯示本機索引進度</string>
+    <string name="local_index_with_nas_desc">關閉後會隱藏搜尋頁的本機進度和模型下載入口。只搜本機時仍可查看，不影響索引及同步。</string>
 </resources>
