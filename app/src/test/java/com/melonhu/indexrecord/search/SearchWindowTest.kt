@@ -9,6 +9,7 @@ import com.melonhu.indexrecord.nas.NasSearchGateway
 import com.melonhu.indexrecord.nas.NasHttpFailure
 import com.melonhu.indexrecord.nas.SearchIssue
 import com.melonhu.indexrecord.nas.SearchWindow
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.last
@@ -48,7 +49,8 @@ class SearchWindowTest {
         assertTrue(final.atCap)
         assertFalse(final.canLoadMore)
         assertEquals((1..60).map { hit(it, 1).record.identity }, final.output.results.take(60).map { it.record.identity })
-        val groups = groupSearchHits(final.output.results)
+        val groups = final.groups
+        assertEquals(groupSearchHits(final.output.results), groups)
         assertEquals(11, groups.size)
         val page = searchPage(final.output.results, groups, true, 60, listOf(groups.first().thread.id.searchKey()))
         assertEquals(0, page.hidden)
@@ -56,6 +58,30 @@ class SearchWindowTest {
         assertEquals(190, groups.first().hits.size)
         assertEquals(44, page.locate(hit(44, 1).record.identity.searchKey()))
         assertEquals(page.rows.size, page.rows.map { it.key }.distinct().size)
+    }
+
+    @Test fun repeatedEmptyStagePreservesGroupsAndEnrichmentReplacesPartialTitle() = runBlocking {
+        val local = hit(1, 3)
+        val updates = mutableListOf<com.melonhu.indexrecord.nas.SearchProgress>()
+        val displayed = CompletableDeferred<Unit>()
+        withTimeout(5_000) {
+            NasSearchGateway.searchWithProviders("命中", exact, 60, cfg,
+                localSearch = { _, _, _ -> output(listOf(local)) },
+                remoteSearch = { _, _, _ -> displayed.await(); output(emptyList()) }
+            ).onEach {
+                updates.add(it)
+                displayed.complete(Unit)
+            }.last()
+        }
+        assertEquals(2, updates.size)
+        assertSame(updates.first().groups, updates.last().groups)
+        val changed = NasSearchGateway.searchWithProviders("命中", exact, 60, cfg,
+            localSearch = { _, _, _ -> output(listOf(local.copy(thread = null))) },
+            remoteSearch = { _, _, _ -> output(listOf(local, hit(2, 3))) }
+        ).last()
+        assertEquals("讨论 3", changed.groups.single().thread.title)
+        assertEquals(listOf(1, 2).map { hit(it, 3).record.identity },
+            changed.groups.single().hits.map { it.record.identity })
     }
 
     @Test fun switchingViewDoesNotRepeatModelsAndExplicitMoreContinuesAfterFullWindow() = runBlocking {

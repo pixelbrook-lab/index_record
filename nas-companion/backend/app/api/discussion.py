@@ -183,6 +183,44 @@ def _directory(c, platform, topic, member_kind):
     return n, summaries
 
 
+def _located_s1_members(c, sql, args, selection, order, page, size):
+    # Rank narrow rows once. Keep one extra key on either side for navigation
+    # across a page boundary. The left join retains the count even on an empty page.
+    marks = c.execute(
+        sql
+        + f""", ranked AS (
+            SELECT id,key,row_number() OVER (ORDER BY {order}) - 1 AS idx FROM selected
+        ), summary AS (
+            SELECT count(*) AS total,min(CASE WHEN key=:locate THEN idx END) AS target_idx FROM ranked
+        ), bounds AS (
+            SELECT total,target_idx,coalesce(target_idx / :size,:page) * :size AS start FROM summary
+        )
+        SELECT b.total,b.target_idx,r.idx,r.id,r.key FROM bounds b
+        LEFT JOIN ranked r ON r.idx BETWEEN b.start - 1 AND b.start + :size""",
+        {**args, "size": size, "page": page},
+    ).fetchall()
+    total, target_index = marks[0]["total"], marks[0]["target_idx"]
+    previous = following = None
+    if target_index is not None:
+        page = target_index // size
+        keys = {r["idx"]: r["key"] for r in marks}
+        previous, following = keys.get(target_index - 1), keys.get(target_index + 1)
+
+    # S1 members always have a stored ID. Reuse the normal projection, looking
+    # up only this page by primary key instead of rescanning the filtered topic.
+    ids = [r["id"] for r in marks if r["idx"] is not None and r["idx"] // size == page]
+    rows = []
+    if ids:
+        params = {f"id{i}": rid for i, rid in enumerate(ids)}
+        placeholders = ",".join(f":{name}" for name in params)
+        rows = c.execute(
+            f"""WITH picked AS (SELECT id,storage AS key,0 AS pos FROM docs WHERE id IN ({placeholders})),
+                selected AS ({selection}) SELECT * FROM selected ORDER BY {order}""",
+            {**args, **params},
+        ).fetchall()
+    return rows, total, page, target_index, previous, following
+
+
 def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, author_id, floor, page, size, locate, since):
     # The first CTE supplies the archive ID or a reference-only stable identity.
     # Page in SQL before looking up the potentially large record bodies.
@@ -199,6 +237,7 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
         "since": since,
     }
     identity = "d.canonical" if platform == "twitter" else "d.storage"
+    s1_members = platform == "stage1st" and view == "members" and member_kind == "comment"
     if view == "replies":
         scope = f"""tree(id) AS (
                  SELECT id FROM docs WHERE par=:rid
@@ -222,7 +261,12 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
             SELECT m.id,{identity} AS key,0 AS pos FROM topic_members m JOIN docs d ON d.id=m.id
             LEFT JOIN social_nodes sn ON sn.id=d.id
             WHERE m.platform=:p AND m.topic=:topic AND {_VISIBLE}"""
-        if view == "members":
+        if s1_members and (locate or floor is not None):
+            # Match the full (platform, topic, kind, floor) directory index.
+            scope += " AND d.storage!=:topic AND m.kind=:kind"
+            if floor is not None:
+                scope += " AND m.floor=:floor"
+        elif view == "members":
             scope += " AND " + _MEMBER
             if member_kind == "answer":
                 scope += """ UNION ALL SELECT NULL,s.answer,0 FROM answer_refs s
@@ -238,7 +282,7 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
         where.append("coalesce(r.author_id,s.author_id)=:author")
     if since is not None:
         where.append("r.capture_time>:since")
-    if floor is not None:
+    if floor is not None and not s1_members:
         where.append("m.floor=:floor")
     selection = """ SELECT a.id,a.key,a.pos,m.floor,coalesce(m.votes,s.votes,0) votes,
                            coalesce(nullif(r.publish_time,0),r.capture_time,s.published,0) published,
@@ -261,6 +305,8 @@ def _listing(c, platform, key, topic, member_kind, rid, view, sort, query, autho
     if view == "members":
         order = "id IS NULL," + order
     order += ", id, key"
+    if s1_members and locate:
+        return _located_s1_members(c, sql, args, selection, order, page, size)
     total = c.execute(sql + "SELECT count(*) FROM selected", args).fetchone()[0]
     target_index = None
     previous = following = None

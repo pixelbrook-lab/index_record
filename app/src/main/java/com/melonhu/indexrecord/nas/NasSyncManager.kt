@@ -150,6 +150,16 @@ internal object NasSyncManager {
     private val _outboxStatus = MutableStateFlow(NasOutboxStatus())
     val outboxStatus: StateFlow<NasOutboxStatus> = _outboxStatus.asStateFlow()
 
+    private val pendingRefresh by lazy {
+        NasPendingRefresh(scope, onFailure = {
+            runCatching { stateStore?.outbox?.markForReconciliation() }
+            reportQueueFailure()
+        }) {
+            val ledger = stateStore
+            if (ledger?.outbox?.exists == true) publishPending(ObjectBox.store, ledger)
+        }
+    }
+
     private val observer = object : RecordStorageObserver {
         override fun onBatchCommitted(records: List<UniversalRecord>, snapshotIds: LongArray) {
             val ledger = stateStore ?: return
@@ -160,7 +170,7 @@ internal object NasSyncManager {
                 if (!NasSettings.current().isConfigured && !queue.exists) return@launch
                 try {
                     queue.enqueue(ids, snapshotIds)
-                    publishPending(ObjectBox.store, ledger)
+                    pendingRefresh.request()
                 } catch (e: Exception) {
                     runCatching { queue.markForReconciliation() }
                     reportQueueFailure()
@@ -417,6 +427,7 @@ internal object NasSyncManager {
         _syncStatus.update { it.copy(lastError = reason) }
     }
 
+    @Synchronized
     private fun publishPending(store: BoxStore, ledger: NasSyncStateStore) {
         val queue = ledger.outbox ?: return
         val count = store.boxFor(UniversalRecord::class.java).count()

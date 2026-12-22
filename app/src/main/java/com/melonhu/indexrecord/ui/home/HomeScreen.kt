@@ -20,11 +20,8 @@ import com.melonhu.indexrecord.viewmodel.HomeViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
-    val records by viewModel.recordsFlow.collectAsState()
-    val isInitialLoaded by viewModel.isInitialLoaded.collectAsState()
+    val snapshot by viewModel.listSnapshot.collectAsState()
     val filter by viewModel.filter.collectAsState()
-    val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
-    val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
     val rawPendingCount by viewModel.rawPendingCountFlow.collectAsState(initial = 0L)
     val syncProgress by viewModel.syncProgress.collectAsState()
 
@@ -37,8 +34,7 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
         BackHandler(enabled = reading && navigation.entries.isEmpty()) { reading = false }
         if (reading) ReadingLibraryScreen({ reading = false }, navigation::push)
         else PullToRefreshListScreen(
-            records = records,
-            recordsLoaded = isInitialLoaded,
+            snapshot = snapshot,
             filter = filter,
             onRefresh = { viewModel.refreshData() },
             onOpenFilter = { showFilterSheet = true },
@@ -52,16 +48,14 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
     }
 
     if (showFilterSheet) {
+        val options by viewModel.filterOptions.collectAsState()
         FilterBottomSheet(
             filter = filter,
-            availablePlatforms = availablePlatforms,
-            availableTypes = availableTypes,
+            availablePlatforms = options.platforms,
+            availableTypes = options.types,
             onDismiss = { showFilterSheet = false },
             onApply = { start, end, platforms, types ->
-                val normalized = if (start != null && end != null && start > end) end to start else start to end
-                viewModel.updateTimeRange(normalized.first, normalized.second)
-                viewModel.updatePlatforms(platforms)
-                viewModel.updateTypes(types)
+                viewModel.applyFilter(start, end, platforms, types)
                 showFilterSheet = false
             },
             onClear = {

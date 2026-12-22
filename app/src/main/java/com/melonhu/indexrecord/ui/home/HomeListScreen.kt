@@ -36,9 +36,8 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PullToRefreshListScreen(
-    records: List<UniversalRecord>,
-    recordsLoaded: Boolean,
+internal fun PullToRefreshListScreen(
+    snapshot: HomeListSnapshot?,
     filter: HomeViewModel.HomeFilter,
     onRefresh: suspend () -> Int,
     onOpenFilter: () -> Unit,
@@ -49,8 +48,7 @@ fun PullToRefreshListScreen(
     onDismissPending: () -> Unit,
     onItemClick: (UniversalRecord) -> Unit
 ) {
-    val listItems = remember(records) { groupRecordsForHome(records) }
-    val recordIds = remember(records) { records.map { it.id } }
+    val listItems = snapshot?.items.orEmpty()
     val scope = rememberCoroutineScope()
     val isAtTop by remember {
         derivedStateOf {
@@ -75,8 +73,8 @@ fun PullToRefreshListScreen(
             onDismissPending = onDismissPending,
             modifier = Modifier.padding(padding),
             suppressSyncUi = false,
-            observedItemIds = recordIds,
-            observedItemsLoaded = recordsLoaded,
+            observedItemIds = snapshot?.recordIds.orEmpty(),
+            observedItemsLoaded = snapshot != null,
             isAtTop = isAtTop,
             onScrollToTop = {
                 scope.launch {
@@ -99,9 +97,9 @@ fun PullToRefreshListScreen(
                 }
             }
         ) {
-            if (records.isEmpty()) {
+            if (listItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val emptyText = if (!recordsLoaded) {
+                    val emptyText = if (snapshot == null) {
                         ""
                     } else {
                         stringResource(R.string.home_empty_prompt)
@@ -116,7 +114,7 @@ fun PullToRefreshListScreen(
                     modifier = Modifier.fillMaxSize(),
                     state = listState
                 ) {
-                    items(listItems, key = { it.key }) { item ->
+                    items(listItems, key = { it.key }, contentType = { it.javaClass }) { item ->
                         AnimatedVisibility(
                             visible = true,
                             enter = fadeIn() + expandVertically(),

@@ -321,7 +321,7 @@ export const api = {
       '/api/v1/admin/index/rebuild',
       { method: 'POST', body: JSON.stringify({ scope }) }
     ),
-  health: () => request<HealthReport>('/api/v1/admin/health'),
+  health: (signal?: AbortSignal) => request<HealthReport>('/api/v1/admin/health', { signal }),
   queueAction: (action: 'pause' | 'resume' | 'retry-failed', queue: 'all' | 'media' | 'ocr' | 'vector') =>
     request<Record<string, any>>(`/api/v1/admin/queues/${action}`, {
       method: 'POST',

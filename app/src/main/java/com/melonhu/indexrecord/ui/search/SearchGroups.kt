@@ -47,7 +47,6 @@ import com.melonhu.indexrecord.search.SearchThreadGroup
 import com.melonhu.indexrecord.search.SearchRow
 import com.melonhu.indexrecord.search.discussionKey
 import com.melonhu.indexrecord.search.searchPage
-import com.melonhu.indexrecord.search.groupSearchHits
 import com.melonhu.indexrecord.search.searchKey
 import com.melonhu.indexrecord.viewmodel.SearchUiState
 
@@ -94,7 +93,7 @@ internal fun SearchHits(
     var selected by rememberSaveable(state.query, filter) { mutableStateOf("") }
     var showAll by rememberSaveable(state.query, filter) { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
-    val groups = remember(state.results) { groupSearchHits(state.results) }
+    val groups = state.groups
     val page = remember(state.results, groups, grouped, showAll, state.limit, expanded) {
         searchPage(state.results, groups, grouped, if (showAll) Int.MAX_VALUE else state.limit, expanded)
     }

@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from app.api.deps import AppContainer, AuthPrincipal, get_container, require_archive, require_auth
+from app.api.deps import (
+    AppContainer,
+    AuthPrincipal,
+    get_container,
+    require_archive,
+    require_auth,
+)
 from app.db.archive_identity import ArchiveGuard
 from app.security import SHA256_HEX_RE, SecurityError, is_well_formed_http_url
 from app.services.content_render import url_match_candidates
@@ -151,15 +157,34 @@ class StoredImage(BaseModel):
     url: str = Field(min_length=8, max_length=4096)
 
 
-def _lookup_media(conn, url: str):
-    if not is_well_formed_http_url(url):
-        raise HTTPException(422, "无效的图片地址")
-    variants = url_match_candidates(url)
-    marks = ",".join("?" for _ in variants)
-    return conn.execute(
-        f"""SELECT id, status, sha256, last_error FROM media_map WHERE url IN ({marks})
-            ORDER BY (status='DONE') DESC, (url=?) DESC, id LIMIT 1""", (*variants, url),
-    ).fetchone()
+def _lookup_media_batch(conn, urls: list[str]):
+    """One indexed lookup per request. Keep input order, duplicates and per-URL priority."""
+    variants: dict[str, list[str]] = {}
+    for url in urls:
+        if url not in variants:
+            if not is_well_formed_http_url(url):
+                raise HTTPException(422, "无效的图片地址")
+            variants[url] = url_match_candidates(url)
+    # At most 100 inputs and four CDN spellings per input. Signed URLs stay distinct.
+    candidates = list(dict.fromkeys(key for group in variants.values() for key in group))
+    if not candidates:
+        return []
+    marks = ",".join("?" for _ in candidates)
+    matches = {
+        row["url"]: row
+        for row in conn.execute(
+            f"SELECT url, id, status, sha256, last_error FROM media_map WHERE url IN ({marks})",
+            candidates,
+        )
+    }
+    selected = {}
+    for url, group in variants.items():
+        selected[url] = min(
+            (matches[key] for key in group if key in matches),
+            key=lambda row: (row["status"] != "DONE", row["url"] != url, row["id"]),
+            default=None,
+        )
+    return [selected[url] for url in urls]
 
 
 @router.post("/status")
@@ -168,13 +193,17 @@ def get_media_status(body: MediaExistsRequest, expected: ArchiveGuard | None = D
     """Check only local archive files. Do not probe the origin or return signed URL parameters."""
     if any(len(u)>4096 for u in body.urls):
         raise HTTPException(422, "图片地址过长")
-    rows = container.archive_db.read(lambda c: [_lookup_media(c, u.strip()) for u in body.urls])
+    rows = container.archive_db.read(lambda c: _lookup_media_batch(c, [u.strip() for u in body.urls]))
     result = []
+    checked: dict[str, bool] = {}
     for row in rows:
         state = "missing"
         if row:
             if row["status"] == "DONE" and row["sha256"]:
-                if container.worker_manager.media_worker.resolve_stored_file(row["sha256"], thumb=False):
+                digest = row["sha256"]
+                if digest not in checked:
+                    checked[digest] = bool(container.worker_manager.media_worker.resolve_stored_file(digest, thumb=False))
+                if checked[digest]:
                     state = "stored"
             elif "403" in row["last_error"]:
                 state = "denied"
@@ -190,7 +219,7 @@ def get_media_status(body: MediaExistsRequest, expected: ArchiveGuard | None = D
 def get_stored_image(body: StoredImage, expected: ArchiveGuard | None = Depends(require_archive),
                      container: AppContainer = Depends(get_container)) -> FileResponse:
     """Only serve already archived bytes. A share operation must never trigger a new download."""
-    row = container.archive_db.read(lambda c: _lookup_media(c, body.url.strip()))
+    row = container.archive_db.read(lambda c: _lookup_media_batch(c, [body.url.strip()])[0])
     if not row or row["status"] != "DONE" or not row["sha256"]:
         raise HTTPException(404, "资料库中没有此原图")
     media = container.worker_manager.media_worker.resolve_stored_file(row["sha256"], thumb=False)

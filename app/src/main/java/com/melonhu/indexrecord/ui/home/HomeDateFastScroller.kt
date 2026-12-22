@@ -115,7 +115,7 @@ internal fun DateFastScroller(
         }
 
         if (isDragging) {
-            val ts = homeItemTimeMillis(items[hoverIndex])
+            val ts = homeItemTimeMillis(items[hoverIndex.coerceIn(items.indices)])
             val label = displayTime(ts, "yyyy年M月d日")
 
             if (label.isNotBlank()) {

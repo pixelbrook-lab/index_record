@@ -6,6 +6,7 @@ import com.melonhu.indexrecord.search.HybridSearchOutput
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchTokenizer
+import com.melonhu.indexrecord.search.SearchThreadGroup
 import com.melonhu.indexrecord.search.groupSearchHits
 import com.melonhu.indexrecord.search.mergeSearchHits
 import com.melonhu.indexrecord.search.withThreadContexts
@@ -50,7 +51,8 @@ internal data class SearchProgress(
     val pending: Boolean,
     val issue: SearchIssue? = null,
     val canLoadMore: Boolean = false,
-    val atCap: Boolean = false
+    val atCap: Boolean = false,
+    val groups: List<SearchThreadGroup> = groupSearchHits(output.results)
 )
 
 /** A change in presentation does not invalidate an active query or restart its model. */
@@ -148,11 +150,12 @@ internal object NasSearchGateway {
         var more = window?.value?.more
         var local = empty
         var combined = empty
+        var groups = emptyList<SearchThreadGroup>()
         var modelError: String? = null
         val localReady = CompletableDeferred<Unit>()
         while (true) {
             var pending = batch.size
-            if (!firstBatch) emit(SearchProgress(combined, true, issue))
+            if (!firstBatch) emit(SearchProgress(combined, true, issue, groups = groups))
             val jobs = batch.map { stage ->
                 val size = widths.getValue(stage)
                 flow {
@@ -200,16 +203,25 @@ internal object NasSearchGateway {
                 if (response.issue != null && (issue == null || response.issue.ordinal < issue!!.ordinal)) {
                     issue = response.issue
                 }
+                val previousHits = combined.results
                 if (incoming != null) {
+                    // Local and combined share their prefix until the first remote hit.
+                    // Do not rebuild either list when a lane returns no new candidates.
+                    val merged = if (incoming.results.isEmpty()) previousHits
+                        else mergeSearchHits(previousHits, incoming.results)
                     if (!stage.remote) {
                         if (!incoming.errorMessage.isNullOrBlank()) modelError = incoming.errorMessage
                         local = local.copy(
-                            results = mergeSearchHits(local.results, incoming.results),
+                            results = when {
+                                local.results === previousHits -> merged
+                                incoming.results.isEmpty() -> local.results
+                                else -> mergeSearchHits(local.results, incoming.results)
+                            },
                             usedVectorSearch = local.usedVectorSearch || incoming.usedVectorSearch
                         )
                     }
                     combined = combined.copy(
-                        results = mergeSearchHits(combined.results, incoming.results),
+                        results = merged,
                         highlightTerms = (combined.highlightTerms + incoming.highlightTerms).distinct(),
                         usedVectorSearch = combined.usedVectorSearch || incoming.usedVectorSearch
                     )
@@ -219,12 +231,16 @@ internal object NasSearchGateway {
                     combined = local
                     saturated.removeAll { it.remote }
                 }
+                // One immutable grouping per emitted hit list, shared by the expansion
+                // check and the UI. A revoked archive is discarded before grouping.
+                if (combined.results !== previousHits) groups = groupSearchHits(combined.results)
                 val terminal = pending == 0
                 val error = modelError.takeIf { terminal && combined.results.isEmpty() && issue == null }
                 emit(SearchProgress(
                     combined.copy(errorMessage = error), !terminal, issue,
                     canLoadMore = terminal && saturated.any { widths.getValue(it) < MAX_SEARCH_WINDOW },
-                    atCap = terminal && saturated.any { widths.getValue(it) >= MAX_SEARCH_WINDOW }
+                    atCap = terminal && saturated.any { widths.getValue(it) >= MAX_SEARCH_WINDOW },
+                    groups = groups
                 ))
                 if (!stage.remote && !stage.model) localReady.complete(Unit)
             }
@@ -234,7 +250,7 @@ internal object NasSearchGateway {
             if (available.isEmpty()) break
             // Widen exact lanes only if folding actually hid other discussions. Additional model
             // work always requires an explicit tap. Keep each lane's previous order on refresh.
-            val sparse = available.any { !it.model } && groupSearchHits(combined.results).size < goal
+            val sparse = available.any { !it.model } && groups.size < goal
             var choice: SearchWindow
             do {
                 choice = window.first { it.more != more || (it.grouped && sparse) }

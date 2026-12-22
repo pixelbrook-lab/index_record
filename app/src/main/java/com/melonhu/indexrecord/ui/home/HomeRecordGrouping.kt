@@ -4,6 +4,12 @@ import com.melonhu.indexrecord.presentation.HomeRecordGroupKind
 import com.melonhu.indexrecord.presentation.homeRecordGroupPresentation
 import com.melonhu.indexrecord.data.model.UniversalRecord
 
+internal class HomeListSnapshot(records: List<UniversalRecord>) {
+    val items = groupRecordsForHome(records)
+    // Refresh counts individual records, even when several share a collapsed row.
+    val recordIds = records.map { it.id }
+}
+
 internal sealed interface HomeListItem {
     val key: String
 }
@@ -33,14 +39,11 @@ internal data class InterestGroupListItem(
 
 internal fun groupRecordsForHome(records: List<UniversalRecord>): List<HomeListItem> {
     val result = ArrayList<HomeListItem>(records.size)
-    val groups = records.map(::homeRecordGroupPresentation)
+    var group = records.firstOrNull()?.let(::homeRecordGroupPresentation)
     var i = 0
-    while (i < records.size) {
-        val group = groups[i]
-        var end = i + 1
-        if (group != null) {
-            while (end < records.size && group.sameGroupAs(groups[end])) end++
-        }
+    for (end in 1..records.size) {
+        val next = records.getOrNull(end)?.let(::homeRecordGroupPresentation)
+        if (group?.sameGroupAs(next) == true) continue
         if (group != null && end - i >= 2) {
             val members = records.subList(i, end).toList()
             val firstId = members.first().id
@@ -56,6 +59,7 @@ internal fun groupRecordsForHome(records: List<UniversalRecord>): List<HomeListI
             result.add(RecordListItem(records[i]))
         }
         i = end
+        group = next
     }
     return result
 }

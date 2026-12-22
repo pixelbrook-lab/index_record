@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
+import { useHealthReport } from './useHealthReport';
 import { BackupInbox } from './BackupInbox';
 import {
   Activity,
@@ -18,7 +19,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { api, type ApiTokenRow, type HealthReport, type LastSyncInfo } from '../api/client';
+import { api, type ApiTokenRow, type LastSyncInfo } from '../api/client';
 import {
   applyThemeChoice,
   copyTextToClipboard,
@@ -55,7 +56,7 @@ function snapshotReceipt(batch: LastSyncInfo): string {
 export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, onDataImported }) => {
   const [tab, setTab] = useState<ControlTab>('models');
   const [settings, setSettings] = useState<Record<string, any> | null>(null);
-  const [health, setHealth] = useState<HealthReport | null>(null);
+  const { health, loadHealth } = useHealthReport(tab === 'health');
   const [tokens, setTokens] = useState<ApiTokenRow[]>([]);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -175,11 +176,6 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
     }
   };
 
-  const loadHealth = async () => {
-    const res = await api.health();
-    setHealth(res);
-  };
-
   const loadTokens = async () => {
     const res = await api.listTokens();
     setTokens(res.tokens);
@@ -241,17 +237,8 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
 
   useEffect(() => {
     loadSettings().catch(() => {});
-    loadHealth().catch(() => {});
     loadTokens().catch(() => {});
   }, []);
-
-  useEffect(() => {
-    if (tab !== 'health') return;
-    const timer = setInterval(() => {
-      loadHealth().catch(() => {});
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [tab]);
 
   const buildPairUri = (token: string, lan: string, wan: string) => {
     const params = new URLSearchParams();
@@ -304,7 +291,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
         );
       }
       flash('ok', notes.length > 0 ? `模型与并发配置已保存：${notes.join('；')}` : '模型与并发配置已安全保存');
-      loadHealth().catch(() => {});
+      loadHealth(true).catch(() => {});
     } catch (err) {
       flash('err', err instanceof Error ? err.message : '保存模型与并发配置失败');
     } finally {
@@ -341,7 +328,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
       });
       setProxyDomainsText((res.settings?.proxy?.domains || []).join(', '));
       flash('ok', '抓图代理配置已安全保存');
-      loadHealth().catch(() => {});
+      loadHealth(true).catch(() => {});
     } catch (err) {
       flash('err', err instanceof Error ? err.message : '保存代理配置失败');
     } finally {
@@ -392,7 +379,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
             ? `FTS5 精确索引重建完成（${res.fts.records_indexed ?? 0} 条记录，${res.fts.ocr_indexed ?? 0} 条 OCR）`
             : `索引重建完成 (${scope})`)
       );
-      loadHealth().catch(() => {});
+      loadHealth(true).catch(() => {});
     } catch (err) {
       flash('err', err instanceof Error ? err.message : '重建触发失败');
     } finally {
@@ -405,7 +392,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
     try {
       await api.queueAction(action, queue);
       flash('ok', `已执行队列操作：${action} (${queue})`);
-      loadHealth().catch(() => {});
+      loadHealth(true).catch(() => {});
     } catch (err) {
       flash('err', err instanceof Error ? err.message : '队列操作失败');
     }
@@ -471,7 +458,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
         `导入完成：新增 ${res.records_inserted} 条、合并 ${res.records_merged} 条、快照 ${res.snapshots_inserted} 份`
       );
       onDataImported();
-      loadHealth().catch(() => {});
+      loadHealth(true).catch(() => {});
     } catch (err) {
       flash('err', err instanceof Error ? err.message : '导入失败');
     } finally {
@@ -483,7 +470,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({ onOpenMobileMenu, 
     try {
       const res = await api.backupNow();
       flash('ok', `在线热备成功：${res.filename} (${formatBytes(res.size)})`);
-      loadHealth().catch(() => {});
+      loadHealth(true).catch(() => {});
     } catch (err) {
       flash('err', err instanceof Error ? err.message : '热备失败');
     }

@@ -6,14 +6,16 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
+from starlette.datastructures import Headers
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import __version__
+from app.api import drop_routes, library_routes, preservation_routes, reading_routes
 from app.api.admin_routes import router as admin_router
 from app.api.auth_routes import router as auth_router
 from app.api.deps import AppContainer
-from app.api import library_routes, preservation_routes, drop_routes, reading_routes
-from app.services.backup_inbox import Inbox
 from app.api.media_routes import router as media_router
 from app.api.records_routes import router as records_router
 from app.api.search_routes import router as search_router
@@ -26,6 +28,7 @@ from app.search.embedder import EmbeddingClient
 from app.search.hybrid_search import HybridSearchService
 from app.search.vector_store import VectorStoreManager
 from app.security import LoginRateLimiter
+from app.services.backup_inbox import Inbox
 from app.workers.manager import WorkerManager
 
 STRICT_CSP = (
@@ -40,6 +43,38 @@ STRICT_CSP = (
     "frame-ancestors 'none'; "
     "form-action 'self'"
 )
+
+
+class MobileReadCompression:
+    """Compress large JSON reads from the mobile client, never binary or admin routes."""
+
+    routes = frozenset({
+        ("POST", "/api/v1/search"),
+        ("GET", "/api/v1/records/by-identity"),
+        ("GET", "/api/v1/library/topic"),
+        ("GET", "/api/v1/library/collection/list"),
+    })
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+        self.compressed = GZipMiddleware(app, minimum_size=4096, compresslevel=1)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and (scope["method"], scope["path"]) in self.routes:
+            headers = Headers(scope=scope)
+            # OkHttp offers gzip explicitly. Leave weighted negotiation (including
+            # gzip;q=0), ranges and existing browser sessions to the normal handler.
+            encodings = ",".join(headers.getlist("accept-encoding"))
+            if (
+                headers.get("authorization", "").lower().startswith("bearer ")
+                and "range" not in headers
+                and ";" not in encodings
+                and "gzip" in (part.strip() for part in encodings.split(","))
+                and "no-transform" not in headers.get("cache-control", "").lower()
+            ):
+                await self.compressed(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class SecurityHardeningMiddleware(BaseHTTPMiddleware):
@@ -76,7 +111,16 @@ class SecurityHardeningMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Permissions-Policy", "camera=(), geolocation=(), microphone=()")
         response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
         response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
-        response.headers.setdefault("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site")
+        fetch_vary = "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site"
+        if (request.method, request.scope["path"]) in MobileReadCompression.routes:
+            # Identity and gzip variants share a URL, including on a reverse proxy.
+            vary = [h.strip() for h in response.headers.get("Vary", "").split(",") if h.strip()]
+            for name in ("Accept-Encoding", "Authorization", *fetch_vary.split(", ")):
+                if name.lower() not in {item.lower() for item in vary}:
+                    vary.append(name)
+            response.headers["Vary"] = ", ".join(vary)
+        else:
+            response.headers.setdefault("Vary", fetch_vary)
         return response
 
 
@@ -141,6 +185,7 @@ def create_app(
     )
     app.state.container = container
     app.state.inbox = Inbox(container)
+    app.add_middleware(MobileReadCompression)
     app.add_middleware(SecurityHardeningMiddleware)
 
     @app.exception_handler(ArchiveMismatch)

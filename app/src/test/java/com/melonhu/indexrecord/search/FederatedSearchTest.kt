@@ -128,6 +128,8 @@ class FederatedSearchTest {
                     result(hit(remote))
                 }
             ).last()
+            assertEquals(listOf(phone), x.groups.flatMap { it.hits }.map { it.record })
+            assertEquals(groupSearchHits(x.output.results), x.groups)
             assertEquals(if(status == 409) SearchIssue.LIBRARY_CHANGED else SearchIssue.PAIRING,x.issue)
             assertEquals(listOf(phone),x.output.results.map { it.record })
         }

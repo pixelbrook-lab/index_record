@@ -24,6 +24,9 @@ object RecordContentPolicy {
         "stage1st" to listOf("post")
     )
 
+    // A raw type may be primary on one platform and secondary on another.
+    internal val primaryRecordTypes = primaryTypesByPlatform.values.flatten().distinct()
+
     private val secondaryTypesByPlatform: Map<String, List<String>> = mapOf(
         "zhihu" to listOf("comment"),
         "douban" to listOf("comment"),

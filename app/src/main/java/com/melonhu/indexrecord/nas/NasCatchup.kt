@@ -49,3 +49,34 @@ internal class NasCatchup(
         }
     }
 }
+
+/** Only the dashboard notification can be replaced. Each commit is durable
+ * before request() and each read observes the current queue, never an old delta. */
+internal class NasPendingRefresh(
+    scope: CoroutineScope,
+    private val intervalMs: Long = 300L,
+    private val onFailure: (Exception) -> Unit,
+    private val refresh: suspend () -> Unit
+) {
+    private val changes = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        scope.launch {
+            for (change in changes) {
+                try {
+                    refresh()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    onFailure(e)
+                }
+                // Leading and trailing refresh, even under a sustained import.
+                delay(intervalMs)
+            }
+        }
+    }
+
+    fun request() {
+        changes.trySend(Unit)
+    }
+}

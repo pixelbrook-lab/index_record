@@ -119,15 +119,22 @@ internal class NasOutbox(private val file: File) : AutoCloseable {
     }
 
     @Synchronized
-    fun status(): NasOutboxStatus {
-        val last = lastReconciledAt()
-        return NasOutboxStatus(
-            pendingRecords = scalar("SELECT count(*) FROM pending WHERE kind=1"),
-            pendingSnapshots = scalar("SELECT count(*) FROM pending WHERE kind=2"),
+    fun status(): NasOutboxStatus = db.prepare(
+        """SELECT (SELECT count(*) FROM pending WHERE kind=$RECORD),
+                  (SELECT count(*) FROM pending WHERE kind=$SNAPSHOT),
+                  coalesce((SELECT v FROM marks WHERE k='reconciled'),0),
+                  coalesce((SELECT v FROM marks WHERE k='retry_at'),0),
+                  coalesce((SELECT queued_at FROM pending ORDER BY queued_at LIMIT 1),0)"""
+    ).use { stmt ->
+        check(stmt.step())
+        val last = stmt.getLong(2)
+        NasOutboxStatus(
+            pendingRecords = stmt.getLong(0),
+            pendingSnapshots = stmt.getLong(1),
             lastReconciledAt = last,
             countsReliable = last > 0L,
-            nextRetryAt = nextRetryAt(),
-            oldestWaitingAt = scalar("SELECT queued_at FROM pending ORDER BY queued_at LIMIT 1")
+            nextRetryAt = stmt.getLong(3),
+            oldestWaitingAt = stmt.getLong(4)
         )
     }
 

@@ -15,12 +15,18 @@ internal data class SearchFacets(
 
     companion object {
         fun fromHits(hits: List<SearchResultItem>): SearchFacets {
-            val records = hits.flatMap { listOf(it.record) + it.alternateRoles }
-            return SearchFacets(
-                records.mapNotNull { it.platform.takeIf(String::isNotBlank) }.toSet(),
-                records.filter { it.platform.isNotBlank() && it.recordType.isNotBlank() }
-                    .map(RecordContentPolicy::filterTypeKey).toSet()
-            )
+            val platforms = linkedSetOf<String>()
+            val types = linkedSetOf<String>()
+            fun include(record: UniversalRecord) {
+                if (record.platform.isBlank()) return
+                platforms.add(record.platform)
+                if (record.recordType.isNotBlank()) types.add(RecordContentPolicy.filterTypeKey(record))
+            }
+            for (hit in hits) {
+                include(hit.record)
+                hit.alternateRoles.forEach(::include)
+            }
+            return SearchFacets(platforms, types)
         }
     }
 }
@@ -97,12 +103,24 @@ internal fun SearchResultItem.discussionKey(): RecordIdentity = thread?.id?.take
 internal fun groupSearchHits(hits: List<SearchResultItem>): List<SearchThreadGroup> {
     val rows = hits.groupBy { it.discussionKey() }
     return rows.map { (key, matches) ->
-        val context = matches.mapNotNull { it.thread }
-        val root = matches.firstOrNull { it.record.identity == key }?.record
-        val title = context.firstNotNullOfOrNull { thread -> thread.title.takeIf { thread.anchored && it.isNotBlank() } }
-            ?: root?.title?.takeIf(String::isNotBlank)
-            ?: matches.firstNotNullOfOrNull { it.record.title.takeIf(String::isNotBlank) }.orEmpty()
-        val partial = context.any { it.partial } && (root == null || !RecordContentPolicy.isPrimaryContent(root))
-        SearchThreadGroup(SearchThread(key, title, partial, context.any { it.anchored }), matches)
+        var root: UniversalRecord? = null
+        var threadTitle: String? = null
+        var fallback: String? = null
+        var anchored = false
+        var partial = false
+        for (hit in matches) {
+            val record = hit.record
+            if (root == null && record.identity == key) root = record
+            if (fallback == null && record.title.isNotBlank()) fallback = record.title
+            val context = hit.thread ?: continue
+            partial = partial || context.partial
+            if (context.anchored) {
+                anchored = true
+                if (threadTitle == null && context.title.isNotBlank()) threadTitle = context.title
+            }
+        }
+        val title = threadTitle ?: root?.title?.takeIf(String::isNotBlank) ?: fallback.orEmpty()
+        val incomplete = partial && (root == null || !RecordContentPolicy.isPrimaryContent(root))
+        SearchThreadGroup(SearchThread(key, title, incomplete, anchored), matches)
     }
 }

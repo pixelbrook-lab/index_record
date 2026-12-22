@@ -16,6 +16,16 @@ class HomeRecordGroupingTest {
     )
 
     @Test
+    fun snapshotKeepsEveryRefreshIdInOrderEvenWhenRowsCollapse() {
+        val records = listOf(answer(8), answer(5), interest(2), interest(9), answer(4))
+        val snapshot = HomeListSnapshot(records)
+        assertEquals(listOf(8L, 5L, 2L, 9L, 4L), snapshot.recordIds)
+        assertEquals(groupRecordsForHome(records), snapshot.items)
+        assertEquals(3, snapshot.items.size)
+        assertTrue(HomeListSnapshot(emptyList()).items.isEmpty())
+    }
+
+    @Test
     fun consecutiveGroupingPreservesOrderAndDoesNotMergeAcrossOtherRecords() {
         val a = answer(1)
         val b = answer(2)

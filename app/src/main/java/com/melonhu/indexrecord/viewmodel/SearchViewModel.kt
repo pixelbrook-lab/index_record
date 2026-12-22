@@ -22,6 +22,7 @@ import com.melonhu.indexrecord.search.SearchHistoryStore
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
+import com.melonhu.indexrecord.search.SearchThreadGroup
 import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.search.SearchTextAnchor
 import com.melonhu.indexrecord.settings.RecordSettings
@@ -57,7 +58,8 @@ internal data class SearchUiState(
     val limit: Int = 60,
     val previous: Boolean = false,
     val canLoadMore: Boolean = false,
-    val atCap: Boolean = false
+    val atCap: Boolean = false,
+    val groups: List<SearchThreadGroup> = emptyList()
 )
 
 internal data class SearchQuerySignal(
@@ -185,13 +187,11 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
 
     private val remoteFacets = origin.flatMapLatest { (config, _) -> facetCache.observe(config) }
     val facets = combine(
-        optionRepository.availablePlatforms,
-        optionRepository.availableTypes,
+        optionRepository.filterOptions.map { SearchFacets(it.platforms.toSet(), it.types.toSet()) },
         remoteFacets,
         searchFlow
-    ) { platforms, types, saved, page ->
+    ) { local, saved, page ->
         val fromResults = SearchFacets.fromHits(page.results)
-        val local = SearchFacets(platforms.toSet(), types.toSet())
         if (page.issue == SearchIssue.LIBRARY_CHANGED || page.issue == SearchIssue.PAIRING) local + fromResults
         else local + saved + fromResults
     }
@@ -403,6 +403,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                     val loading = SearchUiState(
                         query = query, isSearching = !request.signal.composing, limit = request.limit,
                         results = if (canRetain) last.results else emptyList(),
+                        groups = if (canRetain) last.groups else emptyList(),
                         highlightTerms = if (canRetain) last.highlightTerms else emptyList(),
                         previous = canRetain && last.query != query
                     )
@@ -417,7 +418,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                                     val out = stage.output
                                     val next = SearchUiState(
                                         query = query, isSearching = stage.pending, limit = request.limit,
-                                        results = out.results, highlightTerms = out.highlightTerms,
+                                        results = out.results, groups = stage.groups, highlightTerms = out.highlightTerms,
                                         usedVectorSearch = out.usedVectorSearch,
                                         searchError = out.errorMessage.takeIf { out.results.isEmpty() },
                                         issue = stage.issue,

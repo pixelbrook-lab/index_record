@@ -10,11 +10,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.repository.HomeFilterOptions
 import com.melonhu.indexrecord.data.repository.HomeRecordRepository
 import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.presentation.HomeQueryFilter
-import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.sync.HomeSyncCoordinator
+import com.melonhu.indexrecord.ui.home.HomeListSnapshot
 
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -51,19 +52,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _filter = MutableStateFlow(HomeFilter())
     val filter: StateFlow<HomeFilter> = _filter.asStateFlow()
 
-    fun updateTimeRange(startMillis: Long?, endMillis: Long?) {
-        _filter.value = _filter.value.copy(startMillis = startMillis, endMillis = endMillis)
-    }
-
-    fun updatePlatforms(platforms: Set<String>) {
-        val validTypes = if (platforms.isEmpty()) emptySet() else {
-            _filter.value.types.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in platforms }.toSet()
+    fun applyFilter(startMillis: Long?, endMillis: Long?, platforms: Set<String>, types: Set<String>) {
+        _filter.value = if (startMillis != null && endMillis != null && startMillis > endMillis) {
+            HomeFilter(endMillis, startMillis, platforms, types)
+        } else {
+            HomeFilter(startMillis, endMillis, platforms, types)
         }
-        _filter.value = _filter.value.copy(platforms = platforms, types = validTypes)
-    }
-
-    fun updateTypes(types: Set<String>) {
-        _filter.value = _filter.value.copy(types = types)
     }
 
     fun clearFilters() {
@@ -71,26 +65,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val isRefreshing = syncCoordinator.isRefreshing
-    val availablePlatformsFlow = repository.availablePlatforms
-    val availableTypesFlow = repository.availableTypes
+    private val whileVisible = SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000, replayExpirationMillis = 0)
+    internal val filterOptions = repository.filterOptions
+        .stateIn(viewModelScope, whileVisible, HomeFilterOptions())
     val rawPendingCountFlow = repository.rawPendingCount
     val syncProgress = DataProcessor.syncProgress
 
-
-    private val _isInitialLoaded = MutableStateFlow(false)
-    val isInitialLoaded: StateFlow<Boolean> = _isInitialLoaded.asStateFlow()
-
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val recordsFlow: StateFlow<List<UniversalRecord>> = _filter
+    internal val listSnapshot: StateFlow<HomeListSnapshot?> = _filter
         .flatMapLatest { filterState ->
-            repository.records(filterState.queryFilter())
+            repository.records(filterState.queryFilter()).map { HomeListSnapshot(it) }
         }
-        .onEach { _isInitialLoaded.value = true }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList()
-        )
+        .flowOn(Dispatchers.Default)
+        .conflate()
+        .stateIn(viewModelScope, whileVisible, null)
 
     suspend fun refreshData(): Int = withContext(Dispatchers.IO) {
         val beforeCount = recordBox.count()
