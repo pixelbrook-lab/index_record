@@ -26,6 +26,33 @@ import kotlin.concurrent.thread
 class SearchTransportTest {
     private val filter = SearchFilter(sources = setOf(SearchMatchSource.TEXT_EXACT))
 
+    @Test fun onlyModelSearchGetsTheColdStartBudget() = runBlocking {
+        val requests = CopyOnWriteArrayList<Triple<Int, Int, Long>>()
+        val client = OkHttpClient.Builder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                requests += Triple(chain.connectTimeoutMillis(), chain.readTimeoutMillis(), chain.call().timeout().timeoutNanos())
+                Response.Builder().protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    .request(chain.request()).body("""{"query":"test","results":[],"used_vector_search":false}""".toResponseBody()).build()
+            }.build()
+        try {
+            val cfg = NasConfigSnapshot(enabled=true,wanBaseUrl="https://archive.example.org",bearerToken="fixture")
+            val api = NasApiClient(searchClient = client)
+            for (source in listOf(SearchMatchSource.TEXT_EXACT, SearchMatchSource.TEXT_SEMANTIC,
+                SearchMatchSource.IMAGE_VISUAL, SearchMatchSource.OCR_EXACT)) {
+                api.searchDetailed(cfg, "test", filter.copy(sources = setOf(source)), 5)
+            }
+            val normal = Triple(3500, 15000, TimeUnit.SECONDS.toNanos(15))
+            val cold = Triple(3500, 45000, TimeUnit.SECONDS.toNanos(45))
+            assertEquals(listOf(normal, cold, cold, normal), requests.toList())
+        } finally {
+            client.connectionPool.evictAll()
+            client.dispatcher.executorService.shutdown()
+        }
+    }
+
     @Test fun delayedSearchIsCancelledAtSocketAndNewRequestDoesNotWaitSevenSeconds() = runBlocking {
         val cancelled = AtomicInteger()
         val starts = CopyOnWriteArrayList<String>()

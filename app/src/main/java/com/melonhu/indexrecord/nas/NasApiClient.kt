@@ -176,7 +176,7 @@ internal class NasApiClient(
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build(),
-    // Accommodates cold reload when NAS evicts idle SigLIP2 / Ollama embedding models while still failing fast offline
+    // Ordinary requests (including archive probes) keep their short timeouts.
     private val searchClient: OkHttpClient = OkHttpClient.Builder()
         .addNetworkInterceptor(NasTransportSecurityInterceptor)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
@@ -193,6 +193,12 @@ internal class NasApiClient(
     private val binding: NasArchiveBinding? = null
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val modelSearchClient by lazy {
+        searchClient.newBuilder()
+            .readTimeout(NasSearchGateway.MODEL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(NasSearchGateway.MODEL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     fun fetchArchiveIdentity(config: NasConfigSnapshot, forceRefresh: Boolean = false): NasArchiveIdentity {
         val endpoint = resolver.resolve(config, forceRefresh = forceRefresh)
@@ -471,7 +477,10 @@ internal class NasApiClient(
             add("types", JsonArray().apply { filter.scopedTypes.forEach { add(it) } })
         }
         val started = System.nanoTime()
-        return searchClient.searchRequest(resolver, config, { base ->
+        val client = if (filter.sources.any {
+            it == SearchMatchSource.TEXT_SEMANTIC || it == SearchMatchSource.IMAGE_VISUAL
+        }) modelSearchClient else searchClient
+        return client.searchRequest(resolver, config, { base ->
             Request.Builder().url("$base/api/v1/search")
                 .post(payload.toString().toRequestBody(jsonMediaType))
         }) { parsedObj ->

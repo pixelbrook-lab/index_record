@@ -64,6 +64,9 @@ internal fun expandSearchWindow(limit: Int): Int = (limit * 2).coerceIn(60, MAX_
 internal typealias SearchProvider = suspend (String, SearchFilter, Int) -> HybridSearchOutput
 
 internal object NasSearchGateway {
+    // A cold model can outlive the ordinary HTTP budget. Exact results are emitted
+    // independently, and a query change still cancels both the job and its socket.
+    internal const val MODEL_TIMEOUT_MS = 45_000L
     internal const val LOCAL_SEARCH_DEBOUNCE_MS = 180L
     internal const val REMOTE_SEARCH_DEBOUNCE_MS = 350L
     private const val MODEL_SEARCH_DEBOUNCE_MS = 700L
@@ -113,7 +116,7 @@ internal object NasSearchGateway {
         remoteSearch: SearchProvider,
         localSearch: SearchProvider,
         exactTimeout: Long = 5_000,
-        modelTimeout: Long = 15_000,
+        modelTimeout: Long = MODEL_TIMEOUT_MS,
         window: StateFlow<SearchWindow>? = null
     ): Flow<SearchProgress> = flow {
         val text = query.trim()
