@@ -21,7 +21,9 @@ internal data class DiscussionFilter(
     val authorId: String = "",
     val sinceMillis: Long? = null
 ) {
-    val floor: Int? get() = query.trim().takeIf { it.startsWith('#') }
+    // Chinese input methods may emit a full-width number sign. Only parse
+    // a complete floor token, leaving the original query intact for text search.
+    val floor: Int? get() = query.trim().takeIf { it.startsWith('#') || it.startsWith('＃') }
         ?.drop(1)?.toIntOrNull()?.takeIf { it >= 0 }
 }
 

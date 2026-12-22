@@ -210,6 +210,26 @@ class DiscussionTopologyTest {
         assertNull(DiscussionFilter(query = "#-1").floor)
     }
 
+    @Test fun chineseKeyboardFloorTokensKeepLocalAndNasResultsAligned() {
+        val target = floor(981, 55)
+        val info = assemble(target, floor(982, 551)).overview
+        for (text in listOf("#55", "＃55", "＃５５", "  ＃55  ")) {
+            val selection = DiscussionFilter(query = text)
+            assertEquals(target.platformId, mergeDiscussion(info, null, selection).items.single().id)
+            for (platform in listOf("stage1st", "tieba", "nga")) {
+                val url = discussionUrl("https://example.org", RecordIdentity.of(platform, "test"), selection, 0)
+                assertEquals("55", url.queryParameter("floor"))
+                assertNull(url.queryParameter("query"))
+            }
+        }
+        for (text in listOf("＃", "＃-1", "＃55楼", "问题＃55", "＃2147483648")) {
+            assertNull(DiscussionFilter(query = text).floor)
+        }
+        val plain = discussionUrl("https://example.org", first.identity, DiscussionFilter(query = "＃55"), 0)
+        assertEquals("＃55", plain.queryParameter("query"))
+        assertNull(plain.queryParameter("floor"))
+    }
+
     @Test fun olderNasReturningQuestionMembersCannotMixAnswersIntoReplies() {
         val replyToQuestion = comment.copy(platformId = "zhihu_comment_81", parentId = q.platformId)
         val rows = mergeLocalAndRemoteComments(q.toEntity(), emptyList(),
