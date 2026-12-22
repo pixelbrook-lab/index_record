@@ -79,6 +79,8 @@ def get_capabilities(
         "discussionTopology": 2,
         "readingProgress": 1,
         "readingCollection": 1,
+        "readingActivity": 1,
+        "archiveHistory": 1,
         "mediaStatus": 1,
         "mediaArchiveEnabled": settings.workers.media_archive_enabled,
         "ocrAvailable": ocr_info["available"],

@@ -59,6 +59,17 @@ def _open_ro(path: Path):
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
 
 
+def _originals(conn: sqlite3.Connection):
+    """Include content-addressed originals even when a URL now points elsewhere."""
+    source = "SELECT sha256,ext,thumb_ready FROM media_map WHERE status='DONE'"
+    # Sets created before 1.6 have no version pins. Keep them restorable.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='history_images'").fetchone():
+        source += " UNION ALL SELECT sha256,ext,0 FROM history_images WHERE sha256!=''"
+    return conn.execute(
+        "SELECT sha256,ext,max(thumb_ready) FROM (" + source + ") GROUP BY sha256,ext ORDER BY sha256,ext"
+    ).fetchall()
+
+
 def _check_db(c):
     if c.execute("PRAGMA quick_check").fetchone()[0] != "ok" or c.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("数据库完整性检查未通过")
@@ -167,8 +178,7 @@ class Vault:
                 dst.execute("DELETE FROM sessions")
                 dst.commit()
                 counts = _check_db(dst)
-                items = dst.execute("""SELECT sha256,ext,max(thumb_ready) FROM media_map
-                    WHERE status='DONE' GROUP BY sha256,ext ORDER BY sha256""").fetchall()
+                items = _originals(dst)
             config = folder / "settings.json"
             atomic_write_text(config, self.app.settings_manager.get().model_dump_json())
             manifest = folder / "files.jsonl"
@@ -221,12 +231,7 @@ class Vault:
         with closing(_open_ro(folder / "archive.sqlite")) as c:
             if any(summary[k] != v for k, v in _check_db(c).items()):
                 raise ValueError("数据库与备份清单不一致")
-            expected = {
-                (r[0], r[1]): bool(r[2])
-                for r in c.execute(
-                    "SELECT sha256,ext,max(thumb_ready) FROM media_map WHERE status='DONE' GROUP BY sha256,ext"
-                )
-            }
+            expected = {(sha, ext): bool(thumb) for sha, ext, thumb in _originals(c)}
         settings = AppSettings.model_validate_json((folder / "settings.json").read_text(encoding="utf8"))
         files = []
         with (folder / "files.jsonl").open(encoding="utf8") as f:
@@ -333,7 +338,14 @@ class Vault:
                 c.execute("""SELECT count(*) FROM f.records_meta m LEFT JOIN records r ON m.record_id=r.id
                 WHERE r.id IS NULL""").fetchone()[0]
             )
-            rows = c.execute("SELECT id,sha256,ext,thumb_ready FROM media_map WHERE status='DONE'").fetchall()
+            rows = c.execute(
+                """SELECT id,sha256,ext,thumb_ready FROM media_map WHERE status='DONE'
+                   UNION ALL
+                   SELECT min(p.media_id),p.sha256,p.ext,0 FROM history_images p
+                   WHERE p.sha256!='' AND NOT EXISTS (
+                        SELECT 1 FROM media_map m WHERE m.sha256=p.sha256 AND m.ext=p.ext AND m.status='DONE'
+                   ) GROUP BY p.sha256,p.ext"""
+            ).fetchall()
         for i, (mid, sha, ext, thumb) in enumerate(rows):
             progress(i, len(rows), "核对磁盘原图与缩略图")
             try:

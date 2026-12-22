@@ -204,23 +204,26 @@ class OcrWorker:
             now = int(time.time() * 1000)
 
             def _commit(conn):
-                conn.execute(
-                    "UPDATE media_map SET ocr_status = 'DONE', ocr_text = ?, last_error = '', updated_at = ? WHERE id = ?",
-                    (ocr_text, now, media_id),
-                )
+                return conn.execute(
+                    """UPDATE media_map SET ocr_status='DONE', ocr_text=?, last_error='', updated_at=?
+                       WHERE id=? AND status='DONE' AND sha256=?""",
+                    (ocr_text, now, media_id, sha256_hex),
+                ).rowcount
 
-            await self.archive_db.write_async(_commit)
+            if not await self.archive_db.write_async(_commit):
+                return False  # A newer image was stored while recognition was running.
             await asyncio.to_thread(self.fts_db.refresh_ocr_links, self.archive_db, [media_id])
             return True
         except Exception as exc:
             err = str(exc)
             now = int(time.time() * 1000)
-            await self.archive_db.write_async(
+            failed = await self.archive_db.write_async(
                 lambda conn: conn.execute(
-                    "UPDATE media_map SET ocr_status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?",
-                    (err[:300], now, media_id),
-                )
+                    """UPDATE media_map SET ocr_status='FAILED', last_error=?, updated_at=?
+                       WHERE id=? AND status='DONE' AND sha256=?""",
+                    (err[:300], now, media_id, sha256_hex),
+                ).rowcount
             )
-            if self.on_alert:
+            if failed and self.on_alert:
                 self.on_alert("warn", "ocr", f"OCR 处理失败 (media #{media_id}): {err[:160]}")
             return False

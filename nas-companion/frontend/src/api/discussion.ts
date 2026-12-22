@@ -1,4 +1,5 @@
 import type { RecordItem } from './client';
+import type { OpenIntent } from './activity';
 import type { Page } from './library';
 
 export type DiscussionView = 'members' | 'replies' | 'references' | 'backlinks' | 'all';
@@ -6,6 +7,7 @@ export type DiscussionSort = 'default' | 'votes' | 'publish_desc' | 'capture_des
 export type DiscussionTarget = {
   platform: string;
   platformId: string;
+  intent?: OpenIntent;
   terms?: string[];
   view?: DiscussionView;
   article?: boolean;

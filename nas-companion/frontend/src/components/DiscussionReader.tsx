@@ -13,6 +13,9 @@ import {
   type OpenDiscussion,
 } from '../api/discussion';
 import { PositionTools } from './ReadingTools';
+import { ActivityTools } from './ActivityTools';
+import { ArchiveHistory, ArchiveStatus } from './ArchiveHistory';
+import { newOpening } from '../api/activity';
 import type { RecordItem } from '../api/client';
 import { copyTextToClipboard, formatTime, platformDisplayName, safeExternalHref, typeDisplayName } from '../utils/format';
 import { Notice, Pages } from './LibraryReader';
@@ -130,6 +133,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
   const { platform } = seed;
   const startId = discussionIdentity(platform, seed.platformId);
   const [current, setCurrent] = useState(() => place(startId, seed.view, !!seed.article));
+  const [intent, setIntent] = useState(seed.intent);
   const { selected, anchor, view, page, query, authorId, sort, floor, article } = current;
   const dialog = useRef<HTMLDialogElement>(null);
   const rows = useRef<HTMLDivElement>(null);
@@ -188,6 +192,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
 
   function showPanel(next: boolean) {
     if (next === article) return;
+    setIntent(next ? newOpening() : undefined);
     pending.current = {
       list: !article ? rows.current?.scrollTop || 0 : pending.current?.list || 0,
       article: article ? articlePane.current?.scrollTop || 0 : pending.current?.article || 0,
@@ -206,6 +211,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
   }
   function move(state: Place, keepList = false, keepArticle = false) {
     mark();
+    setIntent(state.article ? newOpening() : undefined);
     const old = stack.current[stack.current.length - 1];
     pending.current = { list: keepList ? old.list : 0, article: keepArticle ? old.article : 0 };
     setCurrent(state);
@@ -220,6 +226,7 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
       return;
     }
     pending.current = { list: last.list, article: last.article };
+    setIntent(undefined);
     setCurrent(last.state);
     setText(last.state.query);
     setFloorText(last.state.floor);
@@ -324,6 +331,8 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
         <h2>{head}</h2>
         {topic && (
           <div className="lib-actions">
+            <ActivityTools key={selected} record={{platform, platformId:selected}} topicId={topic.platformId}
+              intent={article && record ? intent : undefined} open={item => inspect(item.platformId)}/>
             <span>
               {topic.memberCount} {isQuestion ? '篇已收录回答' : forum ? '个已收录楼层' : bili ? '组评论' : '条已收录内容'}
             </span>
@@ -528,6 +537,8 @@ export function DiscussionReader({ seed, close }: { seed: DiscussionTarget; clos
                 </span>
               </div>
               <div className="lib-actions discussion-links">
+                <ArchiveHistory key={record.id} record={record} selectRef={inspect}/>
+                <ArchiveStatus record={record}/>
                 <button className="pill-btn" onClick={() => directory('replies')}>
                   {bili && record.recordType === 'comment' ? '查看楼中楼' : '查看回复'} {target.replyCount}
                 </button>

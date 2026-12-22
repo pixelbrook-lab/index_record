@@ -54,6 +54,37 @@ class SearchRequestParams:
     group_topics: bool = False
 
 
+def _current_ocr(conn, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Validate the returned pairs, not the whole OCR index.
+
+    SQLite and the derived FTS file commit independently. In particular a
+    relay may replace the pixels after the FTS lookup but before fusion.
+    """
+    pairs = [(hit["record_id"], image["media_id"]) for hit in hits for image in hit["matched_images"]]
+    latest = {}
+    for start in range(0, len(pairs), 400):
+        batch = pairs[start:start + 400]
+        values = ",".join("(?,?)" for _ in batch)
+        for rid, mid, text in conn.execute(
+            f"""WITH requested(rid,mid) AS (VALUES {values})
+                SELECT r.rid,r.mid,m.ocr_text FROM requested r
+                JOIN record_media rm ON rm.record_id=r.rid AND rm.media_id=r.mid
+                JOIN media_map m ON m.id=r.mid
+                WHERE m.status='DONE' AND m.ocr_status='DONE' AND m.sha256!=''""",
+            [x for pair in batch for x in pair],
+        ):
+            latest[rid, mid] = text.strip()
+    current = []
+    for hit in hits:
+        images = [
+            image for image in hit["matched_images"]
+            if latest.get((hit["record_id"], image["media_id"])) == image["ocr_text"]
+        ]
+        if images:
+            current.append({**hit, "matched_images": images})
+    return current
+
+
 def fuse_rrf(
     *,
     text_exact_ids: list[int],
@@ -338,6 +369,7 @@ class HybridSearchService:
                                     FROM record_media rm
                                     JOIN media_map m ON m.id = rm.media_id
                                     WHERE rm.record_id IN ({ph}) AND m.vision_status = 'DONE'
+                                      AND m.status='DONE' AND m.sha256!=''
                                     """,
                                     batch,
                                 ).fetchall():
@@ -406,6 +438,7 @@ class HybridSearchService:
                                     FROM media_map m
                                     JOIN record_media rm ON rm.media_id = m.id
                                     WHERE m.id IN ({','.join('?' for _ in mids)})
+                                      AND m.vision_status='DONE' AND m.status='DONE' AND m.sha256!=''
                                     """,
                                     mids,
                                 ).fetchall()
@@ -431,6 +464,9 @@ class HybridSearchService:
                     semantic_error = f"以文搜图暂不可用：{exc}"
 
         await asyncio.gather(_run_text_semantic(), _run_image_visual())
+
+        if ocr_exact_hits:
+            ocr_exact_hits = await asyncio.to_thread(self.archive_db.read, lambda c: _current_ocr(c, ocr_exact_hits))
 
         fused_all = fuse_rrf(
             text_exact_ids=text_exact_ids,

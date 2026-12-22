@@ -101,6 +101,9 @@ def test_recognize_once_then_rebuild_with_latest_owners(archive_and_fts, tmp_pat
     fixture = safe_media_path(tmp_paths.media_orig_dir, digest, "jpg")
     fixture.parent.mkdir(parents=True, exist_ok=True)
     fixture.write_bytes(b"fixture for injected OCR")
+    archive.write(lambda c: c.execute(
+        "UPDATE media_map SET status='DONE',sha256=?,ext='jpg' WHERE id=?", (digest, mid)
+    ).rowcount)
     worker = OcrWorker(tmp_paths, archive, fts, ocr_runner=lambda _: WORD)
     assert asyncio.run(worker.process_media_item(dict(id=mid, sha256=digest, ext="jpg", url=IMAGE)))
     assert len(hits(fts)) == 1

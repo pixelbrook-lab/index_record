@@ -5,6 +5,7 @@ import type {DiscussionNode, OpenDiscussion} from '../api/discussion';
 import type {RecordItem} from '../api/client';
 import {formatTime, platformDisplayName} from '../utils/format';
 import {Notice, Pages} from './LibraryReader';
+import {FocusShelf} from './ActivityTools';
 
 type Guard = {archiveId: string; archiveGeneration: number};
 type Position = {
@@ -90,19 +91,21 @@ export function PositionTools({platform, topicId, target, reading, since, jump, 
         <History size={14}/> 继续阅读{anchor.floor!=null?' · #'+anchor.floor:''}
       </button>}
     {!!anchor?.seenThrough && <button className={'pill-btn'+(since?' active':'')} aria-pressed={!!since}
+      title="仅按上次位置的收录时间筛选，包括之前读过又重新收录的内容"
       onClick={()=>filter(since?undefined:anchor.seenThrough)}>{since?'显示全部':'只看新增收录'}</button>}
     {failed?<button className="lib-inline" onClick={()=>commit(n=>n+1)}>进度未保存，重试</button>:
       reading && saved?.platformId===key && <span className="lib-meta" role="status">阅读位置已保存</span>}
   </div>
 }
 
-export function ReadingShelf({open,onRecord}: {open:OpenDiscussion;onRecord:(id:number)=>void}) {
+export function ReadingShelf({open,onRecord,jump}: {open:OpenDiscussion;onRecord:(id:number)=>void;jump:(id:number)=>void}) {
   const [scope,select]=useState('recent');
   const [rev,reload]=useState(0);
   const [page,pageTo]=useState(0);
   const recent=scope==='recent';
+  const focus=scope==='followed' || scope==='repeated';
   const history=useRead<{items:Position[]}>(recent?'/progress/recent?limit=60':null,rev);
-  const saved=useRead<{items:Saved[];size:number;total:number}>(!recent?'/collection/list?scope='+scope+'&page='+page:null,rev);
+  const saved=useRead<{items:Saved[];size:number;total:number}>(!recent&&!focus?'/collection/list?scope='+scope+'&page='+page:null,rev);
   useEffect(()=>{
     function update(){reload(n=>n+1)}
     window.addEventListener('focus',update);
@@ -112,14 +115,19 @@ export function ReadingShelf({open,onRecord}: {open:OpenDiscussion;onRecord:(id:
   const result=recent?history:saved;
   return <section className="lib-stack">
     <div className="lib-actions">
-      {[['recent','继续阅读'],['later','稍后读'],['starred','星标'],['tagged','有标签']].map(([k,name])=>
+      {[['recent','继续阅读'],['followed','特别关注'],['repeated','反复看过'],['later','稍后读'],['starred','星标'],['tagged','有标签']].map(([k,name])=>
         <button key={k} className={'pill-btn'+(scope===k?' active':'')} aria-pressed={scope===k}
           onClick={()=>{select(k);pageTo(0)}}>{name}</button>)}
-      <button className="btn-icon" aria-label="刷新阅读记录" onClick={()=>reload(n=>n+1)}><RefreshCw size={15}/></button>
+      <button className="btn-icon" aria-label="刷新阅读记录" onClick={()=>focus
+        ? window.dispatchEvent(new Event('reading-activity-updated')) : reload(n=>n+1)}><RefreshCw size={15}/></button>
     </div>
-    {!result.data && <Notice error={result.error}/>}
+    {focus && <FocusShelf key={scope} view={scope} open={item =>
+      ['stage1st','nga','zhihu','bilibili','twitter','tieba'].includes(item.platform)
+        ? open({platform:item.platform,platformId:item.platformId,article:true})
+        : jump(item.id)}/>}
+    {!focus && !result.data && <Notice error={result.error}/>}
     {result.data?.items.length===0 && <Notice empty>{recent?'打开一条讨论中的回答或楼层后，可在这里接着读。':'这里暂时没有内容。'}</Notice>}
-    <div className="lib-rows">
+    {!focus && <div className="lib-rows">
       {recent && history.data?.items.map(p=>
        <button className="lib-row" key={p.platform+':'+p.topicId} style={{textAlign:'left'}} disabled={!p.stored}
          onClick={()=>open({platform:p.platform,platformId:p.platformId,article:true})}>
@@ -132,7 +140,7 @@ export function ReadingShelf({open,onRecord}: {open:OpenDiscussion;onRecord:(id:
         <strong>{item.title||item.excerpt||'无标题内容'}</strong>
         {!!item.tags.length && <div className="lib-meta">{item.tags.join(' · ')}</div>}
        </button>)}
-    </div>
+    </div>}
     {!recent && saved.data && <Pages page={page} size={saved.data.size} total={saved.data.total} change={pageTo}/>}
   </section>
 }

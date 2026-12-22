@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { RecordItem } from './client';
+import type { ArchiveScope, OpenIntent } from './activity';
 
 export async function lib<T>(path:string,init:RequestInit={}):Promise<T>{
   const resp=await fetch('/api/v1/library'+path, {credentials:'same-origin',...init});
@@ -12,17 +13,20 @@ export function send<T>(path:string,body:unknown){
   return lib<T>(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 }
 
-export function useRead<T>(path:string|null,nonce=0){
-  const [result,set]=useState<{key:string,data?:T,error?:string}>({key:''});
-  const key=path+'@'+nonce;
+export function useRead<T>(path:string|null,nonce=0,guard?:ArchiveScope,keepOnRefresh=false){
+  const [result,set]=useState<{key:string,scope?:string,data?:T,error?:string}>({key:''});
+  const archive=guard?.archiveId, generation=guard?.archiveGeneration;
+  const scope=JSON.stringify([path,archive,generation]);
+  const key=scope+'@'+nonce;
   useEffect(()=>{
     if(!path)return;
     const ctrl=new AbortController();
-    lib<T>(path,{signal:ctrl.signal}).then(data=>{if(!ctrl.signal.aborted)set({key,data})})
+    const headers=archive ? {'X-Archive-Id':archive,'X-Archive-Min-Generation':String(generation)} : undefined;
+    lib<T>(path,{signal:ctrl.signal,headers}).then(data=>{if(!ctrl.signal.aborted)set({key,scope,data})})
       .catch(error=>{if(!ctrl.signal.aborted)set({key,error:error.message})});
     return ()=>ctrl.abort();
-  },[path,key]);
-  return result.key===key?result:{key};
+  },[path,key,scope,archive,generation]);
+  return result.key===key?result:{key,data:keepOnRefresh&&result.scope===scope?result.data:undefined};
 }
 
 export type Page<T>={items:T[];total:number;size:number};
@@ -32,7 +36,7 @@ export type Source={recordId:number;title:string;author:string;platform:string;t
 export type Picture={sha:string;mediaId:number;width:number;height:number;kind:'exact'|'near'|'visual';score:number;sources:Source[]};
 export type ThreadRow=RecordItem & {parentRecordId:number|null;depth:number};
 export type Thread=Page<ThreadRow> & {root:ThreadRow;partial:boolean;target:number;targetIndex:number;ancestors:ThreadRow[];page:number};
-export type Reader={type:'thread'|'versions'|'export'|'article';id:number;terms?:string[]};
+export type Reader={type:'thread'|'versions'|'export'|'article';id:number;terms?:string[];intent?:OpenIntent};
 export type Tab='calendar'|'versions'|'pictures'|'reading'|'folders'|'links'|'stats'|'storage'|'media'|'backup';
 export type Action='backup'|'inspect'|'verify'|'recover'|'fingerprints';
 export type Job={action:Action;state:'running'|'done'|'failed'|'cancelled';phase:string;done:number;total:number;start:number;

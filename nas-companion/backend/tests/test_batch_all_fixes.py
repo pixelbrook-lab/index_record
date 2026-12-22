@@ -357,6 +357,13 @@ async def test_p1_1_no_per_item_flush_and_shadow_preserves_concurrent_edit(tmp_p
         dest = paths.media_orig_dir / sha[:2] / sha[2:4] / f"{sha}.png"
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(png)
+        def seed_media(conn):
+            conn.execute(
+                """INSERT INTO media_map(id,url,url_hash,sha256,ext,status,created_at,updated_at)
+                   VALUES (77,'https://example.org/test.png','fixture',?,'png','DONE',1,1)""", (sha,),
+            )
+            conn.execute("INSERT INTO record_media(record_id,media_id) VALUES(1,77)")
+        adb.write(seed_media)
         ok = await vw.process_vision_item({"id": 77, "sha256": sha, "ext": "png", "thumb_ready": 0}, settings)
         assert ok is True
         assert seen_flush == [False]

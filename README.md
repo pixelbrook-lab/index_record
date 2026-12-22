@@ -3,7 +3,7 @@
   <h1>小茵记录 · Index Record</h1>
   <p>
     <a href="https://github.com/pixelbrook-lab/index_record/releases/latest"><img alt="Android 版本" src="https://img.shields.io/github/v/release/pixelbrook-lab/index_record?label=Android"></a>
-    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.5.0"><img alt="NAS 1.5.0" src="https://img.shields.io/badge/NAS-1.5.0-2496ED"></a>
+    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.6.0"><img alt="NAS 1.6.0" src="https://img.shields.io/badge/NAS-1.6.0-2496ED"></a>
     <a href="https://github.com/pixelbrook-lab/index_record/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/pixelbrook-lab/index_record/total"></a>
     <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/github/license/pixelbrook-lab/index_record"></a>
     <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
@@ -15,7 +15,17 @@
 
 本分支基于 [zimya/index_record](https://github.com/zimya/index_record)，增加了小红书和 Stage1st 适配、知乎回答分享、息屏索引和 HyperOS 离线队列补传。另附一套可选的 [NAS 服务](nas-companion/README.md)，用 Docker Compose 部署，提供原图归档、远程检索和 Web 阅览室。手机端可以独立使用。
 
-**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.5.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.5.0) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
+**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.6.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.6.0) · [接入 MCP](nas-companion/mcp/README.md) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
+
+## 0.16.0 · 关注主题与图文版本
+
+在详情页点「关注主题」，从「阅读 → 特别关注 → 只看新增」查看新回复和后来补录的旧内容。只打开某一层时，跳过的楼层仍可继续查看。手机和阅览室通过同一份 NAS 资料库同步关注和访问记录。
+
+「反复看过」列出近 30 天至少打开 3 次、分布在至少 2 天的讨论。同一主题相隔不足 30 分钟的连续打开合并统计。小茵详情页、离线阅读、阅览室的主动打开以及支持的 S1 阅读页可以提供访问事件。后台抓取、预加载、同步和 MCP 查询不增加打开次数。可以手动关注，或选择「不再推荐」。
+
+S1、NGA 和贴吧按内容编号合并。某一页少返回一层，原记录仍保留。平台明确提示内容不可见时，已收录的可读版本和引用可以继续查看。配对 NAS 1.6.0 后，在「历史 → 归档版本」查看旧正文和可验证的配图。没有保存过的图片无法补回，单次缺席也无法证明原站删帖。
+
+NAS 另提供[只读 MCP 服务](nas-companion/mcp/README.md)，支持分段取原文、查 OCR、沿引用读讨论、比较历史、看关注动态、归并 GitHub 项目和按日期统计。凭证与手机同步分开管理，默认不返回原图。
 
 ## 安装 Android 模块
 
@@ -31,7 +41,7 @@
 
 ## 阅读与收藏
 
-0.15.0 在首页顶栏增加了书签入口。打开「阅读」可查看最近读过的讨论、离线保存的内容和收藏列表。
+首页顶栏的书签按钮打开「阅读」。这里可以查看最近读过的讨论、关注、复访、离线副本和收藏。
 
 - 在讨论详情点「继续阅读」回到上次打开的回答或楼层。「新增收录」按采集时间筛选。小茵自动采集到的楼层不会直接算作已读。
 - 详情页可标星、加标签或加入稍后读。配对 NAS 1.5.0 并启用详情回源后，可在网页「资料库 → 阅读与收藏」查看同一份进度和收藏。手机后台上传遵守自动同步、Wi-Fi 和充电设置。离线时先存在本机，切换资料库不会转交旧库的待办。

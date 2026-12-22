@@ -23,6 +23,7 @@ import {
 import { LibraryDesk,SaveFolder } from './components/LibraryDesk';
 import { LibraryReader,Pages } from './components/LibraryReader';
 import type { Reader,Tab } from './api/library';
+import { newOpening, type OpenIntent } from './api/activity';
 import './styles/library.css';
 import { DiscussionReader } from './components/DiscussionReader';
 import { currentDiscussion, type DiscussionTarget } from './api/discussion';
@@ -116,18 +117,24 @@ export const App: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [activeView, setActiveView] = useState<NavView>('stream');
-  const [reader,read] = useState<Reader|null>(null);
+  const [reader, setReader] = useState<Reader|null>(null);
+  function read(target: Reader | null) {
+    setReader(target?.type === 'thread' ? { ...target, intent: newOpening() } : target);
+  }
   const [libraryTab,setLibraryTab] = useState<Tab>('calendar');
   const [pictureSeed,seed] = useState<number>();
   const [grouped,setGrouped] = useState<'thread'|'topic'|'single'>('thread');
-  const [discussion, showDiscussion] = useState<DiscussionTarget | null>(currentDiscussion);
+  const [discussion, setDiscussion] = useState<DiscussionTarget | null>(currentDiscussion);
+  function showDiscussion(target: DiscussionTarget) {
+    setDiscussion(target.article ? { ...target, intent: newOpening() } : target);
+  }
   useEffect(()=>{
-    const follow = () => showDiscussion(currentDiscussion());
+    const follow = () => setDiscussion(currentDiscussion());
     window.addEventListener('hashchange', follow);
     return () => window.removeEventListener('hashchange', follow);
   },[]);
   function closeDiscussion(){
-    showDiscussion(null);
+    setDiscussion(null);
     if(currentDiscussion()) history.replaceState(history.state,'',location.pathname+location.search);
   }
   const [resultPage,setResultPage] = useState(0);
@@ -176,6 +183,11 @@ export const App: React.FC = () => {
 
   // Detail & Lightbox
   const [selectedRecordId, setSelectedRecordId] = useState<number | null>(null);
+  const [opened, setOpened] = useState<{id: number; intent: OpenIntent}>();
+  const openRecord = useCallback((id: number) => {
+    setOpened({ id, intent: newOpening() });
+    setSelectedRecordId(id);
+  }, []);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
   const [lightboxSlides, setLightboxSlides] = useState<LightboxSlide[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState(0);
@@ -279,6 +291,7 @@ export const App: React.FC = () => {
             res.items.length > 0 &&
             (selectedRecordIdRef.current === null || !res.items.some((x) => x.id === selectedRecordIdRef.current))
           ) {
+            setOpened(undefined);
             setSelectedRecordId(res.items[0].id);
           }
         }
@@ -398,6 +411,7 @@ export const App: React.FC = () => {
         streamListRef.current.scrollTop = 0;
       }
       if (results.length > 0) {
+        setOpened(undefined);
         setSelectedRecordId(results[0].record.id);
       }
       setA11yAnnouncement(`检索「${q.query.trim()}」完成，找到 ${results.length} 条结果`);
@@ -452,7 +466,7 @@ export const App: React.FC = () => {
       setOnlyWithImages(false);
       setFocusReading(false);
       setActiveView('stream');
-      setSelectedRecordId(rid);
+      openRecord(rid);
       setMobileShowDetail(true);
     },
     [
@@ -467,6 +481,7 @@ export const App: React.FC = () => {
       streamEndDate,
       onlyWithImages,
       clearSearch,
+      openRecord,
     ]
   );
 
@@ -573,7 +588,7 @@ export const App: React.FC = () => {
         const nextId = visibleRecordIds[nextIdx];
         if (nextId !== undefined) {
           preservedJumpRecordIdRef.current = null;
-          setSelectedRecordId(nextId);
+          if (nextId !== selectedRecordId) openRecord(nextId);
           const cardEl = streamListRef.current?.querySelector(`[data-record-id="${nextId}"]`);
           cardEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
@@ -598,6 +613,7 @@ export const App: React.FC = () => {
     lightboxOpen,
     visibleRecordIds,
     selectedRecordId,
+    openRecord,
     records,
     searchHits,
     handleQuickToggleStar,
@@ -605,6 +621,7 @@ export const App: React.FC = () => {
 
   const handleLogout = async () => {
     await api.logout();
+    setOpened(undefined);
     setSelectedRecordId(null);
     setRecords([]);
     setSearchHits(null);
@@ -1249,7 +1266,7 @@ export const App: React.FC = () => {
                         selected={selectedRecordId === hit.record.id}
                         onSelect={() => {
                           preservedJumpRecordIdRef.current = null;
-                          setSelectedRecordId(hit.record.id);
+                          openRecord(hit.record.id);
                           setMobileShowDetail(true);
                         }}
                         onToggleStar={handleQuickToggleStar}
@@ -1288,7 +1305,7 @@ export const App: React.FC = () => {
                         selected={selectedRecordId === rec.id}
                         onSelect={() => {
                           preservedJumpRecordIdRef.current = null;
-                          setSelectedRecordId(rec.id);
+                          openRecord(rec.id);
                           setMobileShowDetail(true);
                         }}
                         onToggleStar={handleQuickToggleStar}
@@ -1336,6 +1353,7 @@ export const App: React.FC = () => {
             onRead={read}
             onSimilar={id=>showTab('pictures',id)}
             recordId={selectedRecordId}
+            intent={opened?.id === selectedRecordId ? opened?.intent : undefined}
             highlightTerms={searchHits !== null ? searchHighlightTerms : undefined}
             focusReading={focusReading}
             onToggleFocusReading={() => setFocusReading((v) => !v)}
@@ -1343,7 +1361,7 @@ export const App: React.FC = () => {
             onMobileBack={() => setMobileShowDetail(false)}
             onSelectRecordId={(id) => {
               preservedJumpRecordIdRef.current = null;
-              setSelectedRecordId(id);
+              openRecord(id);
               setMobileShowDetail(true);
             }}
             onFilterByAuthor={handleFilterByAuthor}
@@ -1383,7 +1401,7 @@ export const App: React.FC = () => {
       )}
 
       {['time','shelf','manage'].includes(activeView)&&
-        <LibraryDesk open={showDiscussion} tab={libraryTab} change={showTab} platforms={summary?.platforms.map(p=>p.platform)||[]}
+        <LibraryDesk open={showDiscussion} jump={jumpToRecord} tab={libraryTab} change={showTab} platforms={summary?.platforms.map(p=>p.platform)||[]}
           similar={pictureSeed} onSimilar={id=>showTab('pictures',id)} read={read}
           search={query=>executeSearch(query)} menu={()=>setMobileMenuOpen(true)}/>}
       {reader&&<LibraryReader r={reader} close={()=>read(null)} open={jumpToRecord} onDiscussion={showDiscussion}/>}

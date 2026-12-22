@@ -143,10 +143,11 @@ function Pictures({id,onRecord,onSimilar}:{id?:number;onRecord:(id:number)=>void
 
 interface Props{
   open:OpenDiscussion;
+  jump:(id:number)=>void;
   tab:Tab;change:(t:Tab)=>void;platforms:string[];similar? :number;
   onSimilar:(id:number)=>void;read:(r:Reader)=>void;search:(q:ActiveSearchQuery)=>void;menu:()=>void;
 }
-export function LibraryDesk({open,tab,change,platforms,similar,onSimilar,read,search,menu}:Props){
+export function LibraryDesk({open,jump,tab,change,platforms,similar,onSimilar,read,search,menu}:Props){
   const section=groups.findIndex(g=>g.some(([k])=>k===tab));
   const [query,input]=useState(''),[q,commit]=useState(''),[platform,filter]=useState(''),[changed,select]=useState(false);
   const [pulse,refresh]=useState(0);
@@ -168,7 +169,7 @@ export function LibraryDesk({open,tab,change,platforms,similar,onSimilar,read,se
         <Icon size={15}/>{name}</button>)}</nav>
     </header>
     <div className="lib-scroll" key={tab}><div className="lib-wrap">
-      <div className="lib-intro"><span>{tip[tab]}</span><span className="lib-edition">小茵阅览室　/　1.2</span></div>
+      <div className="lib-intro"><span>{tip[tab]}</span><span className="lib-edition">小茵阅览室</span></div>
       {showForm&&<form className="lib-actions lib-controls" onSubmit={e=>{e.preventDefault();commit(query.trim())}}>
         <input type="search" className="lib-input" placeholder={tab==='links'?'搜索链接、站点或标题':'搜索以往版本里出现过的文字'} maxLength={200}
           value={query} onChange={e=>{input(e.target.value);if(!e.target.value)commit('')}}/>
@@ -184,7 +185,7 @@ export function LibraryDesk({open,tab,change,platforms,similar,onSimilar,read,se
         {tab==='versions'&&<VersionList key={q+platform+changed} q={q} changed={changed} platform={platform} onOpen={read}/>}
         {tab==='stats'&&<CollectionStats onRecord={record}/>}
         {tab==='pictures'&&<Pictures id={similar} onSimilar={onSimilar} onRecord={record}/>}
-        {tab==='reading'&&<ReadingShelf open={open} onRecord={record}/>}
+        {tab==='reading'&&<ReadingShelf open={open} onRecord={record} jump={jump}/>}
         {tab==='folders'&&<Folders search={search}/>}
         {tab==='links'&&<ResourceLinks key={q+platform} q={q} platform={platform} onRecord={record}/>}
         {tab==='storage'&&<StorageBoard onSimilar={onSimilar} onRecord={record}/>}

@@ -45,6 +45,11 @@ async def test_four_way_hybrid_search_and_shadow_index_model_switch(tmp_paths, a
     # Add OCR text for record 1's image
     media_id = db.read(lambda conn: int(conn.execute("SELECT id FROM media_map LIMIT 1").fetchone()[0]))
     rec1_id = res["touched_records"][0]["id"]
+    # Match the archive state committed by the OCR / vision workers.
+    db.write(lambda c: c.execute(
+        """UPDATE media_map SET status='DONE',sha256=?,ocr_status='DONE',vision_status='DONE',
+           ocr_text=? WHERE id=?""", ("a" * 64, "图片水印文字：SQLite WAL 模式防锁死", media_id),
+    ).rowcount)
     fts.upsert_ocr(media_id, [rec1_id], "https://pic.zhimg.com/cat_sunset.jpg", "图片水印文字：SQLite WAL 模式防锁死")
 
     # Build initial 16-dim text vectors & vision vectors

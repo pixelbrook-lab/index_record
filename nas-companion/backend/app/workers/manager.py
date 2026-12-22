@@ -126,7 +126,10 @@ class WorkerManager:
         self._next_backup_retry_ts: float = 0.0
         self._started_at = int(time.time() * 1000)
 
-        self.media_worker = media_worker or MediaWorker(paths, archive_db, on_alert=self.add_alert)
+        self.media_worker = media_worker or MediaWorker(
+            paths, archive_db, on_alert=self.add_alert,
+            on_bytes_changed=lambda mids: fts_db.refresh_ocr_links(archive_db, mids),
+        )
         self.ocr_worker = ocr_worker or OcrWorker(paths, archive_db, fts_db, on_alert=self.add_alert)
         self.vector_worker = VectorWorker(paths, archive_db, fts_db, vector_store, embedder, on_alert=self.add_alert)
 

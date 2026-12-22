@@ -181,7 +181,10 @@ def test_segmented_search_respects_scope_ocr_and_vector_filters(tmp_path):
             ],
         )
         db = container.archive_db
-        db.write(lambda sql: sql.execute("UPDATE media_map SET vision_status='DONE'"))
+        db.write(lambda sql: sql.execute(
+            """UPDATE media_map SET status='DONE',sha256=?,vision_status='DONE',ocr_status='DONE',ocr_text=?""",
+            ("a" * 64, term),
+        ).rowcount)
         media = db.read(lambda sql: sql.execute("SELECT id FROM media_map").fetchone()[0])
         ids = db.read(lambda sql: [r[0] for r in sql.execute("SELECT record_id FROM record_media")])
         container.fts_db.upsert_ocr(media, ids, image, term)

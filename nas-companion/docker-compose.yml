@@ -18,6 +18,8 @@ services:
     environment:
       TZ: "${TZ:-Asia/Shanghai}"
       INDEX_RECORD_DATA_DIR: "/data"
+      INDEX_RECORD_MCP_HOSTS: "${INDEX_RECORD_MCP_HOSTS:-127.0.0.1,localhost,[::1],index-record-nas}"
+      INDEX_RECORD_READER_ORIGIN: "${INDEX_RECORD_READER_ORIGIN:-}"
       FASTEMBED_CACHE_PATH: "/data/models"
       HF_HOME: "/data/models"
       HF_ENDPOINT: "${HF_ENDPOINT:-}"

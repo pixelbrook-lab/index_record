@@ -71,6 +71,7 @@ class VectorWorker:
         self.vector_store = vector_store
         self.embedder = embedder
         self.on_alert = on_alert
+        self._vision_commit = asyncio.Lock()
 
     def _emit_alert(self, level: str, message: str) -> None:
         if self.on_alert:
@@ -289,29 +290,40 @@ class VectorWorker:
                 raise RuntimeError("视觉模型未返回向量")
             dim = len(vec)
             fp = settings.vision.fingerprint(effective_dim=dim)
-            active_vis = self.vector_store.active_info()["vision"]
-            if active_vis["fingerprint"] and active_vis["fingerprint"] != fp:
-                # Switch cleanly to a fresh fingerprint-isolated space instead of corrupting old dimensions
-                self.vector_store.ensure_active_space("vision", fp, dim)
-            await asyncio.to_thread(self.vector_store.add_vision_vectors, fp, dim, [mid], [vec], flush=False)
-            now = int(time.time() * 1000)
-            await self.archive_db.write_async(
-                lambda conn: conn.execute(
-                    "UPDATE media_map SET vision_status = 'DONE', updated_at = ? WHERE id = ?",
-                    (now, mid),
+            # Serialize only publication, not inference. A replacement between
+            # the two checks leaves its queued state intact and the stale vector
+            # invisible to search until the new worker replaces the same key.
+            async with self._vision_commit:
+                still_current = self.archive_db.read(
+                    lambda conn: conn.execute(
+                        "SELECT 1 FROM media_map WHERE id=? AND status='DONE' AND sha256=?",
+                        (mid, sha256_hex),
+                    ).fetchone()
                 )
-            )
-            return True
+                if not still_current:
+                    return False
+                await asyncio.to_thread(self.vector_store.add_vision_vectors, fp, dim, [mid], [vec], flush=False)
+                now = int(time.time() * 1000)
+                updated = await self.archive_db.write_async(
+                    lambda conn: conn.execute(
+                        """UPDATE media_map SET vision_status='DONE', updated_at=?
+                           WHERE id=? AND status='DONE' AND sha256=?""",
+                        (now, mid, sha256_hex),
+                    ).rowcount
+                )
+                return bool(updated)
         except Exception as exc:
             err = str(exc)
             now = int(time.time() * 1000)
-            await self.archive_db.write_async(
+            failed = await self.archive_db.write_async(
                 lambda conn: conn.execute(
-                    "UPDATE media_map SET vision_status = 'FAILED', last_error = ?, updated_at = ? WHERE id = ?",
-                    (err[:300], now, mid),
-                )
+                    """UPDATE media_map SET vision_status='FAILED', last_error=?, updated_at=?
+                       WHERE id=? AND status='DONE' AND sha256=?""",
+                    (err[:300], now, mid, sha256_hex),
+                ).rowcount
             )
-            self._emit_alert("warn", f"视觉向量化失败 (media #{mid}): {err[:160]}")
+            if failed:
+                self._emit_alert("warn", f"视觉向量化失败 (media #{mid}): {err[:160]}")
             return False
 
     async def rebuild_text_shadow(self, settings: AppSettings) -> dict[str, Any]:

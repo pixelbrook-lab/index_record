@@ -6,6 +6,7 @@ import io
 import logging
 import math
 import re
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
@@ -331,6 +332,7 @@ class MediaWorker:
         archive_db: ArchiveDB,
         *,
         on_alert: Callable[[str, str, str], None] | None = None,
+        on_bytes_changed: Callable[[list[int]], None] | None = None,
         resolver: Callable[[str, int], list[str]] | None = None,
         http_transport: httpx.AsyncBaseTransport | None = None,
     ):
@@ -338,6 +340,7 @@ class MediaWorker:
         self.archive_db = archive_db
         self.breaker = DomainCircuitBreaker(threshold=5, cooldown_seconds=1800)
         self.on_alert = on_alert
+        self.on_bytes_changed = on_bytes_changed
         self.resolver = resolver
         self.http_transport = http_transport
 
@@ -750,18 +753,21 @@ class MediaWorker:
         url_hash = hashlib.sha256(clean_url.encode("utf-8")).hexdigest()
         is_smiley = is_s1_emoticon_url(clean_url)
 
-        def _commit(conn) -> tuple[int, bool]:
+        def _commit(conn) -> tuple[int, bool, list[int]]:
             guard_write(conn, expected)
             placeholders = ",".join("?" for _ in candidates)
             rows = conn.execute(
-                f"SELECT id, url, status, ocr_status, vision_status FROM media_map WHERE url IN ({placeholders})",
+                f"SELECT id, url, sha256, status, ocr_status, vision_status FROM media_map WHERE url IN ({placeholders})",
                 tuple(candidates),
             ).fetchall()
             if rows:
                 revived = False
+                replacements = []
                 primary_id = int(rows[0]["id"])
                 for r in rows:
                     rid = int(r["id"])
+                    if r["sha256"] and r["sha256"] != sha256_hex:
+                        replacements.append(rid)
                     prev_status = str(r["status"] or "")
                     if prev_status != "DONE":
                         revived = True
@@ -794,7 +800,7 @@ class MediaWorker:
                         """,
                         (sha256_hex, ext, mime, len(stored_orig), width, height, next_ocr, next_vis, now, rid),
                     )
-                return primary_id, revived
+                return primary_id, revived, replacements
 
             # Pre-record relayed asset: store as DONE so upcoming record sync hits local archive immediately,
             # while keeping OCR/vision SKIPPED until archive_db links it to an actual saved record (prevents
@@ -808,9 +814,16 @@ class MediaWorker:
                 """,
                 (clean_url, url_hash, sha256_hex, ext, mime, len(stored_orig), width, height, now, now),
             )
-            return int(cur.lastrowid), False
+            return int(cur.lastrowid), False, []
 
-        saved_id, revived = await self.archive_db.write_async(_commit)
+        saved_id, revived, changed = await self.archive_db.write_async(_commit)
+        if changed and self.on_bytes_changed:
+            try:
+                await asyncio.to_thread(self.on_bytes_changed, changed)
+            except sqlite3.Error:
+                # The authoritative replacement has committed. Queries still
+                # validate each hit, and startup repairs the derived index.
+                logger.warning("Deferred OCR cleanup for %d replaced images", len(changed))
         return {
             "status": "DONE",
             "media_id": saved_id,

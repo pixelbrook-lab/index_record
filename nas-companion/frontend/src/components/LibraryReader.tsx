@@ -3,6 +3,9 @@ import { supportsDirectory, type OpenDiscussion } from '../api/discussion';
 import { ArrowLeft, ArrowRight, BookOpen, Download, X } from 'lucide-react';
 import {type Reader,type Version,type Article,type Page,type Thread,type ThreadRow,useRead} from '../api/library';
 import {formatTime,platformDisplayName} from '../utils/format';
+import {ActivityTools} from './ActivityTools';
+import {ArchiveHistory,ArchiveStatus} from './ArchiveHistory';
+import {newOpening} from '../api/activity';
 
 export function Pages({page,total,size,change}:{page:number;total:number;size:number;change:(p:number)=>void}){
   if(total<=size)return null;
@@ -53,6 +56,7 @@ function Historical({r,open}:{r:Reader;open:(id:number)=>void}){
 function ThreadView({r,open,go,onDiscussion}:{onDiscussion:OpenDiscussion;r:Reader;open:(id:number)=>void;go:(r:Reader)=>void}){
   const [page,set]=useState<number|null>(null);
   const [target,setTarget]=useState(r.id);
+  const [intent,setIntent]=useState(r.intent);
   const focus=useRef<HTMLDivElement>(null);
   const [jump,setJump]=useState('');
   const {data,error}=useRead<Thread>(`/thread/${target}${page===null?'':'?page='+page}`);
@@ -61,7 +65,8 @@ function ThreadView({r,open,go,onDiscussion}:{onDiscussion:OpenDiscussion;r:Read
   },[data]);
   if(!data)return <Notice error={error}/>;
   const resolvedTarget = data.target;
-  function locate(id:number){setTarget(id);set(null)}
+  const selected = data.root.id===resolvedTarget ? data.root : data.items.find(i=>i.id===resolvedTarget);
+  function locate(id:number){setIntent(newOpening());setTarget(id);set(null)}
   function row(item:ThreadRow,index:number){
     return <div className={'lib-comment'+(item.id===resolvedTarget?' hit':'')} ref={item.id===resolvedTarget?focus:undefined} key={item.id} data-record={item.id}>
       <div className="lib-row-head">
@@ -86,6 +91,12 @@ function ThreadView({r,open,go,onDiscussion}:{onDiscussion:OpenDiscussion;r:Read
           ? onDiscussion({platform:data.root.platform,platformId:data.root.platformId,article:true,terms:r.terms})
           : open(data.root.id)}><BookOpen size={14}/>打开{data.partial?'上级':'主帖'}</button></div>
     <h2 className="lib-heading">{data.root.title||data.root.plainSnippet||data.root.authorName||'归档讨论'}</h2>
+    {selected && <div className="lib-actions lib-detail-actions" key={selected.id}>
+      <ActivityTools record={selected} intent={intent} open={item=>supportsDirectory(selected)
+        ? onDiscussion({platform:item.platform,platformId:item.platformId,article:true}) : open(item.id)}/>
+      <ArchiveHistory record={selected} selectRef={platformId=>onDiscussion({platform:selected.platform,platformId,article:true})}/>
+      <ArchiveStatus record={selected}/>
+    </div>}
     {data.partial&&<Notice>主帖未完整收录，下面展示可追溯的讨论分支。</Notice>}
     {data.root.plainText&&<details><summary>展开起始正文</summary><p className="lib-text">{data.root.plainText}</p></details>}
     {data.ancestors.length>0&&<details open className="lib-ancestors"><summary>回复路径 · {data.ancestors.length} 级</summary>

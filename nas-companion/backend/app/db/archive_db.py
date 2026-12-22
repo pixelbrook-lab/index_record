@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from app.db.archive_identity import ArchiveGuard, guard_write, install_identity, read_identity
+from app.services import archive_history
 from app.services.reading_flags import apply_flags, roles
 from app.services.content_render import (
     KNOWN_CONTENT_FORMATS,
@@ -459,7 +460,7 @@ class ArchiveDB:
             prior = conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='library_edit'").fetchone()
             if prior and "extra_metadata" not in prior[0]:
                 conn.execute("DROP TRIGGER library_edit")
-            conn.executescript(SCHEMA_SQL)
+            conn.executescript(SCHEMA_SQL + archive_history.SCHEMA)
             install_identity(conn)
         except BaseException as exc:
             self._writer_init_error = exc
@@ -596,7 +597,9 @@ class ArchiveDB:
         rejected_records: list[dict[str, Any]] = []
         for idx, r in enumerate(records):
             try:
-                norm_records.append(_normalize_record_payload(r))
+                normalized = _normalize_record_payload(r)
+                archive_history.normalize_notice(normalized)
+                norm_records.append(normalized)
             except Exception as exc:
                 rejected_records.append({"index": idx, "error": str(exc)})
 
@@ -619,6 +622,44 @@ class ArchiveDB:
             revisits: dict[int, int] = {}
             new_media_ids: list[int] = []
             changed_ocr: set[int] = set()
+
+            # Publish same-batch raw snapshots first within this transaction.
+            # A displaced record can then reuse its immutable evidence instead
+            # of copying the same body into the fallback history store.
+            snapshots_inserted = 0
+            snapshots_skipped = 0
+            acked_snapshot_keys: list[str] = []
+            snapshot_errors = list(rejected_snapshots)
+            for idx, snap in norm_snapshots:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO snapshots (
+                        snap_key, platform, identity_id, capture_time, legacy, record_json, extra_fields_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        snap["snap_key"],
+                        snap["platform"],
+                        snap["identity_id"],
+                        snap["capture_time"],
+                        snap["legacy"],
+                        snap["record_json"],
+                        snap["extra_fields_json"],
+                        now,
+                    ),
+                )
+                if cur.rowcount > 0:
+                    snapshots_inserted += 1
+                else:
+                    existing = conn.execute(
+                        "SELECT platform, identity_id, capture_time, legacy, record_json FROM snapshots WHERE snap_key = ?",
+                        (snap["snap_key"],),
+                    ).fetchone()
+                    if existing is None or any(existing[k] != snap[k] for k in existing.keys()):
+                        snapshot_errors.append({"index": idx, "error": "快照标识已存在且内容不同，已保留原件"})
+                        continue
+                    snapshots_skipped += 1
+                acked_snapshot_keys.append(snap["snap_key"])
 
             for rec in norm_records:
                 row = conn.execute(
@@ -665,6 +706,7 @@ class ArchiveDB:
                     record_id = int(cur.lastrowid)
                     inserted += 1
                     changed_content = True
+                    changed_capture_only = False
                     final_row = dict(rec)
                     final_row["id"] = record_id
                     final_row["is_starred"] = 0
@@ -704,7 +746,14 @@ class ArchiveDB:
                         str(primary_src.get("extra_fields_json") or "{}"),
                     )
                     body_source = primary_src
-                    if rec["platform"] == "zhihu" and rec["record_type"] == "answer":
+                    retained, merged_extra_meta = archive_history.retained_body(
+                        primary_src, fallback_src, merged_extra_meta
+                    )
+                    if retained is not None:
+                        body_source = retained
+                        chosen_content = retained["content"]
+                        chosen_format = retained["content_format"]
+                    elif rec["platform"] == "zhihu" and rec["record_type"] == "answer":
                         incoming_kind = _answer_body_state(primary_src)
                         existing_kind = _answer_body_state(fallback_src)
                         # An excerpt can update counters, but must not demote a readable answer.
@@ -732,6 +781,14 @@ class ArchiveDB:
                     merged_parent_id = _pick("parent_id")
                     merged_source_app = primary_src.get("source_app") or fallback_src.get("source_app")
                     merged_publish = max(int(row["publish_time"]), int(rec["publish_time"]))
+                    if retained is not None and (retained["content"] or retained["image_count"]):
+                        # Banned/deleted records can be attributed to an anonymous
+                        # system account. Keep the author of the retained text.
+                        merged_author_id = retained["author_id"]
+                        merged_author_name = retained["author_name"]
+                        merged_author_avatar = retained["author_avatar"]
+                        merged_publish = int(retained["publish_time"])
+                        merged_parent_id = retained["parent_id"] or merged_parent_id
                     merged_capture = max(int(row["capture_time"]), int(rec["capture_time"]))
                     merged_primary = 1 if is_primary_record(rec["platform"], merged_record_type) else 0
 
@@ -751,6 +808,17 @@ class ArchiveDB:
                     )
                     changed_capture_only = (not changed_searchable) and (merged_capture != row["capture_time"])
                     changed_content = changed_searchable
+                    # Preserve only this record's previous associations. A partial
+                    # page never declares that other responses have disappeared.
+                    if row["image_count"] and (changed_content or changed_capture_only):
+                        archive_history.pin_images(conn, record_id, row["capture_time"], row["extra_metadata"])
+                    if changed_searchable or (changed_capture_only and row["image_count"]):
+                        archive_history.remember(conn, record_id, dict(row))
+                    if not incoming_newer and (
+                        rec["content"] != row["content"] or rec["title"] != row["title"]
+                        or rec["extra_metadata"] != row["extra_metadata"]
+                    ):
+                        archive_history.remember(conn, record_id, rec)
                     if changed_searchable:
                         conn.execute(
                             """
@@ -909,42 +977,12 @@ class ArchiveDB:
                     )
                     touched_records.append(final_row)
 
+                if final_row["image_count"] and (changed_content or changed_capture_only):
+                    archive_history.pin_images(
+                        conn, record_id, final_row["capture_time"],
+                        merged_extra_meta if row is not None else rec["extra_metadata"],
+                    )
                 acked_record_keys.append(f"{rec['platform']}:{rec['platform_id']}")
-
-            snapshots_inserted = 0
-            snapshots_skipped = 0
-            acked_snapshot_keys: list[str] = []
-            snapshot_errors = list(rejected_snapshots)
-            for idx, snap in norm_snapshots:
-                cur = conn.execute(
-                    """
-                    INSERT OR IGNORE INTO snapshots (
-                        snap_key, platform, identity_id, capture_time, legacy, record_json, extra_fields_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        snap["snap_key"],
-                        snap["platform"],
-                        snap["identity_id"],
-                        snap["capture_time"],
-                        snap["legacy"],
-                        snap["record_json"],
-                        snap["extra_fields_json"],
-                        now,
-                    ),
-                )
-                if cur.rowcount > 0:
-                    snapshots_inserted += 1
-                else:
-                    existing = conn.execute(
-                        "SELECT platform, identity_id, capture_time, legacy, record_json FROM snapshots WHERE snap_key = ?",
-                        (snap["snap_key"],),
-                    ).fetchone()
-                    if existing is None or any(existing[k] != snap[k] for k in existing.keys()):
-                        snapshot_errors.append({"index": idx, "error": "快照标识已存在且内容不同，已保留原件"})
-                        continue
-                    snapshots_skipped += 1
-                acked_snapshot_keys.append(snap["snap_key"])
 
             if records or snapshots:
                 conn.execute(

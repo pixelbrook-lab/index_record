@@ -15,6 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { LaterToggle, AnswerStatus } from './ReadingTools';
+import { ActivityTools } from './ActivityTools';
+import { ArchiveHistory, ArchiveStatus } from './ArchiveHistory';
+import type { OpenIntent } from '../api/activity';
 import { api, type MediaItem, type RecordDetailResponse, type RecordItem } from '../api/client';
 import {
   copyTextToClipboard,
@@ -43,6 +46,7 @@ interface RecordDetailPaneProps {
   onRead:(r:import('../api/library').Reader)=>void;
   onSimilar:(id:number)=>void;
   recordId: number | null;
+  intent?: OpenIntent;
   highlightTerms?: string[];
   focusReading: boolean;
   onToggleFocusReading: () => void;
@@ -164,7 +168,7 @@ const CommentTreeNode: React.FC<{
 };
 
 export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
-  onRead,onSimilar,onDiscussion,
+  onRead,onSimilar,onDiscussion,intent,
   recordId,
   highlightTerms,
   focusReading,
@@ -468,12 +472,19 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
       <div ref={scrollRef} className="detail-scroll">
         {loading && <div style={{ color: 'var(--ink-muted)' }}>正在加载全文与关联数据…</div>}
         {error && <div style={{ color: 'var(--status-err)' }}>{error}</div>}
-        {!loading && detail && (
+        {!loading && detail && detail.record.id === recordId && (
           <article className="article-container">
             <div className="lib-actions lib-detail-actions">
+              <ActivityTools key={detail.record.id} record={detail.record} intent={intent}
+                open={item => supportsDirectory(detail.record)
+                  ? onDiscussion({platform:item.platform,platformId:item.platformId,article:true})
+                  : onSelectRecordId(item.id)}/>
               <button className="pill-btn" onClick={()=>onRead({type:'thread',id:detail.record.id,terms:highlightTerms})}>完整讨论与定位</button>
+              <ArchiveHistory key={'history-' + detail.record.id} record={detail.record}
+                selectRef={platformId => onDiscussion({platform:detail.record.platform,platformId,article:true})}/>
               <button className="pill-btn" onClick={()=>onRead({type:'versions',id:detail.record.id})}>查看文本版本</button>
               <button className="pill-btn" onClick={()=>onRead({type:'export',id:detail.record.id})}>离线摘录</button>
+              <ArchiveStatus record={detail.record}/>
             </div>
             {supportsDirectory(detail.record) && <DiscussionEntry record={detail.record} open={onDiscussion} terms={highlightTerms}/>}
             {detail.relatedParent && (
