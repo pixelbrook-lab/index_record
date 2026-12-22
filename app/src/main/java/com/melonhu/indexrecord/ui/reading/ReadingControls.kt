@@ -56,6 +56,7 @@ internal fun RecordVisit(record: RecordContent, parent: RecordContent?, ready: B
     val entry = LocalViewModelStoreOwner.current as? DetailNavigationEntry
     val access by ReadingLibrary.access.collectAsState()
     if (!currentShelf(access.archive)) return
+    ForegroundVisit(access.archive, record, parent, ready)
     var noted by rememberSaveable(record.platform, record.platformId) { mutableStateOf(false) }
     LaunchedEffect(record.platform, record.platformId, ready, access.archive) {
         if (!noted && ready && access.archive.isNotEmpty() && entry?.removed != true) {
@@ -84,7 +85,9 @@ internal fun ReadingToolbar(record: RecordContent, topic: String? = null, privat
     }
     val key = privateCopy ?: ShelfKey(access.archive, record.identity)
     if (!access.canReadCopy(key.archive)) return
+    ArchiveBanner(record)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (privateCopy == null) FocusButton(record, topic ?: entry?.readingTopic)
         OfflineChip(key, record, topic ?: entry?.readingTopic, privateCopy != null)
         if (privateCopy == null) ReadingActions(record)
     }
@@ -191,7 +194,11 @@ internal fun ReadingProgressRow(
         Text("资料库已切换，请重新打开目录。", style = MaterialTheme.typography.bodySmall)
         return
     }
-    if (seed.platform == "zhihu") page.topic?.record?.let { ReadingToolbar(it, page.topicId) }
+    if (seed.platform == "zhihu" && page.topic?.record != null) {
+        ReadingToolbar(page.topic.record, page.topicId)
+    } else if (page.topicId != null) {
+        FocusButton(seed, page.topicId)
+    }
     if (access.archive.isBlank()) return
     val key = ReadingMark.key(access.archive, seed.platform, page.topicId) ?: return
     var progress by remember(key) { mutableStateOf<ReadingMark?>(null) }

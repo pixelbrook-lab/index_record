@@ -24,6 +24,7 @@ internal fun ParsedCapture.diagnosticNotes(): List<DiagnosticNote> =
 
 /** 诊断记录失败绝不能影响采集，所以整段吞异常。 */
 internal fun RawData.recordDiagnostic(capture: ParsedCapture) {
+    if (capture.policy is HostVisitPolicy && capture.result !is ParseResult.Failure) return
     runCatching {
         DiagnosticsRecorder.recordCapture(
             hostApp = hostApp,

@@ -21,7 +21,6 @@ import com.melonhu.indexrecord.parser.reddit.RedditRelations
 import com.melonhu.indexrecord.parser.reddit.RedditReadVisit
 import com.melonhu.indexrecord.parser.threads.ThreadsRelations
 import com.melonhu.indexrecord.parser.bluesky.BlueskyRelations
-import com.melonhu.indexrecord.parser.tieba.TiebaRelations
 import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
 import com.melonhu.indexrecord.parser.zhihu.ZhihuRelations
 
@@ -370,7 +369,9 @@ internal class RecordPersistence(
         if (target.authorAvatar.isBlank()) target.authorAvatar = older.authorAvatar
         if (target.sourceUrl.isBlank()) target.sourceUrl = older.sourceUrl
         if (target.sourceApp.isNullOrBlank() && !older.sourceApp.isNullOrBlank()) target.sourceApp = older.sourceApp
-        target.publishTime = maxOf(older.publishTime, target.publishTime)
+        if (platform !== ForumArchive || target.publishTime <= 0L) {
+            target.publishTime = maxOf(older.publishTime, target.publishTime)
+        }
         target.captureTime = maxOf(older.captureTime, target.captureTime)
         platform.mergeExtra(older, target)
     }
@@ -389,14 +390,6 @@ private object BlueskyPersistence : PlatformPersistence {
 private object RedditPersistence : PlatformPersistence {
     override val preserveGenericContent = false
     override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = RedditRelations.mergeRecord(existing, incoming)
-}
-private object TiebaPersistence : PlatformPersistence {
-    override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
-        val body = TiebaRelations.mergeRecordContent(existing, incoming)
-        incoming.content = body.content
-        incoming.contentFormat = body.contentFormat
-        incoming.extraMetadata = TiebaRelations.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
-    }
 }
 private object XiaoheihePersistence : PlatformPersistence {
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
@@ -461,5 +454,6 @@ private object ZhihuPersistence : PlatformPersistence {
 private fun defaultPersistencePlatforms(): Map<String, PlatformPersistence> = mapOf(
     "weibo" to WeiboPersistence, "threads" to ThreadsPersistence, "bluesky" to BlueskyPersistence, "reddit" to RedditPersistence,
     "zhihu" to ZhihuPersistence, "douban" to DoubanPersistence(),
-    "tieba" to TiebaPersistence, "twitter" to TwitterPersistence, "xiaoheihe" to XiaoheihePersistence
+    "stage1st" to ForumArchive, "nga" to ForumArchive, "tieba" to ForumArchive,
+    "twitter" to TwitterPersistence, "xiaoheihe" to XiaoheihePersistence
 )

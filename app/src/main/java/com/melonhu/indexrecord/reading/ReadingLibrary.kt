@@ -34,7 +34,10 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-internal data class ShelfAccess(val archive: String = "", val connected: Boolean = false) {
+internal data class ShelfAccess(
+    val archive: String = "", val connected: Boolean = false,
+    val supportsActivity: Boolean = false, val supportsHistory: Boolean = false
+) {
     fun canReadCopy(id: String) = archive.isNotBlank() && (id == archive || id == DEVICE_SHELF)
 }
 
@@ -60,12 +63,15 @@ internal object ReadingLibrary {
     fun init(context: Context) {
         app = context.applicationContext
         CollectionLibrary.init(app)
+        FocusLibrary.init(app)
         val binding = NasSyncManager.archives.binding
         scope.launch {
-            combine(binding.state, NasSettings.config) { state, cfg ->
+            combine(binding.state, NasSettings.config, NasSyncManager.readingSupport) { state, cfg, features ->
                 val id = state.bound?.id ?: binding.offlineId() ?: DEVICE_SHELF
-                ShelfAccess(id, state.condition == ArchiveCondition.READY &&
-                    cfg.detailFallbackEnabled && binding.readId(cfg) == id)
+                val connected = state.condition == ArchiveCondition.READY &&
+                    cfg.detailFallbackEnabled && binding.readId(cfg) == id
+                val support = features?.takeIf { connected && it.archive == id }
+                ShelfAccess(id, connected, support?.activity == true, support?.history == true)
             }.distinctUntilChanged().collect {
                 _access.value = it
                 if (it.connected) wake.trySend(Unit)
@@ -101,6 +107,7 @@ internal object ReadingLibrary {
     fun onConnected() {
         if (!::app.isInitialized) return
         CollectionLibrary.onConnected()
+        FocusLibrary.onConnected()
         wake.trySend(Unit)
     }
 
@@ -116,6 +123,7 @@ internal object ReadingLibrary {
 
     suspend fun uploadManually() {
         CollectionLibrary.uploadManually()
+        FocusLibrary.uploadManually()
         val cfg = NasSettings.current()
         if (!cfg.isConfigured || !cfg.detailFallbackEnabled) return
         val archive = NasSyncManager.archives.binding.readId(cfg) ?: return
@@ -146,7 +154,7 @@ internal object ReadingLibrary {
         return resolveRecordIdentity(id.storageIds().mapNotNull { queries.find(it)?.toEntity() })
     }
 
-    private fun parentOf(record: RecordContent): RecordContent? {
+    internal fun parentOf(record: RecordContent): RecordContent? {
         var current = record
         val visited = hashSetOf(record.identity)
         repeat(16) {

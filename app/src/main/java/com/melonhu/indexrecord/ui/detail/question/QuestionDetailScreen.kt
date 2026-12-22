@@ -86,6 +86,8 @@ fun QuestionDetailScreen(
         }
     ) { padding ->
         DetailLoadContent(state.loadState, isRetrying, viewModel::retry, Modifier.padding(padding)) {
+            com.melonhu.indexrecord.ui.reading.RecordVisit(current, null,
+                state.loadState == com.melonhu.indexrecord.viewmodel.DetailLoadState.Ready)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()

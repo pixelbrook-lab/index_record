@@ -22,6 +22,7 @@ import com.melonhu.indexrecord.logic.RecordStorageObserver
 import com.melonhu.indexrecord.logic.export.ExportRecord
 import com.melonhu.indexrecord.logic.export.ExportSnapshot
 import com.melonhu.indexrecord.reading.ReadingLibrary
+import com.melonhu.indexrecord.reading.FocusLibrary
 import com.melonhu.indexrecord.search.SearchRuntime
 import io.objectbox.Box
 import io.objectbox.BoxStore
@@ -140,6 +141,9 @@ internal object NasSyncManager {
     private val archiveProbeMutex = Mutex()
     @Volatile private var lastProbeIssue = SearchIssue.OFFLINE
     @Volatile private var searchSources: Pair<String, Set<String>>? = null
+    internal data class ReadingSupport(val archive: String, val activity: Boolean, val history: Boolean)
+    private val _readingSupport = MutableStateFlow<ReadingSupport?>(null)
+    val readingSupport = _readingSupport.asStateFlow()
 
     private val _syncStatus = MutableStateFlow(NasSyncStatus())
     val syncStatus: StateFlow<NasSyncStatus> = _syncStatus.asStateFlow()
@@ -343,8 +347,11 @@ internal object NasSyncManager {
                 val knownBefore = archives.binding.readId(cfg)
                 if (caps.archive != null) {
                     searchSources = caps.archive.id to caps.searchSources
+                    _readingSupport.value = ReadingSupport(caps.archive.id,
+                        caps.readingActivity >= 1, caps.archiveHistory >= 1)
                     archives.observe(cfg, caps.archive, snapshot, revision)
                 } else {
+                    _readingSupport.value = null
                     archives.probe(cfg, snapshot)
                 }
                 if (knownBefore != null && (networkChanged || previous != searchSources) &&
@@ -478,7 +485,8 @@ internal object NasSyncManager {
         return when {
             error != null && isNasClientError(error) -> false
             error != null -> true
-            else -> queue.latestSeq() > 0L || queue.reconciliationDue(System.currentTimeMillis())
+            else -> FocusLibrary.backgroundSync() || queue.latestSeq() > 0L ||
+                queue.reconciliationDue(System.currentTimeMillis())
         }
     }
 
@@ -496,6 +504,7 @@ internal object NasSyncManager {
         val cfg = NasSettings.current()
         if (!archives.binding.isFor(cfg)) {
             searchSources = null
+            _readingSupport.value = null
             lastProbeIssue = SearchIssue.OFFLINE
             archives.reset()
             _dashboardState.update { it.copy(archiveCondition = ArchiveCondition.UNKNOWN, remoteStatus = null,

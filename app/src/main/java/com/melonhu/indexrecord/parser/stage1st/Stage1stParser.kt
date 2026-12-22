@@ -4,6 +4,9 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.PlatformCatalog
+import com.melonhu.indexrecord.data.model.ArchiveVisibility
+import com.melonhu.indexrecord.data.model.S1_UNAVAILABLE
+import com.melonhu.indexrecord.data.model.copyArchiveStatus
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.Stage1stThread
@@ -68,9 +71,14 @@ object Stage1stParser : RawDataParser {
             val post = el.asJsonObject
             val pid = post.str("pid")
             val number = post.str("number")
-            val isFirst = post.str("first") == "1" || post.optionalBoolean("first") == true || number == "1"
+            // A displayed floor may be renumbered. Prefer an explicit OP marker.
+            val isFirst = when (post.str("first")) {
+                "1", "true" -> true
+                "0", "false" -> false
+                else -> number == "1"
+            }
 
-            if (!isFirst && (pid.isBlank() || pid == "0")) {
+            if (!isFirst && (pid == "0" || !thread.ownsCommentId(thread.commentId(pid)))) {
                 diagnostics.add(ParseDiagnostic("stage1st.postlist[$idx]", "Missing post pid"))
                 return@forEachIndexed
             }
@@ -90,6 +98,13 @@ object Stage1stParser : RawDataParser {
 
             val meta = JsonObject().apply {
                 thread.writeTo(this)
+                // Matches S1-Next's Post.filterReply. The author's own words, local
+                // keyword filters and pages that omit a PID carry no removal signal.
+                if (rawMessage == S1_UNAVAILABLE ||
+                    (rawMessage.isBlank() && post.optionalBoolean("banned") == true)) {
+                    addProperty("archive_visibility", ArchiveVisibility.UNAVAILABLE.wire)
+                }
+                copyArchiveStatus(post)
                 if (fid.isNotBlank()) addProperty("fid", fid)
                 if (forumName.isNotBlank()) addProperty("forum_name", forumName)
                 if (typeName.isNotBlank()) addProperty("type_name", typeName)

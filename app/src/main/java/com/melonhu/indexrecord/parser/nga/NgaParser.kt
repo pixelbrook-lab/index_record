@@ -3,6 +3,7 @@ package com.melonhu.indexrecord.parser.nga
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.melonhu.indexrecord.data.model.copyArchiveStatus
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
@@ -87,6 +88,7 @@ object NgaParser : RawDataParser {
 
             val extra = JsonObject().apply {
                 addProperty("tid", tid)
+                copyArchiveStatus(item)
                 if (fid.isNotEmpty()) addProperty("fid", fid)
                 if (forumName.isNotEmpty()) addProperty("forum_name", forumName)
                 if (voteGood != null) addProperty("vote_good", voteGood)

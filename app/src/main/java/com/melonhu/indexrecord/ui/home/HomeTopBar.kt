@@ -26,7 +26,7 @@ internal fun HomeTopBar(
         title = stringResource(R.string.app_name),
         actions = {
             IconButton(onClick = onReadingLibrary) {
-                Icon(Icons.Outlined.Bookmarks, contentDescription = "继续阅读、离线和收藏")
+                Icon(Icons.Outlined.Bookmarks, contentDescription = stringResource(R.string.focus_home))
             }
             IconButton(onClick = onOpenFilter) {
                 val hasFilter = filter.isActive

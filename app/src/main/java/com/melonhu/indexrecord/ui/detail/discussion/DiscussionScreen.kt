@@ -60,6 +60,7 @@ import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
+import com.melonhu.indexrecord.viewmodel.DetailLoadState
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
 import com.melonhu.indexrecord.viewmodel.DetailNavigationEntry
 import com.melonhu.indexrecord.viewmodel.DetailNavigationViewModel
@@ -238,6 +239,11 @@ internal fun DiscussionScreen(
         }
     ) { padding ->
         DetailLoadContent(state.load, retrying, model::retryLocal, Modifier.padding(padding)) {
+            if (isMembers && topic != null && entry.readingArchive.isNotBlank()) {
+                com.melonhu.indexrecord.ui.reading.ForegroundVisit(
+                    entry.readingArchive, topic, null, state.load == DetailLoadState.Ready, page.topicId
+                )
+            }
             Column(Modifier.fillMaxSize()) {
                 val open = rememberOpener(model, onOpen)
                 if (state.remoteBusy) LinearProgressIndicator(Modifier.fillMaxWidth())

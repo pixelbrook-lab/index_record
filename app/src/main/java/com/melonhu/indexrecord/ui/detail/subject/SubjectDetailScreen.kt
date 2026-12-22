@@ -88,6 +88,8 @@ fun SubjectDetailScreen(
         }
     ) { innerPadding ->
         DetailLoadContent(data.loadState, isRetrying, viewModel::retry, Modifier.padding(innerPadding)) {
+            com.melonhu.indexrecord.ui.reading.RecordVisit(subjectRecord, null,
+                data.loadState == com.melonhu.indexrecord.viewmodel.DetailLoadState.Ready)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -104,6 +106,7 @@ fun SubjectDetailScreen(
                     })
                 }
                 item { SubjectRatingCard(subject, isDark) }
+                item { com.melonhu.indexrecord.ui.reading.ReadingToolbar(subjectRecord) }
                 item { SubjectMetadataCard(subject, isDark) }
                 if (subject.intro.isNotBlank()) {
                     item {

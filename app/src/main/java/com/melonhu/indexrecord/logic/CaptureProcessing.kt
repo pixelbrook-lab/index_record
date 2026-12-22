@@ -193,6 +193,7 @@ internal fun objectBoxCaptureProcessing(chunkSize: Long): CaptureProcessing {
         RedditReadBuffer(ObjectBoxRedditReadStorage(ObjectBox.store.boxFor(RedditPendingRecord::class.java)))
     } else null
     return CaptureProcessing(listOf(
+        HostVisitPolicy(),
         FilteredCapturePolicy(XParser::canHandle) { RecordSettings.tweetRecordMode.shouldProcess(it) },
         FilteredCapturePolicy(WeiboParser::canHandle) { RecordSettings.weiboRecordMode.shouldProcess(it) },
         FilteredCapturePolicy(ThreadsParser::canHandle) { RecordSettings.threadsRecordMode.shouldProcess(it) },

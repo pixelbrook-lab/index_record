@@ -33,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -40,7 +41,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.data.model.identity
+import com.melonhu.indexrecord.reading.ReadingLibrary
+import com.melonhu.indexrecord.reading.ShelfKey
+import com.melonhu.indexrecord.ui.reading.ArchiveBanner
+import com.melonhu.indexrecord.viewmodel.DetailNavigationEntry
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.repository.HistoricalRecord
 import com.melonhu.indexrecord.logic.DiffKind
@@ -72,7 +80,16 @@ internal fun RecordHistoryAction(record: UniversalRecord) {
             override fun <T : ViewModel> create(modelClass: Class<T>): T = RecordHistoryViewModel(record) as T
         }
     )
-    RecordHistoryDialog(model, historyListState) { model.closePages(); open = false }
+    val access by ReadingLibrary.access.collectAsState()
+    val activeEntry = LocalViewModelStoreOwner.current as? DetailNavigationEntry
+    val canViewArchive = access.supportsHistory &&
+        (activeEntry == null || activeEntry.readingArchive == access.archive)
+    var remote by rememberSaveable(record.platform, record.platformId) { mutableStateOf<String?>(null) }
+    val archive = remote
+    if (archive == null) RecordHistoryDialog(model, historyListState,
+        onArchive = if (canViewArchive) ({ remote = access.archive }) else null
+    ) { model.closePages(); open = false }
+    else ArchiveVersions(ShelfKey(archive, record.identity)) { remote = null }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -80,6 +97,7 @@ internal fun RecordHistoryAction(record: UniversalRecord) {
 private fun RecordHistoryDialog(
     model: RecordHistoryViewModel,
     listState: LazyListState = rememberLazyListState(),
+    onArchive: (() -> Unit)?,
     onClose: () -> Unit
 ) {
     val history by model.state.collectAsState()
@@ -116,6 +134,11 @@ private fun RecordHistoryDialog(
                                 TextButton(onClick = { showUnchanged = !showUnchanged }) {
                                     Text(if (showUnchanged) "只看差异" else "显示全部")
                                 }
+                            } else if (onArchive != null) {
+                                val hint = stringResource(R.string.archive_history_open)
+                                TextButton(onClick = onArchive, modifier = Modifier.semantics { contentDescription = hint }) {
+                                    Text(stringResource(R.string.archive_history))
+                                }
                             }
                         }
                     )
@@ -134,7 +157,7 @@ private fun RecordHistoryDialog(
                                 modifier = Modifier.padding(padding).padding(horizontal = 16.dp),
                                 state = snapshotListState
                             ) {
-                                item { SnapshotLabel(currentSnapshot) }
+                                item { SnapshotLabel(currentSnapshot); ArchiveBanner(currentSnapshot.record) }
                                 item { RecordDetailHeader(currentSnapshot.record) { urls, index -> viewerUrls = urls; viewerIndex = index } }
                                 item {
                                     if (currentSnapshot.record.content.isBlank()) Text("此快照未缓存正文")
@@ -145,7 +168,7 @@ private fun RecordHistoryDialog(
                     }
                     else -> Column(Modifier.padding(padding).fillMaxSize()) {
                         Text(
-                            "按阅读时间倒序排列，选择两个快照进行比较。",
+                            stringResource(R.string.archive_captured_help),
                             modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall
                         )
                         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,7 +237,8 @@ private fun readingTimeLabel(entry: HistoricalRecord): String = if (entry.record
 
 @Composable
 private fun SnapshotLabel(entry: HistoricalRecord) {
-    Text("阅读时间：${readingTimeLabel(entry)}", style = MaterialTheme.typography.labelLarge)
+    Text(stringResource(R.string.archive_capture_label) + " · " + readingTimeLabel(entry),
+        style = MaterialTheme.typography.labelLarge)
 }
 
 @Composable

@@ -22,6 +22,7 @@ public final class HookContext {
     private final List<Consumer<Context>> attachListeners = new ArrayList<>();
     private boolean attachHookInstalled = false;
     private volatile Context androidContext;
+    private volatile Application attachedApplication;
     private volatile HookCaptureClient captureClient;
 
     public HookContext(
@@ -59,6 +60,10 @@ public final class HookContext {
 
     public Context getAndroidContext() {
         return androidContext;
+    }
+
+    public Application getAttachedApplication() {
+        return attachedApplication;
     }
 
     public HookCaptureClient getCaptureClient() {
@@ -107,6 +112,7 @@ public final class HookContext {
                     if (androidContext == null) {
                         attached = (Context) chain.getArg(0);
                         if (attached != null) {
+                            attachedApplication = (Application) chain.getThisObject();
                             androidContext = attached;
                             HookCaptureClient client = new HookCaptureClient(
                                 attached,

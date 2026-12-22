@@ -3,6 +3,7 @@ package com.melonhu.indexrecord.parser.tieba
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.melonhu.indexrecord.data.model.copyArchiveStatus
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
@@ -119,6 +120,7 @@ object TiebaParser : RawDataParser {
             val rendered = render(segments, post)
             val extra = JsonObject().apply {
                 addProperty("thread_id", tid)
+                copyArchiveStatus(post)
                 addProperty("post_id", pid)
                 addProperty("capture_url", raw.url)
                 addProperty("floor", floor)

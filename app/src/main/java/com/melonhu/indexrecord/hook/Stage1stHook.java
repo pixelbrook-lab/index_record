@@ -37,9 +37,11 @@ public final class Stage1stHook implements PlatformHook {
         if (Build.VERSION.SDK_INT >= 28 && !HOST_APP.equals(Application.getProcessName())) {
             return;
         }
-        context.onApplicationAttach(attachedContext ->
-            setupHooks(context, attachedContext.getClassLoader())
-        );
+        context.onApplicationAttach(attachedContext -> {
+            setupHooks(context, attachedContext.getClassLoader());
+            Application host = context.getAttachedApplication();
+            if (host != null) host.registerActivityLifecycleCallbacks(new Stage1stVisits(context));
+        });
         setupHooks(context, classLoader);
     }
 
@@ -158,7 +160,7 @@ public final class Stage1stHook implements PlatformHook {
             }
             p.put("dbdateline", longVal(callQuiet(item, "getDateTime")));
             p.put("is_op", boolVal(callQuiet(item, "isOpPost")));
-            p.put("banned", boolVal(callQuiet(item, "isBanned")));
+            p.put("banned", boolVal(callQuiet(item, "getBanned")) || boolVal(callQuiet(item, "isBanned")));
             postArray.put(p);
         }
         if (postArray.length() == 0) return;

@@ -45,7 +45,9 @@ internal data class NasCapabilities(
     val contentVerification: Int = 0,
     val discussionTopology: Int = 0,
     val archive: NasArchiveIdentity? = null,
-    val verifyBatchLimit: Int = NasArchiveIntegrity.BATCH_LIMIT
+    val verifyBatchLimit: Int = NasArchiveIntegrity.BATCH_LIMIT,
+    val readingActivity: Int = 0,
+    val archiveHistory: Int = 0
 )
 
 internal data class NasPushResponse(
@@ -251,6 +253,8 @@ internal class NasApiClient(
                 vectorReady = obj.boolOrDefault("vectorReady", false),
                 contentVerification = obj.intOrDefault("contentVerification", 0),
                 discussionTopology = obj.intOrDefault("discussionTopology", 0),
+                readingActivity = obj.intOrDefault("readingActivity", 0),
+                archiveHistory = obj.intOrDefault("archiveHistory", 0),
                 archive = NasArchiveIdentity.parse(obj),
                 verifyBatchLimit = obj.intOrDefault("verifyBatchLimit", 200).coerceIn(1, 1000),
                 route = endpoint.route,

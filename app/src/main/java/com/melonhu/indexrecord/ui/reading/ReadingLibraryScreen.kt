@@ -44,6 +44,7 @@ import com.melonhu.indexrecord.presentation.displayAuthor
 import com.melonhu.indexrecord.presentation.displayTime
 import com.melonhu.indexrecord.reading.PinSummary
 import com.melonhu.indexrecord.reading.DEVICE_SHELF
+import com.melonhu.indexrecord.reading.FocusSection
 import com.melonhu.indexrecord.reading.ReadingLibrary
 import com.melonhu.indexrecord.reading.ReadingMark
 import com.melonhu.indexrecord.reading.SavedArticle
@@ -62,12 +63,15 @@ internal fun ReadingLibraryScreen(onBack: () -> Unit, onOpen: (UniversalRecord) 
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             PrimaryTabRow(selectedTabIndex = tab) {
-                val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 305
+                val compact = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 330
                 listOf(if (compact) R.string.ux_recent else R.string.ux_continue,
+                    if (compact) R.string.focus_tab_short else R.string.focus_tab,
+                    if (compact) R.string.focus_repeat_short else R.string.focus_repeat,
                     R.string.ux_offline_tab, R.string.ux_library_tab).forEachIndexed { index, title ->
-                    Tab(selected = index == tab, onClick = { tab = index }, text = {
-                        Text(stringResource(title), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    })
+                    Tab(selected = index == tab, onClick = { tab = index }) {
+                        Text(stringResource(title), modifier = Modifier.padding(vertical = 14.dp),
+                            style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             key(access.archive) {
@@ -79,7 +83,9 @@ internal fun ReadingLibraryScreen(onBack: () -> Unit, onOpen: (UniversalRecord) 
                             LaunchedEffect(access.connected) { ReadingLibrary.refresh() }
                             RecentReads(access.archive, onOpen)
                         }
-                        1 -> OfflineList(access.archive)
+                        1 -> FocusList(access, FocusSection.FOLLOWED, rememberReadingOpener(onOpen))
+                        2 -> FocusList(access, FocusSection.REPEATED, rememberReadingOpener(onOpen))
+                        3 -> OfflineList(access.archive)
                         else -> ReadingLibraryCollection(rememberReadingOpener(onOpen))
                     }
                 }
@@ -215,6 +221,9 @@ internal fun OfflineReader(key: ShelfKey, deviceCollection: Boolean = false, onC
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Scaffold(topBar = { DetailTopAppBar(if(deviceCollection) "配对前的收藏" else "离线副本", onClose) }) { padding ->
+            article?.item?.let {
+                ForegroundVisit(key.archive, it.record, null, !failed && !deviceCollection, it.topic)
+            }
             LazyColumn(Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
                 if (failed) item { Note(if(deviceCollection) "本机没有可打开的原文或离线副本，收藏信息仍保留。"
                     else "离线副本暂时无法打开，请从原详情重新保留。") }

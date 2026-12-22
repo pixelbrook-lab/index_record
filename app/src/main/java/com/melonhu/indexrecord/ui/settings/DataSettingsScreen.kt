@@ -347,7 +347,7 @@ internal fun DataSettingsScreen(
                         )
                     } else {
                         stringResource(R.string.data_clear_confirm_message_generic)
-                    }) + "\n\n阅读进度和单独保留的离线副本不在清理范围内。可在首页的阅读页取消离线保留。",
+                    }) + "\n\n" + stringResource(R.string.focus_clear_notice),
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
