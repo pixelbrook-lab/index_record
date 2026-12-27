@@ -97,6 +97,72 @@ class NasOutboxTest {
         }
     }
 
+    @Test fun coldReplayRetainsCheckpointAndNewAcknowledgementsAcrossReopen() {
+        val existing = (1..1000).map { "source:$it" }
+        NasSyncStateStore(file).recordAcked(
+            existing, listOf("old"), 10L, 12L,
+            recordSignatures = existing.associateWith { "v1" }
+        )
+        open().use { queue ->
+            val ledger = NasSyncStateStore(file, queue)
+            ledger.recordAcked(listOf("source:1", "new"), listOf("fresh"), 20L, 21L,
+                persistNow = false, recordCaptureTimes = mapOf("new" to 20L),
+                recordSignatures = mapOf("source:1" to "v2", "new" to "v3"))
+        }
+        open().use { queue ->
+            val ledger = NasSyncStateStore(file, queue)
+            val state = ledger.load()
+            assertEquals(1001, state.ackedRecords.size)
+            assertEquals(20L, state.ackedRecords["new"])
+            assertEquals("v1", state.ackedRecordSignatures["source:1000"])
+            assertEquals("v2", state.ackedRecordSignatures["source:1"])
+            assertEquals(setOf("old", "fresh"), state.ackedSnapshotKeys)
+            ledger.recordAcked(emptyList(), listOf("another"), 24L, 25L)
+            assertEquals(0L, queue.journalSize())
+        }
+        val saved = NasSyncStateStore(file).load()
+        assertEquals(1001, saved.ackedRecords.size)
+        assertEquals("v3", saved.ackedRecordSignatures["new"])
+        assertEquals(setOf("old", "fresh", "another"), saved.ackedSnapshotKeys)
+    }
+
+    @Test fun coldWakeResumesAfterADeletedCheckpointAndCrossesExactPageBoundaries() = runBlocking {
+        MyObjectBox.builder().directory(tmp.newFolder()).build().use { store ->
+            val records = store.boxFor(UniversalRecord::class.java)
+            val snapshots = store.boxFor(RecordSnapshot::class.java)
+            val original = (1..150).map(::rec)
+            records.put(original)
+            snapshots.put((1..150).map(::snap))
+            open().use { queue ->
+                NasOutboxSync(store, NasSyncStateStore(file, queue)) { 5000L }.sync(push = ::ack)
+                assertEquals(original.last().id, queue.highWater(NasOutbox.RECORD))
+                assertEquals(0L, queue.latestSeq())
+            }
+
+            val tail = (151..451).map(::rec)
+            records.put(tail)
+            snapshots.put((151..450).map(::snap))
+            records.remove(original.last().id)
+            // Record anchor is gone. Snapshot anchor still exists. Both cursors
+            // must include the first pending row without replaying the old page.
+            open().use { queue ->
+                val seen = mutableListOf<String>()
+                val history = mutableListOf<String>()
+                val sync = NasOutboxSync(store, NasSyncStateStore(file, queue)) { 5010L }
+                sync.sync { r, s ->
+                    seen.addAll(r.map { it.platformId })
+                    history.addAll(s.map { it.key })
+                    ack(r, s)
+                }
+                assertEquals(tail.map { it.platformId }, seen)
+                assertEquals((151..450).map { "s$it" }, history)
+                assertEquals(0L, queue.latestSeq())
+                sync.sync { _, _ -> error("An empty tail should not trigger an upload") }
+                assertEquals(0L, queue.latestSeq())
+            }
+        }
+    }
+
     @Test fun partialAckRetainsOnlyMissingRecordsAndRejectedSnapshotsEvenOnRetry() = runBlocking {
         MyObjectBox.builder().directory(tmp.newFolder()).build().use { store ->
             store.boxFor(UniversalRecord::class.java).put((1..4).map(::rec))

@@ -24,13 +24,22 @@ internal class VectorIndexStore(
     private val rwLock = ReentrantReadWriteLock()
     private var nativePtr: Long = 0L
     private var dirty: Boolean = false
+    private var pendingOpen = indexFile.length() > 0L
 
-    init {
-        indexFile.parentFile?.mkdirs()
-        nativePtr = openOrCreate()
+    // Providers and keyword search can use the text index without allocating the
+    // native graph. Only the first real vector operation needs an exclusive open.
+    private inline fun <T> readIndex(action: () -> T): T {
+        rwLock.read {
+            if (!pendingOpen) return action()
+        }
+        return rwLock.write {
+            if (pendingOpen) ensureOpen()
+            action()
+        }
     }
 
     private fun openOrCreate(): Long {
+        indexFile.parentFile?.mkdirs()
         if (indexFile.exists() && indexFile.length() > 0L) {
             val loaded = runCatching {
                 UsearchNative.nativeOpen(
@@ -55,7 +64,7 @@ internal class VectorIndexStore(
         )
     }
 
-    fun size(): Long = rwLock.read {
+    fun size(): Long = readIndex {
         if (nativePtr == 0L) 0L else UsearchNative.nativeSize(nativePtr)
     }
 
@@ -87,6 +96,7 @@ internal class VectorIndexStore(
     }
 
     fun removeTextVector(recordId: Long): Boolean = rwLock.write {
+        if (pendingOpen) ensureOpen()
         if (nativePtr == 0L) return@write false
         if (UsearchNative.nativeRemove(nativePtr, textKey(recordId))) {
             dirty = true
@@ -99,6 +109,7 @@ internal class VectorIndexStore(
     fun removeRawKeys(rawKeys: LongArray): Int {
         if (rawKeys.isEmpty()) return 0
         return rwLock.write {
+            if (pendingOpen) ensureOpen()
             if (nativePtr == 0L) return@write 0
             var removed = 0
             for (key in rawKeys) {
@@ -113,9 +124,9 @@ internal class VectorIndexStore(
 
     fun searchTextTopK(queryVector: FloatArray, limit: Int = 40): List<TextVectorHit> {
         if (limit <= 0 || queryVector.size.toLong() != dimensions) return emptyList()
-        return rwLock.read {
+        return readIndex {
             if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) {
-                return@read emptyList()
+                return@readIndex emptyList()
             }
             val outKeys = LongArray(limit)
             val outDistances = FloatArray(limit)
@@ -137,8 +148,8 @@ internal class VectorIndexStore(
 
     fun searchTextInKeys(queryVector: FloatArray, candidateVectorKeys: LongArray, limit: Int = 40): List<TextVectorHit> {
         if (limit <= 0 || candidateVectorKeys.isEmpty() || queryVector.size.toLong() != dimensions) return emptyList()
-        return rwLock.read {
-            if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) return@read emptyList()
+        return readIndex {
+            if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) return@readIndex emptyList()
             val countToFetch = minOf(limit, candidateVectorKeys.size)
             val outKeys = LongArray(countToFetch)
             val outDistances = FloatArray(countToFetch)
@@ -177,8 +188,8 @@ internal class VectorIndexStore(
     fun searchImageInKeys(queryVector: FloatArray, candidateImageIds: LongArray, limit: Int = 40): List<VectorHit> {
         if (limit <= 0 || candidateImageIds.isEmpty() || queryVector.size.toLong() != dimensions) return emptyList()
         val maskedKeys = LongArray(candidateImageIds.size) { i -> imageKey(candidateImageIds[i]) }
-        return rwLock.read {
-            if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) return@read emptyList()
+        return readIndex {
+            if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) return@readIndex emptyList()
             val countToFetch = minOf(limit, candidateImageIds.size)
             val outKeys = LongArray(countToFetch)
             val outDistances = FloatArray(countToFetch)
@@ -206,9 +217,9 @@ internal class VectorIndexStore(
         expectedFlag: Long
     ): List<VectorHit> {
         if (limit <= 0 || queryVector.size.toLong() != dimensions) return emptyList()
-        return rwLock.read {
+        return readIndex {
             if (nativePtr == 0L || UsearchNative.nativeSize(nativePtr) == 0L) {
-                return@read emptyList()
+                return@readIndex emptyList()
             }
             val outKeys = LongArray(limit)
             val outDistances = FloatArray(limit)
@@ -249,6 +260,8 @@ internal class VectorIndexStore(
 
     fun clear() {
         rwLock.write {
+            pendingOpen = false
+            indexFile.parentFile?.mkdirs()
             if (nativePtr != 0L) {
                 UsearchNative.nativeDestroy(nativePtr)
                 nativePtr = 0L
@@ -275,6 +288,7 @@ internal class VectorIndexStore(
      */
     fun clearAndReleaseDisk() {
         rwLock.write {
+            pendingOpen = false
             if (nativePtr != 0L) {
                 UsearchNative.nativeDestroy(nativePtr)
                 nativePtr = 0L
@@ -289,11 +303,13 @@ internal class VectorIndexStore(
     private fun ensureOpen() {
         if (nativePtr == 0L) {
             nativePtr = openOrCreate()
+            pendingOpen = false
         }
     }
 
     override fun close() {
         rwLock.write {
+            pendingOpen = false
             if (dirty && nativePtr != 0L) {
                 runCatching {
                     val tmpFile = File(indexFile.parentFile, "${indexFile.name}.tmp")

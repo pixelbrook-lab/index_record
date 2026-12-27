@@ -13,6 +13,7 @@ import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendMode
 import io.objectbox.BoxStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -36,6 +37,27 @@ import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Select missing rows by ID even when a deletion and an insertion cancel out
+ * in the counts. Questions and subjects keep their existing refresh semantics.
+ */
+internal fun pendingTextIndexIds(
+    records: io.objectbox.Box<UniversalRecord>,
+    indexed: Set<Long>
+): LongArray {
+    val ids = records.query().build().use { it.findIds() }
+    val refresh = records.query(
+        UniversalRecord_.recordType.equal("question")
+            .or(UniversalRecord_.recordType.equal("subject"))
+    ).build().use { it.findIds().toHashSet() }
+
+    var count = 0
+    for (id in ids) {
+        if (id !in indexed || id in refresh) ids[count++] = id
+    }
+    return ids.copyOf(count).apply { sortDescending() }
+}
 
 internal data class SearchIndexingState(
     val isPaused: Boolean = false,
@@ -196,6 +218,15 @@ internal class SearchIndexingCoordinator(
     private val maintenanceMutex = Mutex()
     private val evictedRecordIds = Collections.newSetFromMap(ConcurrentHashMap<Long, Boolean>())
 
+    private val prepareHistory = scope.async(start = CoroutineStart.LAZY) {
+        try {
+            SearchRuntime.seedRecent(store.boxFor(UniversalRecord::class.java), ftsStore)
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not seed recent text results", e)
+        }
+        backfillChannel.trySend(Unit)
+    }
+
     init {
         refreshCounts()
         scope.launch {
@@ -219,6 +250,7 @@ internal class SearchIndexingCoordinator(
         scope.launch {
             autoIndexModeFlow.drop(1).collect {
                 _manualSemanticIndexing.value = false
+                if (it != SemanticAutoIndexMode.OFF) prepareHistory.start()
                 refreshCounts()
                 if (canRunSemanticIndexing()) {
                     gpuWakeChannel.trySend(Unit)
@@ -257,6 +289,7 @@ internal class SearchIndexingCoordinator(
         scope.launch {
             imageAutoIndexModeFlow.drop(1).collect {
                 _manualImageIndexing.value = false
+                if (it != ImageAutoIndexMode.OFF) prepareHistory.start()
                 refreshCounts()
                 if (canRunImageDownloadAndOcr()) {
                     downloadWakeChannel.trySend(Unit)
@@ -333,17 +366,26 @@ internal class SearchIndexingCoordinator(
         }
     }
 
-    fun start() {
+    fun start(remoteSearch: Boolean = false) {
         scope.launch {
             imageProcessor.trimCacheIfNeeded()
             refreshCounts()
         }
-        backfillChannel.trySend(Unit)
+        // A provider-only wakeup should not touch every ObjectBox page when the
+        // NAS handles search and both local indexing policies are switched off.
+        if (!remoteSearch || autoIndexModeFlow.value != SemanticAutoIndexMode.OFF ||
+            imageAutoIndexModeFlow.value != ImageAutoIndexMode.OFF
+        ) prepareHistory.start()
         wakeWorkersIfAllowed()
+    }
+
+    suspend fun awaitRecentHistory() {
+        prepareHistory.await()
     }
 
     /** Called when user enters Search tab: ensures allowed pipelines are awake immediately. */
     fun boostForSearchScreen() {
+        prepareHistory.start()
         wakeWorkersIfAllowed()
     }
 
@@ -370,7 +412,8 @@ internal class SearchIndexingCoordinator(
         }
         refreshCounts()
         wakeWorkersIfAllowed()
-        backfillChannel.trySend(Unit)
+        if (prepareHistory.isCompleted) backfillChannel.trySend(Unit)
+        else prepareHistory.start()
     }
 
     fun retryFailed() {
@@ -592,70 +635,31 @@ internal class SearchIndexingCoordinator(
                 ftsStore.updateRecordMetadataBatch(updates)
             }
 
-            val existingIds = ftsStore.getAllIndexedRecordIds()
-            val query = recordBox.query().orderDesc(UniversalRecord_.id).build()
-            try {
-                var offset = 0L
-                while (true) {
-                    awaitIfPaused()
-                    val chunk = query.find(offset, BACKFILL_CHUNK_SIZE)
-                    if (chunk.isEmpty()) break
-                    val missing = ArrayList<RecordTextInput>(chunk.size)
-                    for (record in chunk) {
-                        if (record.id !in existingIds) {
-                            missing.add(toTextInput(record))
-                            existingIds.add(record.id)
-                        }
+            // A single ID snapshot avoids sorting and decoding the whole ObjectBox
+            // table again for every offset. New commits still enter via the observer.
+            awaitIfPaused()
+            val pending = pendingTextIndexIds(recordBox, ftsStore.getAllIndexedRecordIds())
+            val batchSize = BACKFILL_CHUNK_SIZE.toInt()
+            for (start in pending.indices step batchSize) {
+                awaitIfPaused()
+                val ids = pending.copyOfRange(start, minOf(start + batchSize, pending.size))
+                val wrote = synchronized(indexWriteLock) {
+                    // Re-read under the same lock used by ingestion and eviction.
+                    // A row can change or disappear after the ID snapshot.
+                    val inputs = recordBox.get(ids).filterNotNull()
+                        .filterNot { it.id in evictedRecordIds }
+                        .map(::toTextInput)
+                    if (inputs.isEmpty()) return@synchronized false
+                    val staleKeys = ftsStore.upsertRecordsLight(inputs)
+                    SearchRuntime.onTextBackfilled(inputs)
+                    if (staleKeys.isNotEmpty()) {
+                        vectorStore.removeRawKeys(staleKeys.toLongArray())
                     }
-                    if (missing.isNotEmpty()) {
-                        val upserted = synchronized(indexWriteLock) {
-                            val candidateIds = missing
-                                .asSequence()
-                                .map { it.recordId }
-                                .filter { it !in evictedRecordIds }
-                                .toList()
-                            if (candidateIds.isEmpty()) {
-                                false
-                            } else {
-                                val stillAlive = recordBox.get(candidateIds).mapTo(HashSet()) { it.id }
-                                val liveMissing = missing.filter { it.recordId in stillAlive && it.recordId !in evictedRecordIds }
-                                if (liveMissing.isEmpty()) {
-                                    false
-                                } else {
-                                    val staleKeys = ftsStore.upsertRecordsLight(liveMissing)
-                                    SearchRuntime.onTextBackfilled(liveMissing)
-                                    if (staleKeys.isNotEmpty()) {
-                                        vectorStore.removeRawKeys(staleKeys.toLongArray())
-                                    }
-                                    true
-                                }
-                            }
-                        }
-                        if (upserted) {
-                            refreshCounts()
-                            wakeWorkersIfAllowed()
-                        }
-                    }
-                    offset += chunk.size
+                    true
                 }
-            } finally {
-                query.close()
-            }
-
-            val specialRecords = recordBox.query(
-                UniversalRecord_.recordType.equal("question")
-                    .or(UniversalRecord_.recordType.equal("subject"))
-            ).build().find()
-            if (specialRecords.isNotEmpty()) {
-                synchronized(indexWriteLock) {
-                    val liveSpecialIds = recordBox.get(specialRecords.map { it.id }).mapTo(HashSet()) { it.id }
-                    val liveSpecial = specialRecords.filter { it.id in liveSpecialIds && it.id !in evictedRecordIds }
-                    if (liveSpecial.isNotEmpty()) {
-                        val staleKeys = ftsStore.upsertRecordsLight(liveSpecial.map { toTextInput(it) })
-                        if (staleKeys.isNotEmpty()) {
-                            vectorStore.removeRawKeys(staleKeys.toLongArray())
-                        }
-                    }
+                if (wrote) {
+                    if (start % (batchSize * 8) == 0) refreshCounts()
+                    wakeWorkersIfAllowed()
                 }
             }
 

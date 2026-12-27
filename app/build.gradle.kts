@@ -39,8 +39,9 @@ android {
         applicationId = "com.melonhu.indexrecord"
         minSdk = 26
         targetSdk = 34
-        versionCode = getGitCommitCount()
-        versionName = "0.16.0"
+        // Source archives and shallow clones may have no usable Git history.
+        versionCode = getGitCommitCount().coerceAtLeast(230)
+        versionName = "0.16.1"
         resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")
     }
 

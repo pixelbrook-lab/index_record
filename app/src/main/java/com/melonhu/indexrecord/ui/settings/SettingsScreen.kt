@@ -33,7 +33,6 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
-import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -64,7 +63,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.SyncPullRefreshContainer
-import com.melonhu.indexrecord.update.UpdateSettingsScreen
 import com.melonhu.indexrecord.viewmodel.SettingsViewModel
 
 private enum class SettingsSubPage(
@@ -106,11 +104,6 @@ private enum class SettingsSubPage(
         titleRes = R.string.settings_section_diagnostics,
         subtitleRes = R.string.settings_section_diagnostics_desc,
         icon = Icons.Outlined.BugReport
-    ),
-    UPDATE(
-        titleRes = R.string.settings_section_update,
-        subtitleRes = R.string.settings_section_update_desc,
-        icon = Icons.Outlined.SystemUpdate
     ),
     ABOUT(
         titleRes = R.string.settings_section_about,
@@ -231,7 +224,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             SettingsSubPage.DATA -> DataSettingsScreen(onBack = onBack)
                             SettingsSubPage.NAS_SYNC -> com.melonhu.indexrecord.nas.NasSettingsScreen(onBack = onBack)
                             SettingsSubPage.DIAGNOSTICS -> DiagnosticsSettingsScreen(onBack = onBack)
-                            SettingsSubPage.UPDATE -> UpdateSettingsScreen(onBack = onBack)
                             SettingsSubPage.ABOUT -> AboutSettingsScreen(onBack = onBack)
                         }
                     }

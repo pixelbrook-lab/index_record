@@ -21,6 +21,7 @@ import com.melonhu.indexrecord.logic.RecordStorageEvents
 import com.melonhu.indexrecord.logic.RecordStorageObserver
 import com.melonhu.indexrecord.nas.NasConfigSnapshot
 import com.melonhu.indexrecord.nas.NasSearchGateway
+import com.melonhu.indexrecord.nas.NasSettings
 import com.melonhu.indexrecord.nas.SearchWindow
 import com.melonhu.indexrecord.nas.SearchProgress
 import kotlinx.coroutines.flow.Flow
@@ -110,7 +111,6 @@ internal object SearchRuntime {
                     backendModeFlow = RecordSettings.semanticBackendMode,
                     isScreenOffNow = { _isScreenOff.value && queryIsScreenOff(ctx) }
                 )
-                recent.seed(ObjectBox.store.boxFor(UniversalRecord::class.java), coord.ftsStore)
                 val eng = HybridSearchEngine(
                     ftsStore = coord.ftsStore,
                     vectorStore = coord.vectorStore,
@@ -121,7 +121,7 @@ internal object SearchRuntime {
                 coordinator = coord
                 engine = eng
                 deferred.complete(eng)
-                coord.start()
+                coord.start(remoteSearch = NasSettings.current().usesRemoteSearch)
                 coord.state.collect { state ->
                     _indexingState.value = state
                     val shouldKeepAlive = state.shouldRunScreenOffKeepAlive
@@ -159,8 +159,16 @@ internal object SearchRuntime {
             config = config,
             immediate = immediate,
             window = window,
-            localEngineProvider = ::awaitEngine
+            localEngineProvider = {
+                val local = awaitEngine()
+                coordinator?.awaitRecentHistory()
+                local
+            }
         )
+    }
+
+    internal fun seedRecent(records: io.objectbox.Box<UniversalRecord>, fts: SearchFtsStore) {
+        recent.seed(records, fts)
     }
 
     fun onRecordsPersisted(records: List<UniversalRecord>) {

@@ -235,14 +235,19 @@ internal class NasOutbox(private val file: File) : AutoCloseable {
         }
     }
 
+    /** Called under the ledger lock, before publishing the newly parsed checkpoint. */
     @Synchronized
-    fun replay(base: NasSyncCursorState): NasSyncCursorState {
+    fun replayUnpublished(base: NasSyncCursorState): NasSyncCursorState {
         if (!exists) return base
         return db.prepare("SELECT kind,k,captured,signature,ack_time FROM acknowledged").use { stmt ->
             if (!stmt.step()) return base
-            val records = ConcurrentHashMap(base.ackedRecords)
-            val signatures = ConcurrentHashMap(base.ackedRecordSignatures)
-            val snapshots = ConcurrentHashMap.newKeySet<String>().apply { addAll(base.ackedSnapshotKeys) }
+            val records = if (base.ackedRecords is ConcurrentHashMap) base.ackedRecords
+                else ConcurrentHashMap(base.ackedRecords)
+            val signatures = if (base.ackedRecordSignatures is ConcurrentHashMap) base.ackedRecordSignatures
+                else ConcurrentHashMap(base.ackedRecordSignatures)
+            val snapshots = if (base.ackedSnapshotKeys is ConcurrentHashMap.KeySetView<String, *>) {
+                base.ackedSnapshotKeys
+            } else ConcurrentHashMap.newKeySet<String>().apply { addAll(base.ackedSnapshotKeys) }
             var latestCapture = base.lastAckedCaptureTime
             var syncTime = base.lastSyncAt
             do {

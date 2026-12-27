@@ -17,6 +17,16 @@
 
 **[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.6.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.6.0) · [接入 MCP](nas-companion/mcp/README.md) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
 
+## 0.16.1 · 减少后台启动开销
+
+应用在后台接收新记录时，仍会保存正文、更新全文索引并登记同步待办。向量索引改为首次读写时打开。只有查看同步概况或页面正在订阅数据时，才统计本机记录总数。
+
+开启 NAS 联合搜索、同时关闭本机语义和图片自动索引时，历史补查推迟到打开搜索页、首次本地检索、恢复索引或重新启用自动索引时执行。补查先比对记录编号，再分批读取缺失项和需要刷新的问题、条目。首次打开搜索页仍可能有额外开销。
+
+后台补传从上次检查的位置继续。对应记录已被清理时，改用编号范围查询，避免跳过后续记录。已有的 Wi-Fi 和充电限制不变，NAS 1.6.0 无需升级。
+
+本分支已移除上游更新检查、下载和安装入口。「设置 → 关于 → GitHub 仓库」可打开本仓库，后续版本请从[发布页](https://github.com/pixelbrook-lab/index_record/releases)手动安装。
+
 ## 0.16.0 · 关注主题与图文版本
 
 在详情页点「关注主题」，从「阅读 → 特别关注 → 只看新增」查看新回复和后来补录的旧内容。只打开某一层时，跳过的楼层仍可继续查看。手机和阅览室通过同一份 NAS 资料库同步关注和访问记录。
@@ -32,6 +42,10 @@ NAS 另提供[只读 MCP 服务](nas-companion/mcp/README.md)，支持分段取�
 1. Android 客户端和模块共用一个 APK，要求 Android 8.0 或以上版本。64 位 ARM 设备选 `arm64-v8a`，不确定架构时选 `universal`。从其他发行版迁移前请先备份，签名不同的 APK 无法直接覆盖安装。
 2. 安装后，在支持 LibXposed API 102 的框架中启用「小茵记录」，例如 LSPosed Next 或 JingMatrix Vector。只勾选需要记录的应用。
 3. 完全退出并重新打开勾选的应用。浏览内容后，打开小茵查看收录结果。更新模块后也需要重启对应应用。
+
+0.16.1 的版本代码为 230，沿用本分支签名。使用本分支 0.16.0 的设备可直接覆盖安装。通过 ADB 安装时建议使用 `adb install -r --no-incremental`，避免部分框架无法加载增量安装的模块。
+
+通用包包含 ARM64、ARMv7、x86_64 和 x86 四种架构。32 位 ARM 和 x86 缺少 LiteRT-LM 原生库，32 位 x86 还缺少 USearch 和公式渲染原生库。需要本地语义检索时建议使用 64 位设备。
 
 ## 首页与筛选
 
@@ -210,7 +224,7 @@ Android 源码在 [app/](app/)，使用 Kotlin、Java 和 Jetpack Compose。以�
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-`versionCode` 取自 `git rev-list --count HEAD`。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
+`versionCode` 取自 `git rev-list --count HEAD`，0.16.1 的最低版本代码为 230。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
 
 [NAS 后端](nas-companion/backend/)使用 Python 3.11 或以上版本，建议在虚拟环境中安装依赖。[前端](nas-companion/frontend/)使用 React、TypeScript 和 Vite，构建脚本同时执行类型检查。
 

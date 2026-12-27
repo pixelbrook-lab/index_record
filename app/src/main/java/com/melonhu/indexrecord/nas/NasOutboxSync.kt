@@ -73,32 +73,49 @@ internal class NasOutboxSync(
         queue.discoverEdits(matches.filter { it.identity in identities && cursor.needsSync(it) }.map { it.id }.toLongArray())
     }
 
-    private suspend fun <T> scan(
+    // For an ordinary wakeup the checkpoint is normally the very last key.
+    // Position on it directly instead of sorting the whole entity for an empty tail.
+    // If the checkpoint was pruned, keep the range query for an exact lower bound.
+    private fun <T : Any> tailPage(box: Box<T>, property: Property<T>, after: Long): List<T> {
+        store.beginReadTx().use { tx ->
+            tx.createCursor(box.entityClass).use { cursor ->
+                if (after == 0L || cursor.seek(after)) {
+                    val rows = ArrayList<T>(PAGE)
+                    var row = if (after == 0L) cursor.first() else cursor.next()
+                    while (row != null) {
+                        rows.add(row)
+                        if (rows.size == PAGE) break
+                        row = cursor.next()
+                    }
+                    return rows
+                }
+            }
+        }
+        return box.query().greater(property, after).order(property).build().use {
+            it.find(0L, PAGE.toLong())
+        }
+    }
+
+    private suspend fun <T : Any> scan(
         kind: Int, box: Box<T>, property: Property<T>, id: (T) -> Long,
         full: Boolean, alsoCheck: (List<T>) -> Unit = {}, missing: (T) -> Boolean
     ) {
         var after = if (full) 0L else queue.highWater(kind)
         var checkpoint = if (full) -1L else after
-        val query = box.query().greater(property, 0L).order(property).build()
-        try {
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                query.setParameter(property, after)
-                val rows = query.find(0L, PAGE.toLong())
-                if (rows.isEmpty()) break
-                val pending = rows.filter(missing)
-                alsoCheck(pending)
-                after = id(rows.last())
-                if (pending.isNotEmpty()) {
-                    queue.discover(kind, pending.map(id).toLongArray(), after)
-                    checkpoint = after
-                }
-                if (rows.size < PAGE) break
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val rows = tailPage(box, property, after)
+            if (rows.isEmpty()) break
+            val pending = rows.filter(missing)
+            alsoCheck(pending)
+            after = id(rows.last())
+            if (pending.isNotEmpty()) {
+                queue.discover(kind, pending.map(id).toLongArray(), after)
+                checkpoint = after
             }
-            if (checkpoint != after) queue.discover(kind, longArrayOf(), after)
-        } finally {
-            query.close()
+            if (rows.size < PAGE) break
         }
+        if (checkpoint != after) queue.discover(kind, longArrayOf(), after)
     }
 
     private fun pending(tickets: List<NasOutbox.Ticket>): List<Item> {

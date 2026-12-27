@@ -5,6 +5,8 @@ on:
         tags:
             - "v*"
             - "[0-9]+.*"
+            # Custom releases use locally signed APKs and this fork's release page.
+            - "!v*-custom"
     workflow_dispatch:
         inputs:
             tag_name:

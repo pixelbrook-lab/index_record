@@ -435,19 +435,23 @@ internal object NasSyncManager {
     }
 
     @Synchronized
-    private fun publishPending(store: BoxStore, ledger: NasSyncStateStore) {
+    private fun publishPending(store: BoxStore, ledger: NasSyncStateStore, includeLocalTotal: Boolean = false) {
         val queue = ledger.outbox ?: return
-        val count = store.boxFor(UniversalRecord::class.java).count()
+        // On large ObjectBox stores count() can fault in most of data.mdb.
+        // Background workers only need the independently persisted outbox counts.
+        val count = if (includeLocalTotal || _dashboardState.subscriptionCount.value > 0) {
+            store.boxFor(UniversalRecord::class.java).count()
+        } else null
         val state = queue.status()
         val reliable = state.countsReliable && !ledger.corruptProtected
         _outboxStatus.value = state.copy(countsReliable = reliable, lastIssue = _syncStatus.value.lastError)
         _dashboardState.update {
-            it.copy(localTotalRecords = count, pendingLocalRecords = state.pendingRecords,
-                pendingLocalSnapshots = state.pendingSnapshots, countsReliable = reliable)
+            it.copy(localTotalRecords = count ?: it.localTotalRecords, pendingLocalRecords = state.pendingRecords,
+                pendingLocalSnapshots = state.pendingSnapshots, countsReliable = reliable && count != null)
         }
     }
 
-    private suspend fun refreshQueue(store: BoxStore, ledger: NasSyncStateStore) {
+    private suspend fun refreshQueue(store: BoxStore, ledger: NasSyncStateStore, includeLocalTotal: Boolean = false) {
         try {
             if (syncMutex.tryLock()) {
                 try {
@@ -457,7 +461,7 @@ internal object NasSyncManager {
                     syncMutex.unlock()
                 }
             }
-            publishPending(store, ledger)
+            publishPending(store, ledger, includeLocalTotal)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -540,7 +544,8 @@ internal object NasSyncManager {
         val now = System.currentTimeMillis()
         val prev = _dashboardState.value
         if (!force && prev.loading) return prev
-        if (!force && prev.lastCheckedAt > 0L && now - prev.lastCheckedAt in 0L until DASHBOARD_MIN_REFRESH_MS) {
+        if (!force && prev.countsReliable && prev.lastCheckedAt > 0L &&
+            now - prev.lastCheckedAt in 0L until DASHBOARD_MIN_REFRESH_MS) {
             return prev
         }
         _dashboardState.update { it.copy(loading = true) }
@@ -552,7 +557,7 @@ internal object NasSyncManager {
             return _dashboardState.value
         }
         try {
-            stateStore?.let { refreshQueue(store, it) }
+            stateStore?.let { refreshQueue(store, it, includeLocalTotal = true) }
             val remote = runCatching {
                 val revision = archives.binding.revision
                 val response = apiClient.fetchSyncStatus(cfg, forceRefresh = force)

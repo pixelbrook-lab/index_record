@@ -193,7 +193,7 @@ internal class NasSyncStateStore(private val file: File, internal val outbox: Na
         val base = readCheckpoint()
         if (outbox?.exists == true && !corruptProtected) {
             if (recoveredFromBackup || (!file.isFile && outbox.hasCheckpoint())) outbox.markForReconciliation()
-            val replayed = outbox.replay(base)
+            val replayed = outbox.replayUnpublished(base)
             dirty = replayed !== base
             cached = replayed
             return replayed
@@ -379,9 +379,11 @@ internal class NasSyncStateStore(private val file: File, internal val outbox: Na
         var version: Int? = null
         var lastSyncAt = 0L
         var lastAckedCaptureTime = 0L
-        val ackedRecords = LinkedHashMap<String, Long>()
-        val ackedRecordSignatures = LinkedHashMap<String, String>()
-        val ackedSnaps = LinkedHashSet<String>()
+        // Build the live index once while parsing. Standalone stores still get
+        // ordered snapshots via ackMap/ackSet.
+        val ackedRecords = ackMap(emptyMap<String, Long>())
+        val ackedRecordSignatures = ackMap(emptyMap<String, String>())
+        val ackedSnaps = ackSet(emptySet())
 
         BufferedReader(InputStreamReader(FileInputStream(target), Charsets.UTF_8), 32 * 1024).use { br ->
             JsonReader(br).use { reader ->

@@ -558,7 +558,7 @@
     <string name="about_github">GitHub 仓库</string>
     <string
         name="about_github_url"
-    >https://github.com/zimya/index_record</string>
+    >https://github.com/pixelbrook-lab/index_record</string>
     <string name="about_telegram">Telegram 群组</string>
     <string name="about_telegram_url">https://t.me/index_record_group</string>
     <string name="about_licenses">开源许可列表</string>
