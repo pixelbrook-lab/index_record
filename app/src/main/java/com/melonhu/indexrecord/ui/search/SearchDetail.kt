@@ -47,6 +47,7 @@ import com.melonhu.indexrecord.search.SearchTextAnchor
 import com.melonhu.indexrecord.search.SearchTextMatch
 import com.melonhu.indexrecord.search.match
 import com.melonhu.indexrecord.ui.detail.DetailOverlayHost
+import com.melonhu.indexrecord.ui.reading.LocalPassageReader
 import com.melonhu.indexrecord.viewmodel.DetailNavigationEntry
 import com.melonhu.indexrecord.viewmodel.DetailNavigationViewModel
 
@@ -156,7 +157,12 @@ internal fun SearchableRecordText(
     record: RecordContent, presentation: RecordBodyPresentation, onImageClick: (List<String>, Int) -> Unit
 ) {
     val body = LocalSearchBody.current?.takeIf { it.anchor.record == record.identity }
-    val marker: (@Composable (AnnotatedString) -> MarkdownMark?)? = if (body == null) null else { text -> body.mark(text) }
+    val passage = LocalPassageReader.current?.takeIf { it.key.identity == record.identity }
+    val marker: (@Composable (AnnotatedString) -> MarkdownMark?)? =
+        if (body == null && passage == null) null else { text ->
+            val mark = body?.mark(text)
+            passage?.observe(text, mark) ?: mark
+        }
     CompositionLocalProvider(LocalMarkdownMarker provides marker) {
         RenderMarkdownText(
             markdown = presentation.content,

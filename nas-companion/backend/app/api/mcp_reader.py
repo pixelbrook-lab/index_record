@@ -24,9 +24,10 @@ from starlette.responses import JSONResponse
 from app import __version__
 from app.db.archive_identity import ArchiveMismatch, read_identity
 from app.mcp_access import Grant
-from app.reader_models import IMAGE_TOOL, TOOLS
+from app.reader_models import IMAGE_TOOL, PICTURE_SEARCH_TOOL, TOOLS
 from app.services import reader_content as content
 from app.services import reader_queries as queries
+from app.services import reader_research as research
 from app.services.reader_content import ReaderError
 
 LOG = logging.getLogger("index_record_nas.mcp")
@@ -133,12 +134,12 @@ def _sync(services, grant, origin, name, arg):
             return queries.projects(c, arg, origin)
         if name == "recap":
             return queries.recap(c, arg)
-    raise ReaderError("未开放此工具。")
+        return research.library_query(c, name, arg, origin)
 
 
 def _server(services, originals, slots):
     origin = _origin()
-    catalog = TOOLS | ({"image": IMAGE_TOOL} if originals else {})
+    catalog = TOOLS | ({"image": IMAGE_TOOL, "find_by_image": PICTURE_SEARCH_TOOL} if originals else {})
     server = Server("index-record", version=__version__, instructions=NOTE)
     descriptors = [
         types.Tool(
@@ -172,6 +173,10 @@ def _server(services, originals, slots):
                 await asyncio.to_thread(services.archive_db.identity, grant.guard)
                 if name == "search":
                     result = await queries.search(services, arg, origin)
+                elif name in ("evidence_pack", "find_by_clue"):
+                    result = await research.multi_search(services, grant.guard, name, arg, origin)
+                elif name == "find_by_image" and grant.originals:
+                    result = await research.image_matches(services, arg, origin)
                 else:
                     result = await asyncio.to_thread(
                         _sync, services, grant, origin, name, arg

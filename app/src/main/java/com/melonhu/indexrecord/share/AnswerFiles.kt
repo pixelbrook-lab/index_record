@@ -143,7 +143,7 @@ internal object AnswerFiles {
         return meta.outMimeType
     }
 
-    private fun equation(context:Context,formula:String,block:Boolean):AnswerWeb.FormulaImage? = runCatching {
+    internal fun equation(context:Context,formula:String,block:Boolean):AnswerWeb.FormulaImage? = runCatching {
         require(formula.length in 1..4000)
         RaTeXFontLoader.ensureLoaded(context)
         val parsed=RaTeXEngine.parseBlocking(formula,block,Color.rgb(30,40,52))

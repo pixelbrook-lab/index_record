@@ -3,7 +3,7 @@
   <h1>小茵记录 · Index Record</h1>
   <p>
     <a href="https://github.com/pixelbrook-lab/index_record/releases/latest"><img alt="Android 版本" src="https://img.shields.io/github/v/release/pixelbrook-lab/index_record?label=Android"></a>
-    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.6.0"><img alt="NAS 1.6.0" src="https://img.shields.io/badge/NAS-1.6.0-2496ED"></a>
+    <a href="https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.9.0"><img alt="NAS 1.9.0" src="https://img.shields.io/badge/NAS-1.9.0-2496ED"></a>
     <a href="https://github.com/pixelbrook-lab/index_record/releases"><img alt="下载次数" src="https://img.shields.io/github/downloads/pixelbrook-lab/index_record/total"></a>
     <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/github/license/pixelbrook-lab/index_record"></a>
     <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-3DDC84">
@@ -15,7 +15,23 @@
 
 本分支基于 [zimya/index_record](https://github.com/zimya/index_record)，增加了小红书和 Stage1st 适配、知乎回答分享、息屏索引和 HyperOS 离线队列补传。另附一套可选的 [NAS 服务](nas-companion/README.md)，用 Docker Compose 部署，提供原图归档、远程检索和 Web 阅览室。手机端可以独立使用。
 
-**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.6.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.6.0) · [接入 MCP](nas-companion/mcp/README.md) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
+**[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.9.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.9.0) · [接入 MCP](nas-companion/mcp/README.md) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
+
+## 0.19.0 · 查原帖、追踪回复与整理资料
+
+手机可以接收系统分享的文字、链接和图片。长文支持收藏段落、写批注和回到原文，论坛主帖、单层回复及本机历史快照可以单独导出为离线网页。配对 [NAS 1.9.0](nas-companion/README.md) 后，手机与网页共用讨论分支、摘录、项目状态和专题。升级前保留原有数据卷。
+
+| 入口 | 用法 |
+| --- | --- |
+| 搜索 → 查链接，或系统分享 → 小茵 · 查原帖 | 在已归档的正文和来源地址中找记录。支持知乎回答、S1 主题、GitHub 仓库等常见链接。不访问原站，也不会自动展开短链接。 |
+| 搜索 → 以图搜图 | 从相册选图或分享图片给小茵。文字在手机上识别，点识别行可以编辑后检索。主动查图时向配对的 NAS 发送文件指纹和去除元数据的缩略图，可按同图、近似图和本地视觉索引找出处。查询图片不写进归档。 |
+| 搜索 → 历史正文 | 查找过去收录的标题和正文，打开匹配的那次收录。只搜本机时不查询 NAS。 |
+| 详情 → 分支与精简阅读 | 从选中的楼层或回答沿回复和引用看后续，也可以切换到整个主题。按原作者、配图、链接、长度或版本数筛选。关注后到「阅读 → 特别关注」查看分支新增和补录。依赖已收录的关系，不会主动轮询原站。 |
+| 详情右上角 → 段落与续读 | 滚动后记下正文位置。「选段收藏」可保存原文与批注，在「阅读 → 摘录」查看。按引文和前后文找回位置，当前版本无法唯一定位时保留摘录。 |
+| 详情右上角 → 分享 | 支持单篇内容和本机历史快照。通用分享只用手机缓存，静态配图会重新编码。历史快照默认只用当次文字，手动加入的缓存图无法保证与当时一致。知乎回答和小红书图文仍使用各自的排版。 |
+| 阅读 → 资料库 | 按仓库归并 GitHub 地址、标记使用状态、查资源出处。专题可以手动固定内容，也能按关键词自动收录。年度回顾按北京时间分别统计主动打开和采集量。 |
+
+手机端的分支、专题和跨设备续读需要开启 NAS 详情回源。重要摘录保存在手机的私有目录，联网同步受现有自动同步、Wi-Fi 和充电条件约束。未开启同步时请勿把本机摘录视为已备份。
 
 ## 0.16.1 · 减少后台启动开销
 
@@ -43,7 +59,7 @@ NAS 另提供[只读 MCP 服务](nas-companion/mcp/README.md)，支持分段取�
 2. 安装后，在支持 LibXposed API 102 的框架中启用「小茵记录」，例如 LSPosed Next 或 JingMatrix Vector。只勾选需要记录的应用。
 3. 完全退出并重新打开勾选的应用。浏览内容后，打开小茵查看收录结果。更新模块后也需要重启对应应用。
 
-0.16.1 的版本代码为 230，沿用本分支签名。使用本分支 0.16.0 的设备可直接覆盖安装。通过 ADB 安装时建议使用 `adb install -r --no-incremental`，避免部分框架无法加载增量安装的模块。
+0.19.0 的版本代码为 231，沿用本分支签名。已使用本分支旧版的设备可直接覆盖安装。通过 ADB 安装时建议使用 `adb install -r --no-incremental`，避免部分框架无法加载增量安装的模块。
 
 通用包包含 ARM64、ARMv7、x86_64 和 x86 四种架构。32 位 ARM 和 x86 缺少 LiteRT-LM 原生库，32 位 x86 还缺少 USearch 和公式渲染原生库。需要本地语义检索时建议使用 64 位设备。
 
@@ -71,7 +87,7 @@ NAS 另提供[只读 MCP 服务](nas-companion/mcp/README.md)，支持分段取�
 - **只看主内容**　只搜索视频、回答、原帖等主要内容。取消后评论和楼层重新参与检索。选择「按讨论」会记住这一浏览方式，按需扩大候选范围后再归并，每个检索来源最多取 200 条。点开文字命中可定位到正文，返回时保留列表位置。
 - **只搜本机**　搜索页顶端的开关只控制检索，开启后不向 NAS 发送搜索词。自动同步使用独立设置。只在 NAS 保存的内容需要联网才能取回。
 - **本机索引进度**　配对 NAS 并启用远程检索后，搜索页默认隐藏本机索引进度和模型下载入口。在「设置 → 搜索」或「NAS 伴生协同 → 同步与检索」打开「联合搜索时显示本机索引进度」即可恢复。切到「只搜本机」也能临时查看。这项设置不影响索引任务和同步。
-- **模型冷启动**　远程文本语义和图片语义检索最多等 45 秒。正文、OCR 仍按原来的时限先返回。切换关键词会取消旧请求。
+- **模型冷启动**　搜索页在前台停留后，小茵会按已选检索通道提示 NAS 预热本地模型。提示只含通道，不带输入文字。只搜本机或只选择精确匹配时不预热。远程文本语义和图片语义检索最多等 45 秒。正文、OCR 仍按原来的时限先返回。切换关键词会取消旧请求。
 - **连接异常**　网络超时或 NAS 繁忙时会保留可用结果并给出重试入口。授权失效时请检查配对信息。图片和语义能力取决于当前设备或 NAS 的模型及索引状态。
 
 新版本保留未上传的本机记录，并针对近期尚未完成全文索引的条目做小范围补查。搜索结果按平台与原始内容编号去重，不拼接两套数据库的自增编号。
@@ -224,7 +240,7 @@ Android 源码在 [app/](app/)，使用 Kotlin、Java 和 Jetpack Compose。以�
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-`versionCode` 取自 `git rev-list --count HEAD`，0.16.1 的最低版本代码为 230。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
+`versionCode` 取自 `git rev-list --count HEAD`，0.19.0 的最低版本代码为 231。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
 
 [NAS 后端](nas-companion/backend/)使用 Python 3.11 或以上版本，建议在虚拟环境中安装依赖。[前端](nas-companion/frontend/)使用 React、TypeScript 和 Vite，构建脚本同时执行类型检查。
 

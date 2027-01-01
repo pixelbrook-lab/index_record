@@ -3,6 +3,7 @@ import { Clock, Search, Sparkles, Trash2, X } from 'lucide-react';
 import type { PlatformsSummary, SearchSortMode } from '../api/client';
 import { formatDateInputValue, platformDisplayName } from '../utils/format';
 import { attachDialogLightDismiss } from '../utils/sanitize';
+import { warmOnIntent } from '../api/warmup';
 
 export interface ActiveSearchQuery {
   query: string;
@@ -141,6 +142,7 @@ export const CommandSearchModal: React.FC<CommandSearchModalProps> = ({
           </h1>
           <input
             ref={inputRef}
+            onFocus={e => warmOnIntent(e.currentTarget, draft.sources)}
             type="text"
             inputMode="search"
             value={draft.query}

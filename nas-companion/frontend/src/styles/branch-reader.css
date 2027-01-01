@@ -1,0 +1,47 @@
+.branch-dialog .branch-options {
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.branch-dialog .branch-options select {
+  max-width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+.branch-dialog .branch-summary {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 14px 16px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-md);
+}
+.branch-dialog .branch-anchor {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font: 500 16px/1.65 var(--font-serif);
+}
+.branch-dialog .branch-unread {
+  margin: 0;
+  color: var(--accent);
+  font-weight: 600;
+}
+.branch-dialog .branch-summary .lib-actions,
+.branch-dialog .activity-item .lib-actions {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.branch-dialog .branch-summary summary {
+  cursor: pointer;
+  color: var(--ink-secondary);
+}
+@media (max-width: 560px) {
+  .branch-dialog .branch-options select { min-height: 40px; flex: 1 1 auto; }
+  .branch-dialog .branch-summary { padding: 12px; }
+}

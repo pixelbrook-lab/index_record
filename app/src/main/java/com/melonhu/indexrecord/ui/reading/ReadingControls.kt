@@ -43,7 +43,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
-private fun currentShelf(archive: String): Boolean {
+internal fun currentShelf(archive: String): Boolean {
     val entry = LocalViewModelStoreOwner.current as? DetailNavigationEntry ?: return true
     SideEffect { entry.attachReadingArchive(archive) }
     return entry.readingArchive.isBlank() || entry.readingArchive == archive
@@ -90,6 +90,7 @@ internal fun ReadingToolbar(record: RecordContent, topic: String? = null, privat
         if (privateCopy == null) FocusButton(record, topic ?: entry?.readingTopic)
         OfflineChip(key, record, topic ?: entry?.readingTopic, privateCopy != null)
         if (privateCopy == null) ReadingActions(record)
+        if (privateCopy == null && access.research) com.melonhu.indexrecord.ui.research.AddToTopic(record)
     }
 }
 

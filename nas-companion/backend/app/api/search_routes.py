@@ -7,10 +7,12 @@ from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 
 from app.api.deps import AppContainer, get_container, require_archive
+from app.api.lookup_routes import router as lookup_router
 from app.db.archive_identity import ArchiveGuard
 from app.search.hybrid_search import ALL_SOURCES, SearchRequestParams
 
 router = APIRouter(prefix="/api/v1", tags=["search"])
+router.include_router(lookup_router)
 
 
 class SearchPayload(BaseModel):

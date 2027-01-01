@@ -37,9 +37,12 @@ internal object NasReadingTransport {
         cfg: NasConfigSnapshot, path: String, payload: JsonObject, expectedArchiveId: String? = null
     ): JsonObject = request(cfg, path, emptyMap(), payload, expectedArchiveId)
 
+    suspend fun delete(cfg: NasConfigSnapshot, path: String, expectedArchiveId: String): JsonObject =
+        request(cfg, path, emptyMap(), null, expectedArchiveId, delete = true)
+
     private suspend fun request(
         cfg: NasConfigSnapshot, path: String, params: Map<String, String>, payload: JsonObject?,
-        expectedArchiveId: String?
+        expectedArchiveId: String?, delete: Boolean = false
     ): JsonObject {
         val binding = NasSyncManager.archives.binding
         val archive = expectedArchiveId ?: binding.requireWrite(cfg).id
@@ -54,7 +57,8 @@ internal object NasReadingTransport {
         return client.searchRequest(NasSyncManager.resolver, cfg, { base ->
             verify()
             Request.Builder().url(url(base, path, params)).apply {
-                if (payload != null) put(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (delete) delete()
+                else if (payload != null) put(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             }
         }) {
             verify()

@@ -74,6 +74,9 @@ internal fun FocusList(
                     FilterChip(selected = muted, onClick = { muted = !muted },
                         label = { Text(stringResource(R.string.focus_muted)) })
                 }
+                if (section == FocusSection.FOLLOWED && access.branches) {
+                    BranchShelf(access, open)
+                }
                 if (!access.supportsActivity || unavailable) {
                     Text(stringResource(if (unavailable) R.string.focus_refresh_failed else R.string.focus_local),
                         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,

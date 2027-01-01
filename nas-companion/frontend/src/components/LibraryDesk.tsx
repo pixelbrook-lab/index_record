@@ -1,25 +1,32 @@
 import {ReadingShelf} from './ReadingTools';
+import type {JumpToPassage} from './PassageTools';
 import type {OpenDiscussion} from '../api/discussion';
 import React,{useEffect,useRef,useState} from 'react';
-import {Archive,BookMarked,CalendarDays,ChartColumn,ChevronRight,FolderPlus,History,Images,Link2,Menu,ScanSearch,ShieldCheck,Trash2,UploadCloud} from 'lucide-react';
+import {Archive,BookMarked,CalendarDays,ChartColumn,ChevronRight,FolderPlus,History,Images,Link2,Menu,ScanSearch,ShieldCheck,Trash2,UploadCloud,FolderOpen,GitBranch,ChartSpline} from 'lucide-react';
 import type {ActiveSearchQuery} from './CommandSearchModal';
-import {type Page,type Tab,type Reader,type Source,type Picture,lib,useRead,send} from '../api/library';
-import {formatTime,platformDisplayName,safeExternalHref} from '../utils/format';
-import {Notice,Pages,VersionList} from './LibraryReader';
+import {type Tab,type Reader,type Picture,lib,useRead,send} from '../api/library';
+import {formatTime,platformDisplayName} from '../utils/format';
+import {Notice,VersionList} from './LibraryReader';
 import {MaintenanceBoard,MediaRepair} from './Preservation';
 import {StorageBoard} from './StorageBoard';
 import {CollectionStats} from './CollectionStats';
 import {CaptureCalendar} from './CaptureCalendar';
+import {ProjectShelf,ResourceLinks} from './ResearchShelf';
+import {ResearchTopics} from './ResearchTopics';
+import {AnnualReview} from './AnnualReview';
+import '../styles/research.css';
 
 type Folder={id:number;name:string;filters:ActiveSearchQuery};
-type Link=Source & {url:string;host:string;category:string;preview:string};
 const groups:[Tab,string,typeof Menu][][]=[
-  [['calendar','收录日历',CalendarDays],['versions','历史版本',History],['pictures','以图搜图',Images],['stats','收录统计',ChartColumn]],
-  [['reading','阅读与收藏',History],['folders','智能文件夹',BookMarked],['links','资源链接',Link2]],
+  [['calendar','收录日历',CalendarDays],['versions','历史版本',History],['pictures','以图搜图',Images],['stats','收录统计',ChartColumn],['annual','年度回顾',ChartSpline]],
+  [['reading','阅读与收藏',History],['collections','专题',FolderOpen],['folders','智能文件夹',BookMarked],['projects','GitHub 项目',GitBranch],['links','资源链接',Link2]],
   [['storage','空间分析',ChartColumn],['media','缺图修复',ScanSearch],['backup','备份与校验',ShieldCheck]]
 ];
 const titles=['时光机','资料库','数据管理'];
 const tip:Record<Tab,string>={
+  collections:'手动固定重要条目，也可按关键词自动收集跨平台资料',
+  projects:'归并帖子和回复中出现的 GitHub 仓库，保留讨论出处',
+  annual:'按北京时间回看每月收录和主动打开的讨论',
   calendar:'按日期回到当时的收录现场',versions:'找回后来被改写的段落',pictures:'从已有图片或本地文件追溯出处',
   reading:'接着上次打开的回答或楼层阅读，整理手机和网页的收藏',folders:'保存检索条件，打开时自动纳入新内容',links:'从正文和回复中提取的外部链接',stats:'按平台和时段观察收录情况',
   media:'按来源查看下载异常，选择重试或手动补图',storage:'查看原图和索引占用，不会删除文件',backup:'独立备份、恢复演练与文件校验'
@@ -66,23 +73,6 @@ function Folders({search}:{search:(q:ActiveSearchQuery)=>void}){
       <div className="lib-actions">{remove===x.id?<><button className="btn" onClick={()=>discard(x.id)}>确认移除文件夹</button><button className="btn" onClick={()=>select(0)}>取消</button></>:
         <button className="lib-inline" onClick={()=>search(x.filters)}>查看最新结果 <ChevronRight size={14}/></button>}</div>
     </div>)}</div>
-  </div>
-}
-
-function ResourceLinks({q,platform,onRecord}:{q:string;platform:string;onRecord:(id:number)=>void}){
-  const [page,set]=useState(0),[cat,filter]=useState('');
-  const {data,error}=useRead<Page<Link>>('/resources?'+new URLSearchParams({q,platform,category:cat,page:String(page)}));
-  return <div className="lib-stack">
-    <div className="lib-actions">{[['','全部'],['code','代码仓库'],['file','文件'],['web','其他网页']].map(([id,name])=>
-      <button key={id} className={'pill-btn '+(id===cat?'active':'')} onClick={()=>{set(0);filter(id)}}>{name}</button>)}
-      <small className="lib-meta">{data?.total??'…'} 处引用 · 未自动访问外部网站</small></div>
-    {(!data||!data.items.length)&&<Notice empty={!!data} error={error}/>}
-    <div className="lib-rows">{data?.items.map(r=><div key={r.recordId+r.url} className="lib-row">
-      <div className="lib-row-head"><b>{r.host}</b><span>{platformDisplayName(r.platform)} · {formatTime(r.time)}</span></div>
-      <a className="lib-link" href={safeExternalHref(r.url)||undefined} target="_blank" rel="noreferrer noopener">{r.url}</a>
-      <button className="lib-path" onClick={()=>onRecord(r.recordId)}>出处 · {r.title||r.preview||r.author||'查看讨论'} <ChevronRight size={13}/></button>
-    </div>)}</div>
-    {data&&<Pages page={page} total={data.total} size={data.size} change={set}/>}
   </div>
 }
 
@@ -143,7 +133,7 @@ function Pictures({id,onRecord,onSimilar}:{id?:number;onRecord:(id:number)=>void
 
 interface Props{
   open:OpenDiscussion;
-  jump:(id:number)=>void;
+  jump:JumpToPassage;
   tab:Tab;change:(t:Tab)=>void;platforms:string[];similar? :number;
   onSimilar:(id:number)=>void;read:(r:Reader)=>void;search:(q:ActiveSearchQuery)=>void;menu:()=>void;
 }
@@ -159,8 +149,9 @@ export function LibraryDesk({open,jump,tab,change,platforms,similar,onSimilar,re
   },[state.data,state.error]);
   const record=(id:number)=>read({type:'thread',id});
   const group=groups[section];
-  const showForm=tab==='links'||tab==='versions';
-  const needIndex=['calendar','versions','links','stats'].includes(tab);
+  const showForm=tab==='links'||tab==='versions'||tab==='projects';
+  const needIndex=['calendar','versions','links','stats','projects','collections','annual'].includes(tab);
+  const hint=tab==='links'?'搜索网址、标题或作者':tab==='projects'?'搜索仓库名称或提到它的文字':'搜索以往版本里出现过的文字';
   return <section className="lib-desk">
     <header className="lib-top">
       <div className="lib-actions"><button className="btn-icon mobile-only" onClick={menu} aria-label="打开菜单"><Menu size={19}/></button>
@@ -170,8 +161,8 @@ export function LibraryDesk({open,jump,tab,change,platforms,similar,onSimilar,re
     </header>
     <div className="lib-scroll" key={tab}><div className="lib-wrap">
       <div className="lib-intro"><span>{tip[tab]}</span><span className="lib-edition">小茵阅览室</span></div>
-      {showForm&&<form className="lib-actions lib-controls" onSubmit={e=>{e.preventDefault();commit(query.trim())}}>
-        <input type="search" className="lib-input" placeholder={tab==='links'?'搜索链接、站点或标题':'搜索以往版本里出现过的文字'} maxLength={200}
+      {showForm&&<form className={'lib-actions lib-controls'+(tab==='versions'?'':' rs-filters')} onSubmit={e=>{e.preventDefault();commit(query.trim())}}>
+        <input type="search" className="lib-input" aria-label={hint} placeholder={hint} maxLength={200}
           value={query} onChange={e=>{input(e.target.value);if(!e.target.value)commit('')}}/>
         <select className="lib-input" aria-label="选择平台" value={platform} onChange={e=>filter(e.target.value)}>
           <option value="">全部平台</option>{platforms.map(p=><option key={p} value={p}>{platformDisplayName(p)}</option>)}
@@ -184,9 +175,12 @@ export function LibraryDesk({open,jump,tab,change,platforms,similar,onSimilar,re
         {tab==='calendar'&&<CaptureCalendar onRecord={record} onVersion={id=>read({type:'article',id})}/>}
         {tab==='versions'&&<VersionList key={q+platform+changed} q={q} changed={changed} platform={platform} onOpen={read}/>}
         {tab==='stats'&&<CollectionStats onRecord={record}/>}
+        {tab==='annual'&&<AnnualReview onRecord={record}/>}
         {tab==='pictures'&&<Pictures id={similar} onSimilar={onSimilar} onRecord={record}/>}
         {tab==='reading'&&<ReadingShelf open={open} onRecord={record} jump={jump}/>}
         {tab==='folders'&&<Folders search={search}/>}
+        {tab==='collections'&&<ResearchTopics onRecord={record}/>}
+        {tab==='projects'&&<ProjectShelf key={q+'|'+platform} q={q} platform={platform} onRecord={record}/>}
         {tab==='links'&&<ResourceLinks key={q+platform} q={q} platform={platform} onRecord={record}/>}
         {tab==='storage'&&<StorageBoard onSimilar={onSimilar} onRecord={record}/>}
         {tab==='media'&&<MediaRepair platforms={platforms} onRecord={record}/>}

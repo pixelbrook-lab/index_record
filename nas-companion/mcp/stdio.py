@@ -36,6 +36,17 @@ ALLOWED = frozenset(
         "changes",
         "projects",
         "recap",
+        "find_by_url",
+        "find_by_clue",
+        "related",
+        "thread_digest",
+        "branch_updates",
+        "resource_search",
+        "topic_timeline",
+        "collection_read",
+        "archive_diff",
+        "evidence_pack",
+        "annual_review",
     }
 )
 
@@ -119,7 +130,7 @@ async def connect(url, token):
 
 
 async def proxy(options, token):
-    bound = ALLOWED | ({"image"} if options.originals else set())
+    bound = ALLOWED | ({"image", "find_by_image"} if options.originals else set())
     async with connect(options.url, token) as upstream:
         routes = {}
         catalog = []

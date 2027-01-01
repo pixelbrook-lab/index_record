@@ -36,7 +36,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal data class ShelfAccess(
     val archive: String = "", val connected: Boolean = false,
-    val supportsActivity: Boolean = false, val supportsHistory: Boolean = false
+    val supportsActivity: Boolean = false, val supportsHistory: Boolean = false, val branches: Boolean = false,
+    val passages: Boolean = false, val research: Boolean = false
 ) {
     fun canReadCopy(id: String) = archive.isNotBlank() && (id == archive || id == DEVICE_SHELF)
 }
@@ -63,6 +64,7 @@ internal object ReadingLibrary {
     fun init(context: Context) {
         app = context.applicationContext
         CollectionLibrary.init(app)
+        PassageLibrary.init(app)
         FocusLibrary.init(app)
         val binding = NasSyncManager.archives.binding
         scope.launch {
@@ -71,7 +73,8 @@ internal object ReadingLibrary {
                 val connected = state.condition == ArchiveCondition.READY &&
                     cfg.detailFallbackEnabled && binding.readId(cfg) == id
                 val support = features?.takeIf { connected && it.archive == id }
-                ShelfAccess(id, connected, support?.activity == true, support?.history == true)
+                ShelfAccess(id, connected, support?.activity == true, support?.history == true, support?.branches == true,
+                    support?.passages == true, support?.research == true)
             }.distinctUntilChanged().collect {
                 _access.value = it
                 if (it.connected) wake.trySend(Unit)
@@ -86,6 +89,7 @@ internal object ReadingLibrary {
                 val active = access.value
                 if (!active.connected || !canSendNow()) continue
                 try {
+                    if (active.passages && PassageLibrary.flush()) wake.trySend(Unit)
                     if (sync.flush(NasSettings.current(), active.archive) {
                             canSendNow() && access.value == active
                         }) wake.trySend(Unit)
@@ -128,6 +132,7 @@ internal object ReadingLibrary {
         if (!cfg.isConfigured || !cfg.detailFallbackEnabled) return
         val archive = NasSyncManager.archives.binding.readId(cfg) ?: return
         try {
+            while (PassageLibrary.flush(manual = true)) { /* drain this archive only */ }
             while (sync.flush(cfg, archive) {
                 NasSyncManager.archives.binding.readId(cfg) == archive && NasSettings.current().detailFallbackEnabled
             }) { /* bounded batches until the explicitly requested catch-up is complete */ }

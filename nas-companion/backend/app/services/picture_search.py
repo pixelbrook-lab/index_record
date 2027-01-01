@@ -57,7 +57,7 @@ def index_hashes(app, progress):
     return {"indexed": indexed, "skipped": skipped}
 
 
-def _rank(c, sha, fingerprint, vectors, limit):
+def _rank(c, sha, fingerprint, vectors, limit, source_limit=None):
     scores = {sha: ("exact", 1.0)}
     for row in c.execute("SELECT sha256,hash FROM photo_prints"):
         if row[0] == sha:
@@ -77,7 +77,7 @@ def _rank(c, sha, fingerprint, vectors, limit):
     keys = sorted(scores, key=lambda k: (order[scores[k][0]], -scores[k][1], k))[: max(limit * 4, 100)]
     marks = ",".join("?" for _ in keys)
     rows = c.execute(
-        f"""SELECT m.sha256,m.id AS mediaId,m.width,m.height,r.id AS recordId,r.platform,
+        f"""SELECT m.sha256,m.id AS mediaId,m.width,m.height,r.id AS recordId,r.platform,r.platform_id AS platformId,
       r.author_name AS author,r.capture_time AS time,
       substr(coalesce(nullif(r.title,''),r.plain_text),1,110) AS title FROM media_map m
       JOIN record_media rm ON rm.media_id=m.id JOIN records r ON r.id=rm.record_id
@@ -88,6 +88,8 @@ def _rank(c, sha, fingerprint, vectors, limit):
     seen = set()
     for row in rows:
         key = row["sha256"]
+        if source_limit and key in items and len(items[key]["sources"]) >= source_limit:
+            continue
         if (key, row["recordId"]) in seen:
             continue
         seen.add((key, row["recordId"]))
@@ -104,11 +106,12 @@ def _rank(c, sha, fingerprint, vectors, limit):
                 "sources": [],
             },
         )
-        item["sources"].append({k: row[k] for k in ("platform", "recordId", "author", "time", "title")})
+        item["sources"].append({k: row[k] for k in ("platform", "platformId", "recordId", "author", "time", "title")})
     return [items[k] for k in keys if k in items][:limit]
 
 
-async def find_pictures(app, *, raw=None, media_id=None, limit=24, use_remote=False):
+async def find_pictures(app, *, raw=None, media_id=None, limit=24, use_remote=False, original_sha=None,
+                        source_limit=None, visual=True):
     settings = app.settings_manager.get()
     if media_id is not None:
         row = await asyncio.to_thread(
@@ -134,12 +137,18 @@ async def find_pictures(app, *, raw=None, media_id=None, limit=24, use_remote=Fa
         *_, stored, image = await asyncio.to_thread(
             inspect_and_make_thumbnail, raw, max_pixels=settings.workers.max_image_pixels
         )
-        sha = hashlib.sha256(stored).hexdigest()
+        # Mobile clients can hash the original and send only a metadata-free preview.
+        sha = original_sha or hashlib.sha256(stored).hexdigest()
     fp = await asyncio.to_thread(phash, image)
     hits = []
     reason = ""
     cfg = settings.vision
-    vector = app.vector_store.active_info()["vision"]
+    if not visual:
+        items = await asyncio.to_thread(
+            app.archive_db.read, lambda c: _rank(c, sha, fp, hits, limit, source_limit)
+        )
+        return {"items": items, "notice": "", "external": False}
+    vector = (await asyncio.to_thread(app.vector_store.active_info))["vision"]
     if cfg.provider == "disabled" or not vector["count"]:
         reason = "视觉索引未就绪，已按文件与图片指纹匹配"
     elif cfg.provider != "local_onnx" and not use_remote:
@@ -155,5 +164,7 @@ async def find_pictures(app, *, raw=None, media_id=None, limit=24, use_remote=Fa
         except Exception:
             log.warning("Image embedding unavailable, using local matches")
             reason = "视觉检索暂不可用，已保留本地指纹和文件匹配结果"
-    items = await asyncio.to_thread(app.archive_db.read, lambda c: _rank(c, sha, fp, hits, limit))
+    items = await asyncio.to_thread(
+        app.archive_db.read, lambda c: _rank(c, sha, fp, hits, limit, source_limit)
+    )
     return {"items": items, "notice": reason, "external": cfg.provider not in ("disabled", "local_onnx")}

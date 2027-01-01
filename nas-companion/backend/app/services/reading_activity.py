@@ -62,6 +62,20 @@ def install_activity(c: sqlite3.Connection) -> None:
             PRIMARY KEY(platform,topic_id)
         ) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS idx_focus_state ON topic_focus(state,changed_at DESC);
+        -- A branch is anchored to one captured item. Topic memberships may be
+        -- repaired later, so the derived topic id never participates in this key.
+        CREATE TABLE IF NOT EXISTS branch_focus (
+            platform TEXT NOT NULL, platform_id TEXT NOT NULL,
+            followed_at INTEGER NOT NULL, baseline INTEGER NOT NULL,
+            PRIMARY KEY(platform,platform_id)
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_branch_focus_time ON branch_focus(followed_at DESC);
+        CREATE TRIGGER IF NOT EXISTS clear_branches_on_wipe
+        AFTER UPDATE OF uid ON archive_identity
+        WHEN old.uid!=new.uid AND new.records_count=0 AND new.snapshots_count=0
+        BEGIN
+            DELETE FROM branch_focus;
+        END;
         CREATE TRIGGER IF NOT EXISTS clear_activity_on_wipe
         AFTER UPDATE OF uid ON archive_identity
         WHEN old.uid!=new.uid AND new.records_count=0 AND new.snapshots_count=0

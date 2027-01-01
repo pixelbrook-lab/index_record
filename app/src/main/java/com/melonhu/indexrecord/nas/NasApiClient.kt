@@ -47,7 +47,11 @@ internal data class NasCapabilities(
     val archive: NasArchiveIdentity? = null,
     val verifyBatchLimit: Int = NasArchiveIntegrity.BATCH_LIMIT,
     val readingActivity: Int = 0,
-    val archiveHistory: Int = 0
+    val archiveHistory: Int = 0,
+    val branchTracking: Int = 0,
+    val archiveLookup: Int = 0,
+    val readingPassages: Int = 0,
+    val researchLibrary: Int = 0
 )
 
 internal data class NasPushResponse(
@@ -261,6 +265,10 @@ internal class NasApiClient(
                 discussionTopology = obj.intOrDefault("discussionTopology", 0),
                 readingActivity = obj.intOrDefault("readingActivity", 0),
                 archiveHistory = obj.intOrDefault("archiveHistory", 0),
+                branchTracking = obj.intOrDefault("branchTracking", 0),
+                archiveLookup = obj.intOrDefault("archiveLookup", 0),
+                readingPassages = obj.intOrDefault("readingPassages", 0),
+                researchLibrary = obj.intOrDefault("researchLibrary", 0),
                 archive = NasArchiveIdentity.parse(obj),
                 verifyBatchLimit = obj.intOrDefault("verifyBatchLimit", 200).coerceIn(1, 1000),
                 route = endpoint.route,
@@ -442,6 +450,22 @@ internal class NasApiClient(
                 missing = obj.stringList("missing")
             )
         }
+    }
+
+    internal suspend fun archiveLookup(
+        config: NasConfigSnapshot,
+        action: String,
+        payload: JsonObject = JsonObject(),
+        preview: ByteArray? = null,
+        sha: String? = null
+    ): JsonObject {
+        val client = if (preview == null) searchClient else modelSearchClient
+        return client.searchRequest(resolver, config, { base ->
+            Request.Builder().url("$base/api/v1/search/$action")
+                .post(preview?.toRequestBody("image/jpeg".toMediaType())
+                    ?: payload.toString().toRequestBody(jsonMediaType))
+                .apply { if (sha != null) header("X-Original-Sha256", sha) }
+        }) { it }
     }
 
     suspend fun searchFacets(config: NasConfigSnapshot): SearchFacets {

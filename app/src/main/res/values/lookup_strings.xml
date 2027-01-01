@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lookup_title">查找原帖</string>
+    <string name="lookup_share">小茵 · 查原帖</string>
+    <string name="lookup_image">以图搜图</string>
+    <string name="lookup_history">历史正文</string>
+    <string name="lookup_link">查链接</string>
+    <string name="lookup_post">文字与链接</string>
+</resources>

@@ -68,6 +68,21 @@
         />
 
         <activity
+            android:name=".ui.search.ArchiveLookupActivity"
+            android:label="@string/lookup_share"
+            android:theme="@style/Theme.Webrecorder"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
+
+        <activity
             android:name=".share.AnswerShareActivity"
             android:theme="@style/Theme.Webrecorder"
             android:exported="true"

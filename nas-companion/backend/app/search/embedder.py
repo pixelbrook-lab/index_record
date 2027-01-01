@@ -10,6 +10,7 @@ import os
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
@@ -54,7 +55,11 @@ def _ensure_custom_siglip2_int8_registered() -> None:
         if _CUSTOM_VISION_REGISTERED:
             return
         try:
-            from fastembed.common.model_description import CoreMLModel, DenseModelDescription, ModelSource
+            from fastembed.common.model_description import (
+                CoreMLModel,
+                DenseModelDescription,
+                ModelSource,
+            )
             from fastembed.image import siglip_embedding as img_siglip
             from fastembed.text import siglip_embedding as txt_siglip
 
@@ -119,6 +124,67 @@ class EmbeddingClient:
         self._onnx_vision_img_models: dict[str, Any] = {}
         self._onnx_vision_txt_models: dict[str, Any] = {}
         self._model_last_used: dict[str, float] = {}
+        self._warm_tasks: dict[str, asyncio.Task] = {}
+        self._warm_until: dict[str, tuple[str, float]] = {}
+
+    def schedule_warmup(self, settings, active: dict, sources: list[str]) -> list[str]:
+        """One short hint per active tower, never user text or arbitrary model downloads."""
+        started = []
+        for key, name, cfg in (
+            ("text", "TEXT_SEMANTIC", settings.embedding),
+            ("vision", "IMAGE_VISUAL", settings.vision),
+        ):
+            meta = active.get(key, {})
+            if name not in sources or not meta.get("count") or not cfg.model.strip():
+                continue
+            if cfg.provider == "ollama":
+                try:
+                    endpoint = urlsplit(cfg.base_url)
+                    if endpoint.hostname not in (
+                        "localhost", "127.0.0.1", "::1", "index-record-ollama", "host.docker.internal"
+                    ) or endpoint.username or endpoint.password:
+                        continue
+                except ValueError:
+                    continue
+            elif cfg.provider != "local_onnx":
+                continue
+            fp = cfg.fingerprint(effective_dim=meta["dimensions"])
+            if fp != meta.get("fingerprint"):
+                continue
+            prev, deadline = self._warm_until.get(key, ("", 0.0))
+            task = self._warm_tasks.get(key)
+            if (task and not task.done()) or (prev == fp and time.monotonic() < deadline):
+                continue
+            self._warm_until[key] = (fp, time.monotonic() + 60)
+            self._warm_tasks[key] = asyncio.create_task(self._warm_query(key, cfg))
+            started.append(name)
+        return started
+
+    async def _warm_query(self, key, cfg):
+        try:
+            if cfg.provider == "local_onnx":
+                # FastEmbed supports an offline-only session. Loading the requested query
+                # tower is sufficient; do not run a dummy inference or fetch a new model.
+                if key == "text":
+                    await asyncio.to_thread(self._get_local_onnx_model, cfg.model, offline=True)
+                else:
+                    await asyncio.to_thread(self._warm_vision, cfg.model)
+            else:
+                # Only the configured local Ollama companion receives a constant probe.
+                method = self.embed_query if key == "text" else self.embed_visual_query
+                await method("检索", cfg)
+        except Exception:
+            logger.info("Skipped optional %s model warm-up", key)
+
+    def _warm_vision(self, model_name):
+        # Do not evict an image tower currently doing image indexing or reverse search.
+        if not self._vision_infer_lock.acquire(blocking=False):
+            return
+        try:
+            if not self._onnx_vision_img_models:
+                self._get_local_vision_text_model(model_name, offline=True)
+        finally:
+            self._vision_infer_lock.release()
 
     def _prepare_onnx_cache_dir(self) -> str:
         cache_dir = os.environ.get("FASTEMBED_CACHE_PATH") or os.path.join(
@@ -143,7 +209,7 @@ class EmbeddingClient:
         except ValueError:
             return 2
 
-    def _get_local_onnx_model(self, model_name: str):
+    def _get_local_onnx_model(self, model_name: str, *, offline: bool = False):
         key = model_name or "BAAI/bge-small-zh-v1.5"
         with self._model_lock:
             self._model_last_used[f"txt:{key}"] = time.monotonic()
@@ -161,6 +227,7 @@ class EmbeddingClient:
                 cache_dir=cache_dir,
                 threads=self._onnx_threads(),
                 extra_session_options={"enable_cpu_mem_arena": False},
+                **({"local_files_only": True} if offline else {}),
             )
             self._onnx_models[key] = model
             return model
@@ -198,7 +265,7 @@ class EmbeddingClient:
             self._onnx_vision_img_models[img_id] = model
             return model
 
-    def _get_local_vision_text_model(self, model_name: str):
+    def _get_local_vision_text_model(self, model_name: str, *, offline: bool = False):
         _, txt_id = self._resolve_local_vision_pair(model_name)
         with self._model_lock:
             now = time.monotonic()
@@ -222,6 +289,7 @@ class EmbeddingClient:
                 cache_dir=cache_dir,
                 threads=self._onnx_threads(),
                 extra_session_options={"enable_cpu_mem_arena": False},
+                **({"local_files_only": True} if offline else {}),
             )
             self._onnx_vision_txt_models[txt_id] = model
             return model

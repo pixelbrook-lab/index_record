@@ -30,6 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.CompositionLocalProvider
+import com.melonhu.indexrecord.ui.reading.LocalPassageReader
+import com.melonhu.indexrecord.ui.reading.PassageAction
+import com.melonhu.indexrecord.ui.reading.rememberPassageReader
 
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.UniversalRecord
@@ -55,7 +60,7 @@ import androidx.compose.runtime.getValue
 
 
 internal fun recordDetailTitle(record: RecordContent): String {
-    val platform = PlatformCatalog.displayName(record.platform)
+    val platform = if (record.platform == "stage1st") "S1" else PlatformCatalog.displayName(record.platform)
     val type = recordTypeLabel(record)
     return "$platform · $type"
 }
@@ -78,6 +83,9 @@ fun RecordDetailScreen(
     val isRetrying by viewModel.isRetrying.collectAsState()
     val detailRecord = data.snapshot.record
     val comments = data.snapshot.comments
+    val showDiscussion = detailRecord.platform != "zhihu" || data.snapshot.rootRecord?.recordType !in setOf("article", "pin")
+    val passage = if (data.loadState == DetailLoadState.Ready)
+        rememberPassageReader(detailRecord, listState, if (showDiscussion) 2 else 1) else null
 
     val commentRows = rememberRecordDetailCommentRows(comments, commentSort, detailRecord)
     val replySection = replySectionPresentation(detailRecord, commentRows.size)
@@ -106,20 +114,23 @@ fun RecordDetailScreen(
                         IconButton(onClick = { XhsShareActivity.launch(host, detailRecord) }) {
                             Icon(Icons.Default.Share, contentDescription = "分享图文")
                         }
+                    } else {
+                        com.melonhu.indexrecord.share.ArchiveShareAction(detailRecord)
                     }
+                    if (passage != null) PassageAction(detailRecord, passage)
                     RecordHistoryAction(record)
                     SourceLinkAction(sourceLink, detailRecord.platform)
                 }
             )
         }
     ) { padding ->
-        val showDiscussion = detailRecord.platform != "zhihu" || data.snapshot.rootRecord?.recordType !in setOf("article", "pin")
         val details: @Composable () -> Unit = {
             RecordVisit(detailRecord, data.snapshot.rootRecord ?: data.snapshot.related?.record,
                 data.loadState == DetailLoadState.Ready)
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onGloballyPositioned { passage?.viewport = it }
                     .padding(horizontal = 16.dp),
                 state = listState
             ) {
@@ -134,7 +145,11 @@ fun RecordDetailScreen(
                 if (showDiscussion) {
                     item(key = "discussion-nav") { discussion(detailRecord) }
                 }
-                item { RecordDetailBody(detailRecord, onImageClick) }
+                item {
+                    CompositionLocalProvider(LocalPassageReader provides passage) {
+                        RecordDetailBody(detailRecord, onImageClick)
+                    }
+                }
                 item { RecordDetailMetadata(data.statistics, data.hasMetadata) }
                 // An absent question page already has a navigable directory above the answer.
                 if (detailRecord.platform != "zhihu" || detailRecord.recordType != "answer" ||

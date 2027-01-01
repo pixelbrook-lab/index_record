@@ -13,14 +13,22 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import __version__
-from app.api import drop_routes, library_routes, preservation_routes, reading_routes
+from app.api import (
+    branch_routes,
+    collections_routes,
+    drop_routes,
+    library_routes,
+    passage_routes,
+    preservation_routes,
+    reading_routes,
+)
 from app.api.activity_routes import router as activity_router
 from app.api.admin_routes import router as admin_router
 from app.api.auth_routes import router as auth_router
 from app.api.deps import AppContainer
 from app.api.history_routes import router as history_router
-from app.api.media_routes import router as media_router
 from app.api.mcp_reader import ReaderEndpoint
+from app.api.media_routes import router as media_router
 from app.api.records_routes import router as records_router
 from app.api.search_routes import router as search_router
 from app.api.sync_routes import router as sync_router
@@ -28,13 +36,15 @@ from app.config import DataPaths, SettingsManager, configure_logging, resolve_da
 from app.db.archive_db import ArchiveDB
 from app.db.archive_identity import ArchiveMismatch
 from app.db.fts_db import SearchFtsDB
-from app.mcp_access import ReaderKeys, router as reader_admin
+from app.mcp_access import ReaderKeys
+from app.mcp_access import router as reader_admin
 from app.search.embedder import EmbeddingClient
 from app.search.hybrid_search import HybridSearchService
 from app.search.vector_store import VectorStoreManager
 from app.security import LoginRateLimiter
 from app.services.backup_inbox import Inbox
 from app.services.reading_activity import install_activity
+from app.services.research_library import install_research
 from app.workers.manager import WorkerManager
 
 STRICT_CSP = (
@@ -62,6 +72,13 @@ class MobileReadCompression:
         ("GET", "/api/v1/library/focus/list"),
         ("GET", "/api/v1/library/changes"),
         ("GET", "/api/v1/library/history"),
+        ("GET", "/api/v1/library/branches/view"),
+        ("GET", "/api/v1/library/annual"),
+        ("GET", "/api/v1/library/projects"),
+        ("GET", "/api/v1/library/assets"),
+        ("GET", "/api/v1/library/passages"),
+        ("POST", "/api/v1/search/history"),
+        ("POST", "/api/v1/search/history/read"),
     })
 
     def __init__(self, app: ASGIApp):
@@ -146,6 +163,8 @@ def create_app(
     settings_manager = SettingsManager(paths)
     archive_db = ArchiveDB(paths.archive_db)
     archive_db.write(install_activity)
+    archive_db.write(install_research)
+    archive_db.write(passage_routes.install_passages)
     fts_db = SearchFtsDB(paths.fts_db)
     fts_db.repair_filter_metadata(paths.archive_db)
     fts_db.repair_ocr_links(archive_db)
@@ -227,6 +246,9 @@ def create_app(
     app.include_router(library_routes.router)
     app.include_router(reading_routes.router)
     app.include_router(activity_router)
+    app.include_router(passage_routes.router)
+    app.include_router(branch_routes.router)
+    app.include_router(collections_routes.router)
     app.include_router(history_router)
     app.include_router(library_routes.admin)
     app.include_router(preservation_routes.router)

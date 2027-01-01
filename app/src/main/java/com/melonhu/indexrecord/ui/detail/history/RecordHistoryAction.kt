@@ -34,8 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.material.icons.Icons
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -67,10 +71,9 @@ import java.util.Locale
 internal fun RecordHistoryAction(record: UniversalRecord) {
     var open by rememberSaveable(record.platform, record.platformId) { mutableStateOf(false) }
     val historyListState = rememberLazyListState()
-    TextButton(
-        onClick = { open = true },
-        modifier = Modifier.semantics { contentDescription = "查看此记录的历史快照" }
-    ) { Text("历史") }
+    IconButton(onClick = { open = true }) {
+        Icon(Icons.Outlined.History, contentDescription = "查看此记录的历史快照")
+    }
     if (!open) return
 
     val model: RecordHistoryViewModel = viewModel(
@@ -130,6 +133,11 @@ private fun RecordHistoryDialog(
                         title = when { diff != null -> "快照差异 · 旧 → 新"; snapshot != null -> "历史快照"; else -> "历史快照" },
                         onBack = back,
                         actions = {
+                            if (diff == null) snapshot?.let { selected ->
+                                androidx.compose.runtime.key(selected.key) {
+                                    com.melonhu.indexrecord.share.ArchiveShareAction(selected.record, historical = true)
+                                }
+                            }
                             if (diff != null) {
                                 TextButton(onClick = { showUnchanged = !showUnchanged }) {
                                     Text(if (showUnchanged) "只看差异" else "显示全部")

@@ -41,6 +41,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
@@ -161,6 +163,14 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
         viewModel.onSearchTabOpened()
     }
 
+    if (navigation.entries.isEmpty() && !showProgressSheet && !showDatePicker) {
+        SearchWarmup(host as? androidx.activity.ComponentActivity, nas, filter.sources, localOnly)
+    }
+    val openLookup: (LookupMode) -> Unit = { mode ->
+        keyboardController?.hide()
+        if (host != null) ArchiveLookupActivity.launch(host, mode, displayQuery)
+    }
+
     SearchDetailHost(navigation, viewModel.searchAnchor) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -222,11 +232,22 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     },
                     trailingIcon = {
                         if (query.isNotEmpty() || noteLink != null) {
-                            IconButton(onClick = { noteLink = null; input = TextFieldValue(); viewModel.updateQuery("") }) {
-                                Icon(
-                                    Icons.Default.Close,
-                                    contentDescription = stringResource(R.string.common_clear)
-                                )
+                            val hasUrl = remember(displayQuery) { PublicLink.from(displayQuery) != null }
+                            Row {
+                                IconButton(onClick = {
+                                    openLookup(if (hasUrl) LookupMode.POST else LookupMode.VERSIONS)
+                                }) {
+                                    Icon(
+                                        if (hasUrl) Icons.Outlined.Link else Icons.Outlined.History,
+                                        contentDescription = stringResource(if (hasUrl) R.string.lookup_link else R.string.lookup_history)
+                                    )
+                                }
+                                IconButton(onClick = { noteLink = null; input = TextFieldValue(); viewModel.updateQuery("") }) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = stringResource(R.string.common_clear)
+                                    )
+                                }
                             }
                         }
                     },
@@ -331,6 +352,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                     }
 
                     query.isBlank() -> {
+                        LookupShortcuts(openLookup)
                         if (searchHistory.isNotEmpty()) {
                             SearchHistorySection(
                                 history = searchHistory,

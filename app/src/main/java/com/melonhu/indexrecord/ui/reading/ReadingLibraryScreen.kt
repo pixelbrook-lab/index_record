@@ -17,6 +17,8 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,6 +41,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.markdown.RenderMarkdownDocument
 import com.melonhu.indexrecord.presentation.displayAuthor
 import com.melonhu.indexrecord.presentation.displayTime
@@ -57,9 +60,37 @@ import kotlinx.coroutines.CancellationException
 internal fun ReadingLibraryScreen(onBack: () -> Unit, onOpen: (UniversalRecord) -> Unit) {
     val access by ReadingLibrary.access.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var page by rememberSaveable(access.archive) { mutableStateOf("") }
+    val open = rememberReadingOpener(onOpen)
+    BackHandler(page.isNotBlank()) { page = "" }
+    if (page == "research") {
+        com.melonhu.indexrecord.ui.research.ResearchScreen({ page = "" }) { platform, id ->
+            open(RecordIdentity.of(platform,id))
+        }
+        return
+    }
+    if (page == "passages") {
+        Scaffold(contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = { DetailTopAppBar("我的摘录", { page = "" }) }) { padding ->
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                PassageShelf(access.archive) { p ->
+                    PassageJump.request(p)
+                    open(p.key.identity)
+                }
+            }
+        }
+        return
+    }
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        topBar = { DetailTopAppBar("阅读", onBack) }
+        topBar = {
+            DetailTopAppBar("阅读", onBack, actions = {
+                TextButton({ page = "passages" }) { Text("摘录") }
+                if (access.archive != DEVICE_SHELF && access.archive.isNotEmpty()) {
+                    TextButton({ page = "research" }) { Text("资料库") }
+                }
+            })
+        }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             PrimaryTabRow(selectedTabIndex = tab) {

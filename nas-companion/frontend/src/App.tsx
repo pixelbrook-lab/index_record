@@ -29,10 +29,12 @@ import { DiscussionReader } from './components/DiscussionReader';
 import { currentDiscussion, type DiscussionTarget } from './api/discussion';
 import { AuthGate } from './components/AuthGate';
 import { CommandSearchModal, type ActiveSearchQuery } from './components/CommandSearchModal';
+import { warmOnIntent } from './api/warmup';
 import { ControlCenter } from './components/ControlCenter';
 import { GalleryView, LightboxDialog, type LightboxSlide } from './components/GalleryView';
 import { RecordCard } from './components/RecordCard';
 import { RecordDetailPane, type RecordMutationPatch } from './components/RecordDetailPane';
+import type { PassageTarget } from './components/PassageTools';
 import { Sidebar, type NavView } from './components/Sidebar';
 import {
   applyThemeChoice,
@@ -142,8 +144,8 @@ export const App: React.FC = () => {
   function showTab(tab:Tab, media?:number){
     setMobileShowDetail(false);setFocusReading(false);setLibraryTab(tab);
     seed(media);setLightboxOpen(false);
-    setActiveView(['calendar','versions','pictures','stats'].includes(tab)?'time':
-                  ['reading','folders','links'].includes(tab)?'shelf':'manage');
+    setActiveView(['calendar','versions','pictures','stats','annual'].includes(tab)?'time':
+                  ['reading','folders','links','projects','collections'].includes(tab)?'shelf':'manage');
   }
   const [focusReading, setFocusReading] = useState(false);
 
@@ -183,9 +185,9 @@ export const App: React.FC = () => {
 
   // Detail & Lightbox
   const [selectedRecordId, setSelectedRecordId] = useState<number | null>(null);
-  const [opened, setOpened] = useState<{id: number; intent: OpenIntent}>();
-  const openRecord = useCallback((id: number) => {
-    setOpened({ id, intent: newOpening() });
+  const [opened, setOpened] = useState<{id: number; intent: OpenIntent; passage?: PassageTarget}>();
+  const openRecord = useCallback((id: number, passage?: PassageTarget) => {
+    setOpened({ id, intent: newOpening(), passage });
     setSelectedRecordId(id);
   }, []);
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
@@ -439,7 +441,7 @@ export const App: React.FC = () => {
   }, []);
 
   const jumpToRecord = useCallback(
-    (rid: number) => {
+    (rid: number, passage?: PassageTarget) => {
       const willReload =
         activeView !== 'stream' ||
         searchHits !== null ||
@@ -466,7 +468,7 @@ export const App: React.FC = () => {
       setOnlyWithImages(false);
       setFocusReading(false);
       setActiveView('stream');
-      openRecord(rid);
+      openRecord(rid,passage);
       setMobileShowDetail(true);
     },
     [
@@ -855,6 +857,7 @@ export const App: React.FC = () => {
                 <Search size={15} style={{ color: 'var(--ink-muted)', flexShrink: 0 }} />
                 <input
                   ref={quickSearchInputRef}
+                  onFocus={e => warmOnIntent(e.currentTarget, searchHits === null ? ALL_SEARCH_SOURCES : activeSearch.sources)}
                   type="search"
                   value={quickSearchInput}
                   onChange={(e) => setQuickSearchInput(e.target.value)}
@@ -1354,6 +1357,7 @@ export const App: React.FC = () => {
             onSimilar={id=>showTab('pictures',id)}
             recordId={selectedRecordId}
             intent={opened?.id === selectedRecordId ? opened?.intent : undefined}
+            passage={opened?.id === selectedRecordId ? opened?.passage : undefined}
             highlightTerms={searchHits !== null ? searchHighlightTerms : undefined}
             focusReading={focusReading}
             onToggleFocusReading={() => setFocusReading((v) => !v)}

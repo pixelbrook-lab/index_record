@@ -150,6 +150,9 @@ internal fun DiscussionShortcuts(
         if (forumQuotes && record.recordType == "comment") {
             FilterChip(false, { show(DiscussionView.REFERENCES) }, label = { Text("引用与被引") })
         }
+        com.melonhu.indexrecord.ui.reading.BranchAction(record, entry.readingArchive) { target ->
+            if (navigation.entries.lastOrNull() === entry) navigation.push(target)
+        }
         if (record.platform != "stage1st" || record.recordType != "comment") {
             FilterChip(false, { show(DiscussionView.REPLIES) }, label = {
                 Text(when {
@@ -260,6 +263,7 @@ internal fun DiscussionScreen(
                             modifier = Modifier.padding(top = 12.dp, bottom = 8.dp)
                         )
                         com.melonhu.indexrecord.ui.reading.ReadingProgressRow(seed, state, model, onOpen)
+                        com.melonhu.indexrecord.ui.reading.BranchAction(seed, entry.readingArchive, onOpen)
                         when {
                             page.topicId == null && !state.remoteBusy -> Note("暂时无法确定所属主题，只展示可追溯的讨论。")
                             page.topic == null && page.topicId != null -> Note(when {

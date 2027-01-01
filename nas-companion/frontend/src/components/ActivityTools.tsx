@@ -8,6 +8,7 @@ import {
 import type { RecordItem } from '../api/client';
 import { formatTime, platformDisplayName } from '../utils/format';
 import { Notice, Pages } from './LibraryReader';
+import { BranchButton } from './BranchReader';
 import '../styles/reading-activity.css';
 
 type OpenItem = (entry: Pick<TopicChange, 'id' | 'platform' | 'platformId'>) => void;
@@ -165,6 +166,7 @@ export function ActivityTools({ record, intent, open, topicId }: {
   const visit = useVisit(intent, platformId, data);
   return <span ref={visit.anchor} className="activity-actions">
     {data && <TopicButtons item={data.item} guard={data} open={open}/>}
+    {data && <BranchButton record={record} topicId={topicId || data.item.topicId} guard={data} open={open}/>}
     {error && <button className="lib-inline" onClick={refresh} title={error}>重试关注状态</button>}
     {visit.error && <button className="lib-inline" onClick={visit.retry}>访问未保存，重试</button>}
   </span>;
@@ -192,6 +194,7 @@ export function FocusShelf({ view, open }: { view:'followed' | 'repeated'; open:
       <span>{hidden ? '已忽略的主题不会自动推荐。' : view === 'followed'
         ? '只看关注后入库且未单独打开的内容。原帖重新收录不会顶上来。'
         : '近 30 天主动打开至少 3 次，分布在至少 2 天。连续访问相隔不足 30 分钟合并，按北京时间统计。'}</span>
+      {view === 'followed' && data && <BranchButton guard={data} open={open}/>}
       {view === 'repeated' && <button className="lib-inline" aria-pressed={hidden}
         onClick={() => {toggle(!hidden); pageTo(0);}}>{hidden ? '返回反复看过' : '已忽略'}</button>}
     </div>

@@ -132,9 +132,9 @@ def test_transport_and_role_separation(client):
     )
     assert init.json()["result"]["serverInfo"]["name"] == "index-record"
     tools = rpc(c, raw).json()["result"]["tools"]
-    assert len(tools) == 11 and all(t["annotations"]["readOnlyHint"] for t in tools)
+    assert len(tools) == 22 and all(t["annotations"]["readOnlyHint"] for t in tools)
     assert {t["name"] for t in tools}.isdisjoint(
-        {"image", "push", "admin", "delete", "upload"}
+        {"image", "find_by_image", "push", "admin", "delete", "upload"}
     )
     assert not any(v in json.dumps(c.get(ADMIN).json()) for v in (raw, mobile))
     assert c.get("/mcp").status_code == 405

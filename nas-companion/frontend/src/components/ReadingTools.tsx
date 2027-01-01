@@ -6,6 +6,8 @@ import type {RecordItem} from '../api/client';
 import {formatTime, platformDisplayName} from '../utils/format';
 import {Notice, Pages} from './LibraryReader';
 import {FocusShelf} from './ActivityTools';
+import {TopicPin} from './ResearchTopics';
+import {PassageShelf, type JumpToPassage} from './PassageTools';
 
 type Guard = {archiveId: string; archiveGeneration: number};
 type Position = {
@@ -41,7 +43,7 @@ export function LaterToggle({record}: {record: RecordItem}) {
   const [failed,fail]=useState(false);
   const item=data?.item;
   if(!data || !item)return null;
-  return <button type="button" className={'pill-btn'+(item.later?' active':'')} disabled={busy} aria-pressed={item.later}
+  return <><button type="button" className={'pill-btn'+(item.later?' active':'')} disabled={busy} aria-pressed={item.later}
     title={failed?'保存失败，点击重试':item.later?'移出稍后读':'加入稍后读'}
     onClick={async()=>{
       wait(true);fail(false);
@@ -51,7 +53,7 @@ export function LaterToggle({record}: {record: RecordItem}) {
       } catch {fail(true)} finally {wait(false)}
     }}>
     <Bookmark size={13} fill={item.later?'currentColor':'none'}/>{failed?'重试':item.later?'已存稍后读':'稍后读'}
-  </button>
+  </button><TopicPin key={platform+':'+platformId} item={record} guard={data}/></>
 }
 
 /** The incoming position is a bookmark for this visit. Don't move it while the user is browsing the directory. */
@@ -98,14 +100,15 @@ export function PositionTools({platform, topicId, target, reading, since, jump, 
   </div>
 }
 
-export function ReadingShelf({open,onRecord,jump}: {open:OpenDiscussion;onRecord:(id:number)=>void;jump:(id:number)=>void}) {
+export function ReadingShelf({open,onRecord,jump}: {open:OpenDiscussion;onRecord:(id:number)=>void;jump:JumpToPassage}) {
   const [scope,select]=useState('recent');
   const [rev,reload]=useState(0);
   const [page,pageTo]=useState(0);
   const recent=scope==='recent';
+  const passages=scope==='passages';
   const focus=scope==='followed' || scope==='repeated';
   const history=useRead<{items:Position[]}>(recent?'/progress/recent?limit=60':null,rev);
-  const saved=useRead<{items:Saved[];size:number;total:number}>(!recent&&!focus?'/collection/list?scope='+scope+'&page='+page:null,rev);
+  const saved=useRead<{items:Saved[];size:number;total:number}>(!recent&&!focus&&!passages?'/collection/list?scope='+scope+'&page='+page:null,rev);
   useEffect(()=>{
     function update(){reload(n=>n+1)}
     window.addEventListener('focus',update);
@@ -115,19 +118,20 @@ export function ReadingShelf({open,onRecord,jump}: {open:OpenDiscussion;onRecord
   const result=recent?history:saved;
   return <section className="lib-stack">
     <div className="lib-actions">
-      {[['recent','继续阅读'],['followed','特别关注'],['repeated','反复看过'],['later','稍后读'],['starred','星标'],['tagged','有标签']].map(([k,name])=>
+      {[['recent','继续阅读'],['followed','特别关注'],['repeated','反复看过'],['later','稍后读'],['starred','星标'],['tagged','有标签'],['passages','摘录']].map(([k,name])=>
         <button key={k} className={'pill-btn'+(scope===k?' active':'')} aria-pressed={scope===k}
           onClick={()=>{select(k);pageTo(0)}}>{name}</button>)}
       <button className="btn-icon" aria-label="刷新阅读记录" onClick={()=>focus
         ? window.dispatchEvent(new Event('reading-activity-updated')) : reload(n=>n+1)}><RefreshCw size={15}/></button>
     </div>
+    {passages && <PassageShelf jump={jump} rev={rev}/>}
     {focus && <FocusShelf key={scope} view={scope} open={item =>
       ['stage1st','nga','zhihu','bilibili','twitter','tieba'].includes(item.platform)
         ? open({platform:item.platform,platformId:item.platformId,article:true})
         : jump(item.id)}/>}
-    {!focus && !result.data && <Notice error={result.error}/>}
+    {!focus && !passages && !result.data && <Notice error={result.error}/>}
     {result.data?.items.length===0 && <Notice empty>{recent?'打开一条讨论中的回答或楼层后，可在这里接着读。':'这里暂时没有内容。'}</Notice>}
-    {!focus && <div className="lib-rows">
+    {!focus && !passages && <div className="lib-rows">
       {recent && history.data?.items.map(p=>
        <button className="lib-row" key={p.platform+':'+p.topicId} style={{textAlign:'left'}} disabled={!p.stored}
          onClick={()=>open({platform:p.platform,platformId:p.platformId,article:true})}>

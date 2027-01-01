@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="branch_entry">分支与精简阅读</string>
+    <string name="branch_shelf">关注的分支</string>
+    <string name="branch_follow">关注这条分支</string>
+    <string name="branch_remove">取消分支关注</string>
+    <string name="branch_empty">在一条回答、楼层或评论的「分支与精简阅读」里关注后，可在这里查看后续引用和回复。</string>
+    <string name="branch_empty_filtered">当前筛选下没有内容。放宽条件或稍后刷新。</string>
+    <string name="branch_failed">暂时无法读取分支，请检查 NAS 连接后重试。</string>
+    <string name="branch_unknown">这条内容还没有进入 NAS 讨论目录。可先返回阅读，完成同步后再试。</string>
+    <string name="branch_follow_failed">关注状态未能确认，请刷新后重试。</string>
+    <string name="branch_open_failed">正文暂时不可用，稍后可以重试。</string>
+    <string name="branch_scope_help">分支只含已收录且能沿引用或回复找到的后续。精简保留原作者发言、带图、有链接或不少于 80 字的内容。</string>
+    <string name="branch_times_help">时间按收录计算。关注后首次入库且未打开的内容分为新增和旧内容补录。多版本也可能来自摘要补全。</string>
+</resources>

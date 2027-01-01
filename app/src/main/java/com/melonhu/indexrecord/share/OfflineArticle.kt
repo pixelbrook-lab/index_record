@@ -17,6 +17,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 
 internal enum class OfflineSource(val path: String, val host: String, val app: String) {
+    ARCHIVE("archive", "", ""),
     ZHIHU("answer", "www.zhihu.com", "com.zhihu.android"),
     XHS("note", "www.xiaohongshu.com", "com.xingin.xhs")
 }
@@ -65,7 +66,7 @@ private fun PreviewWebView(file: File, modifier: Modifier, source: OfflineSource
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val url = request.url
                         if (request.isForMainFrame && url.toString().substringBefore('#') == local) return false
-                        if (request.hasGesture() && url.scheme == "https" && url.host == source.host) {
+                        if (source != OfflineSource.ARCHIVE && request.hasGesture() && url.scheme == "https" && url.host == source.host) {
                             runCatching {
                                 context.startActivity(Intent(Intent.ACTION_VIEW, url).setPackage(source.app))
                             }

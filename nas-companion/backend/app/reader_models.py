@@ -197,7 +197,97 @@ class Picture(Target):
     )
 
 
-# Descriptions are part of the public protocol. Keep the catalog small and actionable.
+class ByUrl(Input):
+    url: str = Field(min_length=9, max_length=2048, pattern=r"^https?://[^\s]+$")
+    size: int = Field(6, ge=1, le=15)
+
+
+class ByPicture(Target):
+    image: int = Field(
+        1, ge=1, le=10000, description="已收录正文的配图序号，从 1 开始。"
+    )
+    size: int = Field(5, ge=1, le=8)
+
+
+class Branch(Target, Page):
+    mode: Literal["all", "updates", "new", "late"] = "all"
+    filter_by: Literal["all", "author", "images", "links", "long", "versions"] = "all"
+    since_ms: int = Field(0, ge=0, le=253402300799999)
+
+
+class Resource(Page):
+    query: Query | None = None
+    category: (
+        Literal[
+            "github",
+            "code",
+            "docker",
+            "model",
+            "paper",
+            "file",
+            "cloud",
+            "video",
+            "web",
+        ]
+        | None
+    ) = None
+    platform: Platform | None = None
+
+
+class Collection(Page):
+    folder_id: int | None = Field(
+        None,
+        ge=1,
+        le=2**52,
+        description="省略时列专题，填写时只读该专题的固定与规则命中。",
+    )
+
+
+class Timeline(Target, Page, Period):
+    pass
+
+
+class Diff(Page, Period):
+    platform: Platform | None = None
+    followed_only: bool = True
+
+
+class Clue(Search):
+    query: Query | None = Field(
+        None, description="可选。无关键词时可按日期、平台或作者回看。"
+    )
+
+    @model_validator(mode="after")
+    def enough_clues(self):
+        if not any(
+            (
+                self.query,
+                self.start,
+                self.end,
+                self.platform,
+                self.author,
+                self.tag,
+                self.starred_only,
+            )
+        ):
+            raise ValueError("至少给出一个查找线索")
+        return self
+
+
+class Evidence(Search):
+    size: int = Field(4, ge=1, le=6)
+    group: Literal["topic", "record"] = "record"
+    length: int = Field(480, ge=120, le=900)
+
+
+class Related(Target, Page):
+    other_platforms_only: bool = False
+
+
+class Annual(Input):
+    year: int = Field(ge=1970, le=9998)
+
+
 TOOLS = {
     "status": (
         Input,
@@ -243,7 +333,49 @@ TOOLS = {
         Recap,
         "按日期直接统计归档、去重主内容、文本版本和主动访问。不要把收录数当成阅读数。",
     ),
+    "find_by_clue": (
+        Clue,
+        "组合平台、日期、作者、关键词及图片条件。没有关键词时按收录时间倒序筛选。",
+    ),
+    "find_by_url": (ByUrl, "在原帖与已收录正文中匹配网址。不访问外网，不展开短链。"),
+    "related": (
+        Related,
+        "查找共享项目、外链或同一张已保存图片的记录，逐条给出关联依据。",
+    ),
+    "thread_digest": (
+        Branch,
+        "汇总当前讨论的楼主、配图、链接和变更数量，返回可核查的楼层和片段。",
+    ),
+    "branch_updates": (
+        Branch,
+        "沿回复和引用追踪指定楼层。mode=updates 只看未读，new 看新到，late 看补录。",
+    ),
+    "resource_search": (
+        Resource,
+        "按类别、关键词和平台找项目、文档、模型等链接，附引用所在记录。",
+    ),
+    "topic_timeline": (Timeline, "按采集时间列同一讨论的历史版本，连续相同文字合并。"),
+    "collection_read": (
+        Collection,
+        "列出本资料库的专题，或用 folder_id 读专题收录内容。不含私人批注。",
+    ),
+    "archive_diff": (
+        Diff,
+        "按采集日期查文字版本变化，默认只看已关注讨论。内容变化不代表原作者改动。",
+    ),
+    "evidence_pack": (
+        Evidence,
+        "组合检索与原文上下文、OCR、版本依据，按来源去重。返回可复核的片段和定位信息。",
+    ),
+    "annual_review": (
+        Annual,
+        "按北京时间汇总 12 个月的收录、主动打开、复访和代表主题。",
+    ),
 }
+PICTURE_SEARCH_TOOL = (
+    ByPicture,
+    "按已归档配图查相同文件及近似图片的出处。只在本机匹配，不回传图像。",
+)
 IMAGE_TOOL = (
     Picture,
     "读取单张已归档原图。仅对显式开启原图权限的凭证可见，不向原站请求。",

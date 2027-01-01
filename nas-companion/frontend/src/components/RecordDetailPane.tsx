@@ -34,6 +34,7 @@ import {
 import { DiscussionEntry } from './DiscussionReader';
 import { supportsDirectory, type OpenDiscussion } from '../api/discussion';
 import { SafeHtmlBlock } from './SafeHtmlBlock';
+import { PassageTools, type PassageTarget } from './PassageTools';
 
 export interface RecordMutationPatch {
   id: number;
@@ -47,6 +48,7 @@ interface RecordDetailPaneProps {
   onSimilar:(id:number)=>void;
   recordId: number | null;
   intent?: OpenIntent;
+  passage?: PassageTarget;
   highlightTerms?: string[];
   focusReading: boolean;
   onToggleFocusReading: () => void;
@@ -168,7 +170,7 @@ const CommentTreeNode: React.FC<{
 };
 
 export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
-  onRead,onSimilar,onDiscussion,intent,
+  onRead,onSimilar,onDiscussion,intent,passage,
   recordId,
   highlightTerms,
   focusReading,
@@ -182,6 +184,8 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
   onOpenLightbox,
 }) => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [rendered, markRendered] = useState<number>();
   const firstMarkRef = useRef<HTMLElement | null>(null);
   const [detail, setDetail] = useState<RecordDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -207,6 +211,7 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
 
   useEffect(() => {
     setShowDiff(false);
+    markRendered(undefined);
     setDiffData(null);
     setFromSnapId(null);
     setToSnapId(null);
@@ -617,21 +622,26 @@ export const RecordDetailPane: React.FC<RecordDetailPaneProps> = ({
               </div>
             )}
 
-            <SafeHtmlBlock
-              html={detail.record.safeHtml || ''}
-              className={`article-body font-${fontSize}`}
-              highlightTerms={highlightTerms}
-              onImageClick={openMediaAt}
-              onHighlightsReady={({ firstMark, markCount: count }) => {
-                firstMarkRef.current = firstMark;
-                setMarkCount(count);
-                if (firstMark && count > 0) {
-                  setTimeout(() => {
-                    firstMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                  }, 60);
-                }
-              }}
-            />
+            <PassageTools key={detail.record.id} record={detail.record} body={bodyRef}
+              scroll={scrollRef} ready={rendered === detail.record.id} target={passage}/>
+            <div ref={bodyRef}>
+              <SafeHtmlBlock
+                html={detail.record.safeHtml || ''}
+                className={`article-body font-${fontSize}`}
+                highlightTerms={highlightTerms}
+                onImageClick={openMediaAt}
+                onHighlightsReady={({ firstMark, markCount: count }) => {
+                  firstMarkRef.current = firstMark;
+                  setMarkCount(count);
+                  markRendered(detail.record.id);
+                  if (firstMark && count > 0) {
+                    setTimeout(() => {
+                      if (firstMark.isConnected) firstMark.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }, 60);
+                  }
+                }}
+              />
+            </div>
 
             {/* Attached media gallery */}
             {detail.record.media && detail.record.media.length > 0 && (

@@ -141,7 +141,10 @@ internal object NasSyncManager {
     private val archiveProbeMutex = Mutex()
     @Volatile private var lastProbeIssue = SearchIssue.OFFLINE
     @Volatile private var searchSources: Pair<String, Set<String>>? = null
-    internal data class ReadingSupport(val archive: String, val activity: Boolean, val history: Boolean)
+    internal data class ReadingSupport(
+        val archive: String, val activity: Boolean, val history: Boolean, val branches: Boolean = false,
+        val lookup: Boolean = false, val passages: Boolean = false, val research: Boolean = false
+    )
     private val _readingSupport = MutableStateFlow<ReadingSupport?>(null)
     val readingSupport = _readingSupport.asStateFlow()
 
@@ -348,7 +351,8 @@ internal object NasSyncManager {
                 if (caps.archive != null) {
                     searchSources = caps.archive.id to caps.searchSources
                     _readingSupport.value = ReadingSupport(caps.archive.id,
-                        caps.readingActivity >= 1, caps.archiveHistory >= 1)
+                        caps.readingActivity >= 1, caps.archiveHistory >= 1, caps.branchTracking >= 1,
+                        caps.archiveLookup >= 1, caps.readingPassages >= 1, caps.researchLibrary >= 1)
                     archives.observe(cfg, caps.archive, snapshot, revision)
                 } else {
                     _readingSupport.value = null
@@ -489,7 +493,7 @@ internal object NasSyncManager {
         return when {
             error != null && isNasClientError(error) -> false
             error != null -> true
-            else -> FocusLibrary.backgroundSync() || queue.latestSeq() > 0L ||
+            else -> com.melonhu.indexrecord.reading.PassageLibrary.flush() || FocusLibrary.backgroundSync() || queue.latestSeq() > 0L ||
                 queue.reconciliationDue(System.currentTimeMillis())
         }
     }
