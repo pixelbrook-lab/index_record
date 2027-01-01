@@ -61,7 +61,8 @@ internal class BackupException(
 internal data class DatabaseOverview(
     val recordCount: Long,
     val snapshotCount: Long,
-    val rawDataCount: Long
+    val rawDataCount: Long,
+    val fileBytes: Long? = null
 )
 
 internal data class DatabaseExportResult(

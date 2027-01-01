@@ -491,4 +491,6 @@
     <string name="data_folder_failed">备份未完成，请检查目录权限和可用空间</string>
     <string name="data_baseline_success">已保存新的全量基线</string>
     <string name="data_baseline_summary">已保存 %1$d 条记录和 %2$d 条快照。请保留此文件和后续增量包。</string>
+    <string name="data_file_capacity">本机数据库文件约 %1$d MiB · 上限 %2$d GiB</string>
+    <string name="data_file_capacity_warning">数据库文件已接近上限。请先备份并检查同步状态。文件内可能仍有可复用的空间。</string>
 </resources>

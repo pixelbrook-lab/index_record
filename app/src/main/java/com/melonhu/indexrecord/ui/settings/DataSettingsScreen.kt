@@ -2,6 +2,8 @@ package com.melonhu.indexrecord.ui.settings
 
 import android.text.format.Formatter
 import android.widget.Toast
+import com.melonhu.indexrecord.ArchiveCapacity
+import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.logic.AutoBackupRunner
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -142,6 +144,23 @@ internal fun DataSettingsScreen(
                         ),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    summary.fileBytes?.let { bytes ->
+                        val limit = ObjectBox.limitKiB
+                        Text(
+                            text = stringResource(R.string.data_file_capacity, bytes / 1048576L, limit / 1048576L),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        if (ArchiveCapacity.nearingLimit(bytes, limit)) {
+                            Text(
+                                text = stringResource(R.string.data_file_capacity_warning),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
                     if (summary.rawDataCount > 0L) {
                         Text(
                             text = stringResource(R.string.data_overview_pending_raw, summary.rawDataCount),

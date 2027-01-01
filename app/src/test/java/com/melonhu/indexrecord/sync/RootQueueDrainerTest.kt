@@ -1,6 +1,10 @@
 package com.melonhu.indexrecord.sync
 
 import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.ArchiveCapacity
+import com.melonhu.indexrecord.data.model.MyObjectBox
+import io.objectbox.BoxStore
+import io.objectbox.exception.DbFullException
 import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -170,6 +174,56 @@ class RootQueueDrainerTest {
         assertEquals(0, drainer.drainOfflineQueues(listOf("com.zhihu.android"), forceRecheck = false))
         assertEquals(1, drainer.drainOfflineQueues(listOf("com.zhihu.android"), forceRecheck = true))
         assertEquals(1, persisted.size)
+    }
+
+    @Test
+    fun previousRowsAndUnacknowledgedCaptureSurviveMappingGrowth() = runBlocking {
+        // Real ObjectBox and real serializer, isolated capture files. The small limit
+        // makes a single failed atomic write reproducible without a 1 GiB fixture.
+        val fs = FakeRootFs(tmp.newFolder("queue"))
+        val db = tmp.newFolder("store")
+        val stage = tmp.newFolder("copy")
+        val pkg = "com.zhihu.android"
+        val token = "1797200000001_retry"
+        val payload = "{\"text\":\"" + "x".repeat(700 * 1024) + "\"}"
+        fs.writeEntry(pkg, token, "https://example.org/post", payload.toByteArray())
+        val errors = mutableListOf<Throwable>()
+        fun drainer(store: BoxStore) = RootQueueDrainer(
+            stage, 10400, { store.boxFor(RawData::class.java).put(it) }, fs,
+            recordDiagnostic = { _, _ -> }, recordReceived = {},
+            log = { _, e -> if (e != null) errors.add(e) }
+        )
+        MyObjectBox.builder().directory(db).maxSizeInKByte(512L).build().use { old ->
+            val box = old.boxFor(RawData::class.java)
+            box.put(RawData(json="before",hostApp=pkg))
+            assertEquals(0, drainer(old).drainOfflineQueues(listOf(pkg), forceRecheck=true))
+            assertTrue(errors.any { it is DbFullException })
+            assertEquals("before", box.all.single().json)
+            assertTrue(File(fs.queueDir(pkg), "$token.meta").isFile)
+            assertEquals(payload,File(fs.queueDir(pkg), "$token.bin").readText())
+        }
+        ArchiveCapacity.configure(MyObjectBox.builder().directory(db), true).build().use { expanded ->
+            assertEquals(1, drainer(expanded).drainOfflineQueues(listOf(pkg), forceRecheck=true))
+            assertFalse(File(fs.queueDir(pkg), "$token.meta").exists())
+            assertFalse(File(fs.queueDir(pkg), "$token.bin").exists())
+            assertEquals(listOf("before",payload),expanded.boxFor(RawData::class.java).all.map { it.json })
+            assertTrue(expanded.sizeOnDisk() in 524289L..(8L*1024*1024))
+        }
+        ArchiveCapacity.configure(MyObjectBox.builder().directory(db), true).build().use { again ->
+            assertEquals(0, drainer(again).drainOfflineQueues(listOf(pkg), forceRecheck=true))
+            assertEquals(2L,again.boxFor(RawData::class.java).count())
+        }
+    }
+
+    @Test
+    fun databaseLimitFollowsProcessBitnessAndWarnsAtNinetyPercent() {
+        assertEquals(1024L*1024, ArchiveCapacity.limitKiB(false))
+        val limit = ArchiveCapacity.limitKiB(true)
+        assertEquals(8L*1024*1024, limit)
+        assertFalse(ArchiveCapacity.nearingLimit(1073741824L, limit))
+        assertTrue(ArchiveCapacity.nearingLimit(1073295360L, ArchiveCapacity.limitKiB(false)))
+        assertFalse(ArchiveCapacity.nearingLimit(899L*1024, 1000L))
+        assertTrue(ArchiveCapacity.nearingLimit(900L*1024, 1000L))
     }
 
     @Test

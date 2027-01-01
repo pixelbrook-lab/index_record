@@ -17,6 +17,14 @@
 
 **[下载 Android 安装包](https://github.com/pixelbrook-lab/index_record/releases/latest)** · [NAS 1.9.0 部署包](https://github.com/pixelbrook-lab/index_record/releases/tag/nas-v1.9.0) · [接入 MCP](nas-companion/mcp/README.md) · [支持的平台](#支持的平台) · [构建与测试](#构建与测试)
 
+## 0.19.1 · 本机数据库容量
+
+长时间使用后，记录、快照和待解析数据可能会填满 ObjectBox 默认的 1 GiB 映射。即使手机还有可用存储，写入也会失败。64 位进程现在使用 8 GiB 的映射上限，数据库文件随写入增长。32 位进程因地址空间有限，仍使用 1 GiB。
+
+「设置 → 数据管理」显示数据库文件大小和上限，文件达到上限的 90% 时会提示检查备份和同步。文件中可能还有可复用的空间。统计范围仅含本机主库，图片缓存、模型与 NAS 存储另计。
+
+沿用旧数据库和配对设置，升级后打开小茵即可继续处理仍保留的采集队列。无需卸载、清库或重建 NAS。此前若有原应用已经清除的缓存，升级不能找回这部分内容。
+
 ## 0.19.0 · 查原帖、追踪回复与整理资料
 
 手机可以接收系统分享的文字、链接和图片。长文支持收藏段落、写批注和回到原文，论坛主帖、单层回复及本机历史快照可以单独导出为离线网页。配对 [NAS 1.9.0](nas-companion/README.md) 后，手机与网页共用讨论分支、摘录、项目状态和专题。升级前保留原有数据卷。
@@ -59,7 +67,7 @@ NAS 另提供[只读 MCP 服务](nas-companion/mcp/README.md)，支持分段取�
 2. 安装后，在支持 LibXposed API 102 的框架中启用「小茵记录」，例如 LSPosed Next 或 JingMatrix Vector。只勾选需要记录的应用。
 3. 完全退出并重新打开勾选的应用。浏览内容后，打开小茵查看收录结果。更新模块后也需要重启对应应用。
 
-0.19.0 的版本代码为 231，沿用本分支签名。已使用本分支旧版的设备可直接覆盖安装。通过 ADB 安装时建议使用 `adb install -r --no-incremental`，避免部分框架无法加载增量安装的模块。
+0.19.1 的版本代码为 232，沿用本分支签名。已使用本分支旧版的设备可直接覆盖安装。通过 ADB 安装时建议使用 `adb install -r --no-incremental`，避免部分框架无法加载增量安装的模块。
 
 通用包包含 ARM64、ARMv7、x86_64 和 x86 四种架构。32 位 ARM 和 x86 缺少 LiteRT-LM 原生库，32 位 x86 还缺少 USearch 和公式渲染原生库。需要本地语义检索时建议使用 64 位设备。
 
@@ -240,7 +248,7 @@ Android 源码在 [app/](app/)，使用 Kotlin、Java 和 Jetpack Compose。以�
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-`versionCode` 取自 `git rev-list --count HEAD`，0.19.0 的最低版本代码为 231。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
+`versionCode` 取自 `git rev-list --count HEAD`，0.19.1 的最低版本代码为 232。复现发布版本时请检出对应的 Android 标签并保留完整 Git 历史。自行构建的 APK 使用自己的签名，不能直接覆盖本仓库的发行包。
 
 [NAS 后端](nas-companion/backend/)使用 Python 3.11 或以上版本，建议在虚拟环境中安装依赖。[前端](nas-companion/frontend/)使用 React、TypeScript 和 Vite，构建脚本同时执行类型检查。
 

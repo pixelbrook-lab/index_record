@@ -6,6 +6,7 @@ import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melonhu.indexrecord.BuildConfig
+import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.logic.AutoBackupRunner
 import com.melonhu.indexrecord.logic.BackupErrorReason
 import com.melonhu.indexrecord.logic.BackupException
@@ -331,7 +332,9 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
     fun refreshOverview() {
         viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
-                runCatching { manager.overview() }.getOrNull()
+                runCatching { manager.overview() }.getOrNull()?.copy(
+                    fileBytes = runCatching { ObjectBox.store.sizeOnDisk() }.getOrNull()
+                )
             }
             if (loaded != null) {
                 _overview.value = loaded

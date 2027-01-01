@@ -495,4 +495,6 @@
     <string name="data_folder_failed">備份未完成，請檢查目錄權限和可用空間</string>
     <string name="data_baseline_success">已儲存新的完整備份</string>
     <string name="data_baseline_summary">已儲存 %1$d 筆記錄和 %2$d 筆快照。請保留此檔案和後續增量備份。</string>
+    <string name="data_file_capacity">本機資料庫檔案約 %1$d MiB · 上限 %2$d GiB</string>
+    <string name="data_file_capacity_warning">資料庫檔案接近上限。請先備份並檢查同步狀態。檔案內可能仍有可重用的空間。</string>
 </resources>

@@ -682,4 +682,6 @@
     <string name="data_folder_failed">Backup incomplete. Check folder access and free space.</string>
     <string name="data_baseline_success">Full backup saved</string>
     <string name="data_baseline_summary">Saved %1$d records and %2$d snapshots. Keep this file with all subsequent incremental archives.</string>
+    <string name="data_file_capacity">Local database file ~%1$d MiB · Limit %2$d GiB</string>
+    <string name="data_file_capacity_warning">The database file is near its limit. Back up and check sync status. Some space in this file may still be reusable.</string>
 </resources>

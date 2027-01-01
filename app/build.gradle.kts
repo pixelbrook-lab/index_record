@@ -40,8 +40,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Source archives and shallow clones may have no usable Git history.
-        versionCode = getGitCommitCount().coerceAtLeast(231)
-        versionName = "0.19.0"
+        versionCode = getGitCommitCount().coerceAtLeast(232)
+        versionName = "0.19.1"
         resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")
     }
 
